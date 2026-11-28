@@ -380,6 +380,7 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
         if selection_counts is None:
             selection_counts = self._selection_counts_from_cart()
         groups = []
+        remaining_by_pk = {}
         for base_idx, base_prod in enumerate(self.products):
             if not base_prod or not base_prod.addons.exists():
                 continue
@@ -392,7 +393,9 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                 )
                 selected_prod_id = None
                 for p in products:
-                    p.remaining = p.remaining_capacity()
+                    if p.pk not in remaining_by_pk:
+                        remaining_by_pk[p.pk] = p.remaining_capacity()
+                    p.remaining = remaining_by_pk[p.pk]
                     p.sold_out = p.remaining == 0
                     matching_count = selection_counts.get((base_idx, rule.pk, p.pk), 0)
                     p.selected_count = matching_count
