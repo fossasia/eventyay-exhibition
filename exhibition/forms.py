@@ -2681,6 +2681,7 @@ class ExhibitionProductForm(I18nModelForm):
             "available_until",
             "min_per_order",
             "max_per_order",
+            "require_approval",
         ]
         field_classes = {
             "available_from": SplitDateTimeField,
