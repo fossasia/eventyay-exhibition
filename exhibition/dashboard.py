@@ -13,6 +13,7 @@ from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.views.generic import ListView, UpdateView, View
 from eventyay.base.models import Event
+from eventyay.control.views import PaginationMixin
 
 from .forms import ExhibitorInvitationPasswordForm, ExhibitorSelfEditForm
 from .models import LOG_ORGANIZATION_CHANGED, ExhibitionRequest, ExhibitionRequestState, ExhibitorInfo
@@ -94,7 +95,7 @@ def _vouchers_url(exhibitor):
     return reverse("plugins:exhibition:my_exhibitions.vouchers", kwargs={"pk": exhibitor.pk})
 
 
-class MyExhibitionsView(LoginRequiredMixin, ListView):
+class MyExhibitionsView(LoginRequiredMixin, PaginationMixin, ListView):
     """Every exhibition a user takes part in, across events, on their personal dashboard."""
 
     template_name = "exhibitors/my_exhibitions.html"
