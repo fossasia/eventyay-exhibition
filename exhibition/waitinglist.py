@@ -9,6 +9,7 @@ from .models import (
     ExhibitionProduct,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    ExhibitionWaitingListMailError,
     ExhibitorSettings,
 )
 
@@ -56,6 +57,9 @@ def assign_automatically(event, *, user=None):
         try:
             entry.send_invite(user=user, hours=settings_obj.waiting_list_hours)
             sent += 1
+        except ExhibitionWaitingListMailError:
+            # Reservation was released; try the next waiter for this product.
+            continue
         except ExhibitionWaitingListException:
             gone.add(product.pk)
             continue

@@ -198,13 +198,14 @@ def place_exhibition_order(
         # Re-load the invite under the same transaction as quota locks so a second
         # concurrent checkout cannot redeem a stale in-memory invite.
         if waiting_invite is not None:
+            submitted_code = waiting_invite_code
             waiting_invite = (
                 ExhibitionWaitingListEntry.objects.select_for_update()
                 .filter(
                     pk=waiting_invite.pk,
+                    invite_code=submitted_code,
                     invite_redeemed_at__isnull=True,
                     invite_valid_until__gt=timezone.now(),
-                    invite_code__isnull=False,
                 )
                 .select_related("product")
                 .first()

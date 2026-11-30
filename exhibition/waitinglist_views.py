@@ -1,7 +1,7 @@
 """Public join and organizer management for exhibition waiting lists."""
 
 from django.contrib import messages
-from django.db.models import Max
+from django.db.models import Max, Min
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils.functional import cached_property
@@ -192,7 +192,10 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             entry.save(update_fields=["priority"])
             messages.success(request, _("The entry has been moved to the top of the list."))
         elif action == "move_end":
-            entry.priority = 0
+            min_prio = (
+                ExhibitionWaitingListEntry.objects.filter(event=request.event).aggregate(m=Min("priority"))["m"] or 0
+            )
+            entry.priority = min_prio - 1
             entry.save(update_fields=["priority"])
             messages.success(request, _("The entry has been moved to the end of the list."))
         return redirect(request.get_full_path())

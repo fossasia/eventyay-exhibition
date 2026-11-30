@@ -2165,6 +2165,10 @@ class ExhibitionWaitingListException(Exception):
     """Raised when a waiting-list invite cannot be sent."""
 
 
+class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
+    """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
+
+
 class ExhibitionWaitingListEntry(LoggedModel):
     """Someone waiting for a sold-out exhibition product, mirroring ticket waiting lists."""
 
@@ -2299,14 +2303,26 @@ class ExhibitionWaitingListEntry(LoggedModel):
             self.log_action(LOG_WAITINGLIST_INVITE, user=user, data={"invite_code": code, "hours": hours})
 
         subject, body = exhibition_mail.rendered_waiting_list_invite(self)
-        mail(
-            self.email,
-            subject,
-            LazyI18nString(body),
-            {},
-            self.event,
-            locale=self.locale,
-        )
+        try:
+            mail(
+                self.email,
+                subject,
+                LazyI18nString(body),
+                {},
+                self.event,
+                locale=self.locale,
+            )
+        except Exception:
+            # Release the reservation so auto-assign / manual retry can recover.
+            type(self).objects.filter(pk=self.pk, invite_code=code).update(
+                invite_code=None,
+                invite_valid_until=None,
+            )
+            self.invite_code = None
+            self.invite_valid_until = None
+            raise ExhibitionWaitingListMailError(
+                _("The invite email could not be sent. Please try again.")
+            ) from None
 
     def mark_redeemed(self, order):
         updated = (
