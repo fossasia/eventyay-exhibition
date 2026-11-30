@@ -10,6 +10,7 @@ from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
+from django.core.validators import FileExtensionValidator
 from django.db import transaction
 from django.db.models import Max
 from django.forms import inlineformset_factory
@@ -1139,6 +1140,9 @@ class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
         layout_image = self.cleaned_data.get("layout_image")
         if flag_oversized_upload(self, "layout_image", layout_image):
             return layout_image
+        if isinstance(layout_image, UploadedFile):
+            # The model checks the extension too, but only sees the converted .webp name.
+            FileExtensionValidator(LAYOUT_IMAGE_EXTENSIONS)(layout_image)
         return self.convert_image_upload("layout_image")
 
     def save(self, commit=True):
