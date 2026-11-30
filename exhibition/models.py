@@ -2309,9 +2309,13 @@ class ExhibitionWaitingListEntry(LoggedModel):
         )
 
     def mark_redeemed(self, order):
-        updated = type(self).objects.filter(pk=self.pk, invite_redeemed_at__isnull=True).update(
-            invite_redeemed_at=timezone.now(),
-            redeemed_order=order,
+        updated = (
+            type(self)
+            .objects.filter(pk=self.pk, invite_redeemed_at__isnull=True)
+            .update(
+                invite_redeemed_at=timezone.now(),
+                redeemed_order=order,
+            )
         )
         if not updated:
             raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
