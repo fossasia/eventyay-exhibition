@@ -654,30 +654,33 @@ class LeadUpdateView(views.APIView):
         if not exhibitor.lead_scanning_enabled:
             return _forbidden(LEAD_SCANNING_DISABLED_ERROR)
 
-        try:
-            lead = Lead.objects.get(pseudonymization_id=lead_id, exhibitor=exhibitor)
-        except Lead.DoesNotExist:
-            return Response(
-                {"success": False, "error": "Lead not found"},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        # Lock the lead for the whole read-modify-write so an anonymization running at the same time
+        # cannot be undone by this save, and this save cannot drop a newer change.
+        with transaction.atomic():
+            try:
+                lead = Lead.objects.select_for_update().get(pseudonymization_id=lead_id, exhibitor=exhibitor)
+            except Lead.DoesNotExist:
+                return Response(
+                    {"success": False, "error": "Lead not found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
-        # Update lead's attendee info
-        attendee_data = lead.attendee or {}
-        if note is not None:
-            attendee_data["note"] = note
-        if tags is not None:
-            attendee_data["tags"] = tags
+            # Update lead's attendee info
+            attendee_data = lead.attendee or {}
+            if note is not None:
+                attendee_data["note"] = note
+            if tags is not None:
+                attendee_data["tags"] = tags
 
-            # Update tag usage counts and create new tags
-            for tag_name in tags:
-                tag, created = ExhibitorTag.objects.get_or_create(exhibitor=exhibitor, name=tag_name)
-                if not created:
-                    tag.use_count += 1
-                    tag.save()
+                # Update tag usage counts and create new tags
+                for tag_name in tags:
+                    tag, created = ExhibitorTag.objects.get_or_create(exhibitor=exhibitor, name=tag_name)
+                    if not created:
+                        tag.use_count += 1
+                        tag.save()
 
-        lead.attendee = attendee_data
-        lead.save()
+            lead.attendee = attendee_data
+            lead.save()
 
         return Response(
             {"success": True, "lead_id": lead.id, "attendee": _visible_attendee(lead.attendee, exhibitor)},
