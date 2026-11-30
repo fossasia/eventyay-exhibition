@@ -32,6 +32,9 @@ EXHIBITOR_PROFILE = "exhibitor_profile"
 EXHIBITOR_PROFILE_NEW_ACCOUNT = "exhibitor_profile_new_account"
 REQUEST_MESSAGE = "request_message"
 ORDER_PLACED = "order_placed"
+ORDER_PLACED_REQUIRE_APPROVAL = "order_placed_require_approval"
+ORDER_APPROVED = "order_approved"
+ORDER_DENIED = "order_denied"
 ORDER_PAID = "order_paid"
 
 LIFECYCLE_ROLES = (
@@ -44,6 +47,9 @@ LIFECYCLE_ROLES = (
     EXHIBITOR_PROFILE,
     EXHIBITOR_PROFILE_NEW_ACCOUNT,
     ORDER_PLACED,
+    ORDER_PLACED_REQUIRE_APPROVAL,
+    ORDER_APPROVED,
+    ORDER_DENIED,
     ORDER_PAID,
 )
 TEMPLATE_ROLES = (*LIFECYCLE_ROLES, REQUEST_MESSAGE)
@@ -117,7 +123,7 @@ DEFAULT_TEMPLATE_SOURCES = {
         ),
     ),
     REQUEST_ORGANIZER: (
-        gettext_noop("New exhibition request: {request_name}"),
+        gettext_noop("{event_name} - New exhibition request: {request_name}"),
         gettext_noop(
             "Hello,\n\n"
             "A new {request_type} request from {request_name} has been {request_action}.\n\n"
@@ -226,6 +232,48 @@ DEFAULT_TEMPLATE_SOURCES = {
             "The {event_name} team"
         ),
     ),
+    ORDER_PLACED_REQUIRE_APPROVAL: (
+        gettext_noop("Your order {order_code} for {event_name} is awaiting approval"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "thank you for your order for {event_name}. We have received it and it is now "
+            "awaiting organizer approval.\n\n"
+            "Order: {order_code}\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "We will email you once your order has been approved or if we cannot accept it. "
+            "You can view your order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
+    ORDER_APPROVED: (
+        gettext_noop("Your order {order_code} for {event_name} was approved"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "your order {order_code} for {event_name} has been approved.\n\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "{order_payment_info}\n\n"
+            "You can view your order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
+    ORDER_DENIED: (
+        gettext_noop("Your order {order_code} for {event_name} was not approved"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "unfortunately your order {order_code} for {event_name} was not approved and has "
+            "been cancelled.\n\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "If you have questions, please contact the organizers. You can still view the "
+            "cancelled order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
     ORDER_PAID: (
         gettext_noop("Your order {order_code} for {event_name} is confirmed"),
         gettext_noop(
@@ -327,6 +375,9 @@ ROLE_PLACEHOLDER_CONTEXT = {
     EXHIBITOR_PROFILE_NEW_ACCOUNT: [*EXHIBITOR_PLACEHOLDER_CONTEXT, "invited_user"],
     REQUEST_MESSAGE: REQUEST_PLACEHOLDER_CONTEXT,
     ORDER_PLACED: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_PLACED_REQUIRE_APPROVAL: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_APPROVED: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_DENIED: ORDER_PLACEHOLDER_CONTEXT,
     ORDER_PAID: ORDER_PLACEHOLDER_CONTEXT,
 }
 
@@ -789,8 +840,46 @@ def compose_recipient_emails(exhibition_requests, exhibitors=()):
     return emails
 
 
+def keep_attachment(cached_file):
+    """Stop an uploaded attachment from expiring, holding its row until the referencing transaction commits."""
+    from eventyay.base.models import CachedFile
+
+    if cached_file is None:
+        return
+    CachedFile.objects.filter(pk=cached_file.pk).update(expires=None)
+    cached_file.expires = None
+
+
+def release_attachment(cached_file_id):
+    """Let a kept attachment expire once no draft or queued email uses it any more."""
+    from eventyay.base.models import CachedFile
+
+    from .models import ExhibitionEmailDraft, ExhibitionEmailQueue
+
+    if not cached_file_id:
+        return
+    with transaction.atomic():
+        kept = CachedFile.objects.select_for_update().filter(pk=cached_file_id, expires__isnull=True)
+        if not list(kept.values_list("pk", flat=True)):
+            return
+        if ExhibitionEmailQueue.objects.filter(attachment_id=cached_file_id).exists():
+            return
+        if ExhibitionEmailDraft.objects.filter(attachment_id=cached_file_id).exists():
+            return
+        kept.update(expires=timezone.now())
+
+
 def queue_compose_emails(
-    event, exhibition_requests, subject, body, *, exhibitors=(), scheduled_at=None, send_now=False, requestor=None
+    event,
+    exhibition_requests,
+    subject,
+    body,
+    *,
+    exhibitors=(),
+    scheduled_at=None,
+    send_now=False,
+    requestor=None,
+    attachment=None,
 ):
     """Fan a composed message out into per-recipient queued rows sharing a batch."""
     from .models import ExhibitionEmailQueue
@@ -804,6 +893,8 @@ def queue_compose_emails(
         if not to_email or to_email.lower() in seen_emails:
             return
         seen_emails.add(to_email.lower())
+        if not created:
+            keep_attachment(attachment)
         locale = recipient_locale(event, user)
         queued = ExhibitionEmailQueue.objects.create(
             event=event,
@@ -813,6 +904,7 @@ def queue_compose_emails(
             body=_render(body, context, locale),
             locale=locale or "",
             scheduled_at=scheduled_at,
+            attachment=attachment,
             **link,
         )
         if send_now:

@@ -21,6 +21,7 @@ from .dashboard import (
     MyExhibitionVouchersView,
 )
 from .shop import (
+    ShopAddOnsView,
     ShopConfirmView,
     ShopDetailsView,
     ShopIndexView,
@@ -45,8 +46,10 @@ from .views import (
     EmailTemplatesView,
     ExhibitionDefaultFieldEditView,
     ExhibitionDefaultFieldResetView,
+    ExhibitionOrderApproveView,
     ExhibitionOrderCancelView,
     ExhibitionOrderCreateView,
+    ExhibitionOrderDenyView,
     ExhibitionOrderDetailView,
     ExhibitionOrderFormView,
     ExhibitionOrderListView,
@@ -186,6 +189,11 @@ urlpatterns = [
         name="shop",
     ),
     path(
+        "<str:organizer>/<str:event>/exhibition/packages/checkout/addons/",
+        ShopAddOnsView.as_view(),
+        name="shop.checkout.addons",
+    ),
+    path(
         "<str:organizer>/<str:event>/exhibition/packages/checkout/details/",
         ShopDetailsView.as_view(),
         name="shop.checkout.details",
@@ -284,6 +292,16 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/mark_paid",
         ExhibitionOrderMarkPaidView.as_view(),
         name="orders.mark_paid",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/approve",
+        ExhibitionOrderApproveView.as_view(),
+        name="orders.approve",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/deny",
+        ExhibitionOrderDenyView.as_view(),
+        name="orders.deny",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/resend",

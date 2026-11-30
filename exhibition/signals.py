@@ -49,7 +49,9 @@ from .models import (
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_APPROVED,
     LOG_ORDER_CANCELLED,
+    LOG_ORDER_DENIED,
     LOG_ORDER_EXPIRED,
     LOG_ORDER_FORM_CHANGED,
     LOG_ORDER_PAID,
@@ -85,6 +87,7 @@ from .models import (
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
     REQUEST_LOG_ACTIONS,
+    ExhibitionEmailDraft,
     ExhibitionEmailQueue,
     ExhibitionOrder,
     ExhibitionOrderQuestion,
@@ -473,6 +476,15 @@ def exhibition_mail_placeholders(sender, **kwargs):
     ]
 
 
+@receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")
+@receiver(post_delete, sender=ExhibitionEmailDraft, dispatch_uid="exhibition_email_draft_attachment_release")
+def exhibition_email_attachment_release(sender, instance, **kwargs):
+    """Let an uploaded attachment expire once its last draft or queued email is gone."""
+    from .mail import release_attachment
+
+    release_attachment(instance.attachment_id)
+
+
 @receiver(post_delete, sender=ExhibitionQuestionOption, dispatch_uid="exhibition_option_dependency_cleanup")
 def exhibition_option_dependency_cleanup(sender, instance, **kwargs):
     """Keep dependency values in step with the answer options they point at."""
@@ -574,6 +586,8 @@ LOG_ENTRY_LABELS = {
     LOG_PRODUCT_CATEGORY_DELETED: _("Exhibition product category deleted."),
     LOG_ORDER_PLACED: _("Exhibition order placed."),
     LOG_ORDER_PAID: _("Exhibition order marked as paid."),
+    LOG_ORDER_APPROVED: _("Exhibition order approved."),
+    LOG_ORDER_DENIED: _("Exhibition order denied."),
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
