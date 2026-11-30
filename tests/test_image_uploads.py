@@ -9,7 +9,7 @@ from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 from PIL import Image
 
-from exhibition.forms import ExhibitionRequestForm, ExhibitorInfoForm
+from exhibition.forms import ExhibitionLayoutForm, ExhibitionRequestForm, ExhibitorInfoForm
 from exhibition.models import (
     ExhibitionAnswer,
     ExhibitionQuestion,
@@ -223,3 +223,38 @@ def test_request_form_stores_logo_banner_and_image_answers_as_webp(event, answer
     for image in (exhibition_request.logo, exhibition_request.banner, answer.file):
         assert image.name.endswith(".webp")
         assert stored_format(image)[0] == "WEBP"
+
+
+@pytest.mark.django_db
+def test_layout_image_is_resized_and_stored_as_webp(event):
+    with scopes_disabled():
+        settings, _ = ExhibitorSettings.objects.get_or_create(event=event)
+        form = ExhibitionLayoutForm(
+            data={},
+            files={"layout_image": make_image("floor-plan.png", "PNG", size=(3000, 1500))},
+            instance=settings,
+            event=event,
+        )
+        assert form.is_valid(), form.errors
+        settings = form.save()
+
+    assert settings.layout_image.name.endswith("/floor-plan.webp")
+    assert stored_format(settings.layout_image) == ("WEBP", (1920, 960))
+
+
+@pytest.mark.django_db
+def test_animated_layout_image_is_rejected(event):
+    buffer = BytesIO()
+    frames = [Image.new("RGB", (40, 40), color=color) for color in ("white", "black")]
+    frames[0].save(buffer, format="WEBP", save_all=True, append_images=frames[1:])
+    with scopes_disabled():
+        settings, _ = ExhibitorSettings.objects.get_or_create(event=event)
+        form = ExhibitionLayoutForm(
+            data={},
+            files={"layout_image": SimpleUploadedFile("floor-plan.webp", buffer.getvalue())},
+            instance=settings,
+            event=event,
+        )
+
+        assert not form.is_valid()
+    assert form.errors["layout_image"] == ["Animated images are not supported. Please upload a still image."]

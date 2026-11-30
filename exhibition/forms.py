@@ -60,7 +60,6 @@ from . import mail as mail_helpers
 from .models import (
     DEPENDENCY_PARENT_VARIANTS,
     LAYOUT_IMAGE_EXTENSIONS,
-    LAYOUT_IMAGE_FORMATS,
     ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
     REQUEST_DEFAULT_FIELD_KEYS,
@@ -118,7 +117,11 @@ def flag_oversized_upload(form, field_name, submitted):
 
 EXHIBITION_IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
 
-EXHIBITION_IMAGE_SETTING_KEYS = {"logo": "organizer_logo_image", "banner": "organizer_header_image"}
+EXHIBITION_IMAGE_SETTING_KEYS = {
+    "logo": "organizer_logo_image",
+    "banner": "organizer_header_image",
+    "layout_image": "organizer_header_image",
+}
 
 
 def mpo_primary_image(upload):
@@ -135,7 +138,7 @@ def mpo_primary_image(upload):
 
 
 class ExhibitionImageUploadMixin:
-    """Store new logo and banner uploads as WebP, through the same pipeline core uses for event images."""
+    """Store new image uploads as WebP, through the same pipeline core uses for event images."""
 
     def set_image_accept_attrs(self):
         for field_name in EXHIBITION_IMAGE_SETTING_KEYS:
@@ -172,6 +175,8 @@ class ExhibitionImageUploadMixin:
             result.optimized.read(),
             content_type=f"image/{result.optimized_ext}",
         )
+
+
 def profile_help_text(field, setting):
     """An organizer's own help text replaces the field's; the default one follows it."""
     if setting.get("custom_help_text"):
@@ -1115,7 +1120,7 @@ class ExhibitorVoucherDefaultsForm(forms.ModelForm):
             self.fields[name].choices = [("", empty_label), *((tag, tag) for tag in known)]
 
 
-class ExhibitionLayoutForm(I18nModelForm):
+class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
     """The floor plan shown to visitors of the public Exhibition page."""
 
     class Meta:
@@ -1134,10 +1139,7 @@ class ExhibitionLayoutForm(I18nModelForm):
         layout_image = self.cleaned_data.get("layout_image")
         if flag_oversized_upload(self, "layout_image", layout_image):
             return layout_image
-        image = getattr(layout_image, "image", None)
-        if isinstance(layout_image, UploadedFile) and getattr(image, "format", None) not in LAYOUT_IMAGE_FORMATS:
-            raise forms.ValidationError(_("Upload a PNG, JPG or WebP image."))
-        return layout_image
+        return self.convert_image_upload("layout_image")
 
     def save(self, commit=True):
         instance = super().save(commit=commit)

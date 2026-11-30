@@ -5,7 +5,7 @@ from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
-from eventyay.common.management.commands.backfill_images import get_image_targets
+from eventyay.common.management.commands import backfill_images as core_backfill_images
 from PIL import Image
 
 from exhibition.models import (
@@ -14,7 +14,12 @@ from exhibition.models import (
     ExhibitionQuestionVariant,
     ExhibitionRequest,
     ExhibitorInfo,
+    ExhibitorSettings,
 )
+
+get_image_targets = getattr(core_backfill_images, "get_image_targets", None)
+if get_image_targets is None:
+    pytest.skip("This core has no plugin targets for backfill_images yet.", allow_module_level=True)
 
 
 def make_png_bytes(size=(60, 60), color="blue"):
@@ -37,6 +42,7 @@ def test_exhibition_images_are_registered_with_core_backfill():
     assert targets["exhibition_request_logo"] == (ExhibitionRequest, "logo", False)
     assert targets["exhibition_request_banner"] == (ExhibitionRequest, "banner", False)
     assert targets["exhibition_answer"] == (ExhibitionAnswer, "file", False, True)
+    assert targets["exhibition_layout_image"] == (ExhibitorSettings, "layout_image", False)
 
 
 @pytest.mark.django_db

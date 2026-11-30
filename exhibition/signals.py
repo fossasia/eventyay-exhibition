@@ -8,12 +8,12 @@ from django.urls import reverse
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scopes_disabled
+from eventyay.base import signals as core_signals
 from eventyay.base.email import SimpleFunctionalMailTextPlaceholder
 from eventyay.base.signals import (
     logentry_display,
     logentry_object_link,
     periodic_task,
-    register_image_backfill_targets,
     register_mail_placeholders,
 )
 from eventyay.base.templatetags.money import money_filter
@@ -765,16 +765,23 @@ def expire_overdue_exhibition_orders(sender, **kwargs):
     expire_overdue_orders()
 
 
-@receiver(register_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets")
 def exhibition_image_backfill_targets(sender, **kwargs):
     return {
         "exhibition_exhibitor_logo": (ExhibitorInfo, "logo", False),
         "exhibition_exhibitor_banner": (ExhibitorInfo, "banner", False),
         "exhibition_request_logo": (ExhibitionRequest, "logo", False),
         "exhibition_request_banner": (ExhibitionRequest, "banner", False),
+        "exhibition_layout_image": (ExhibitorSettings, "layout_image", False),
         # Answers can also be PDFs or documents, so only raster images are converted.
         "exhibition_answer": (ExhibitionAnswer, "file", False, True),
     }
+
+
+register_image_backfill_targets = getattr(core_signals, "register_image_backfill_targets", None)
+if register_image_backfill_targets is not None:
+    register_image_backfill_targets.connect(
+        exhibition_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets"
+    )
 
 
 def is_admin_page(request):

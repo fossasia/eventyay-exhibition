@@ -110,7 +110,6 @@ def exhibitor_slides_path(instance, filename):
 
 
 LAYOUT_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
-LAYOUT_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
 
 
 def exhibition_layout_path(instance, filename):
