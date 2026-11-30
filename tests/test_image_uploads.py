@@ -4,12 +4,20 @@ from unittest.mock import patch
 
 import pytest
 from conftest import STORED_IMAGES
+from django.core.exceptions import ValidationError
+from django.core.files.base import File
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 from PIL import Image
 
-from exhibition.forms import ExhibitionLayoutForm, ExhibitionRequestForm, ExhibitorInfoForm
+from exhibition.forms import (
+    ANSWER_FILE_EXTENSIONS,
+    ExhibitionAnswerFileField,
+    ExhibitionLayoutForm,
+    ExhibitionRequestForm,
+    ExhibitorInfoForm,
+)
 from exhibition.models import (
     ExhibitionAnswer,
     ExhibitionQuestion,
@@ -258,3 +266,46 @@ def test_animated_layout_image_is_rejected(event):
 
         assert not form.is_valid()
     assert form.errors["layout_image"] == ["Animated images are not supported. Please upload a still image."]
+
+
+def answer_file_field():
+    return ExhibitionAnswerFileField(ext_whitelist=ANSWER_FILE_EXTENSIONS, required=False)
+
+
+@pytest.mark.parametrize(("name", "image_format"), [("plan.png", "PNG"), ("plan.jpg", "JPEG"), ("plan.webp", "WEBP")])
+def test_image_answers_accept_png_jpeg_and_webp(name, image_format):
+    upload = make_image(name, image_format)
+
+    assert answer_file_field().clean(upload) is upload
+
+
+@pytest.mark.parametrize(("name", "image_format"), [("plan.gif", "GIF"), ("plan.bmp", "BMP"), ("plan.tiff", "TIFF")])
+def test_image_answers_reject_other_image_formats(name, image_format):
+    with pytest.raises(ValidationError):
+        answer_file_field().clean(make_image(name, image_format))
+
+
+@pytest.mark.parametrize("content", [None, b"not an image"])
+def test_image_answers_are_checked_by_their_content_not_their_name(content):
+    upload = make_image("plan.png", "GIF")
+    if content is not None:
+        upload = SimpleUploadedFile("plan.png", content)
+
+    with pytest.raises(ValidationError) as error:
+        answer_file_field().clean(upload)
+    assert error.value.messages == ["Upload a PNG, JPG or WebP image."]
+
+
+@pytest.mark.parametrize(("name", "content"), [("proposal.pdf", b"%PDF-1.4"), ("logo.svg", b"<svg></svg>")])
+def test_documents_and_svg_answers_are_still_accepted(name, content):
+    upload = SimpleUploadedFile(name, content)
+
+    assert answer_file_field().clean(upload) is upload
+
+
+def test_a_stored_answer_in_a_format_no_longer_offered_is_kept():
+    buffer = BytesIO()
+    Image.new("RGB", (4, 4)).save(buffer, format="GIF")
+    stored = File(buffer, name="exhibitors/answers/old.gif")
+
+    assert answer_file_field().clean(None, stored) is stored

@@ -1202,18 +1202,10 @@ class CallSettingsForm(I18nModelForm):
             )
 
 
+ANSWER_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".jfif", ".webp")
+
 ANSWER_FILE_EXTENSIONS = (
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".jfif",
-    ".gif",
-    ".bmp",
-    ".tif",
-    ".tiff",
-    ".heic",
-    ".heif",
-    ".webp",
+    *ANSWER_IMAGE_EXTENSIONS,
     ".svg",
     ".pdf",
     ".txt",
@@ -1225,6 +1217,28 @@ ANSWER_FILE_EXTENSIONS = (
     ".pptx",
     ".pages",
 )
+
+
+class ExhibitionAnswerFileField(ExtFileField):
+    """A file answer: images must be PNG, JPG or WebP; documents and SVG pass by extension, as before."""
+
+    def clean(self, data, initial=None):
+        if not isinstance(data, UploadedFile):
+            # No new upload: keep a stored answer even in a format that is no longer offered.
+            return super(ExtFileField, self).clean(data, initial)
+        upload = super().clean(data, initial)
+        if Path(upload.name).suffix.lower() in ANSWER_IMAGE_EXTENSIONS:
+            try:
+                upload.seek(0)
+                with Image.open(upload) as image:
+                    image_format = image.format
+            except (OSError, ValueError, Image.DecompressionBombError):
+                image_format = None
+            finally:
+                upload.seek(0)
+            if image_format != "MPO" and Image.MIME.get(image_format) not in EXHIBITION_IMAGE_CONTENT_TYPES:
+                raise ValidationError(_("Upload a PNG, JPG or WebP image."))
+        return upload
 
 
 def parse_answer_datetime(value):
@@ -1370,7 +1384,7 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                 ),
             )
         if question.variant == ExhibitionQuestionVariant.FILE:
-            return ExtFileField(
+            return ExhibitionAnswerFileField(
                 disabled=readonly,
                 ext_whitelist=ANSWER_FILE_EXTENSIONS,
                 help_text=help_text,
