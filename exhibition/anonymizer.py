@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.utils.translation import gettext_lazy as _
 from eventyay.base.anonymizer import BaseTicketingAnonymizer
 from eventyay.base.models import Order
@@ -27,8 +28,14 @@ class LeadAttendeeAnonymizer(BaseTicketingAnonymizer):
         return {"leads": (self.order_leads(order), ("attendee",))}
 
     def anonymize_order(self, order: Order) -> None:
-        for lead in self.order_leads(order):
-            kept = {key: value for key, value in lead.attendee.items() if key in KEPT_ATTENDEE_KEYS}
-            if kept != lead.attendee:
-                lead.attendee = kept
-                lead.save(update_fields=["attendee"])
+        # Lock each lead before reading it so that a concurrent edit from the lead scanning app cannot
+        # write stale identifying keys back, and this save cannot overwrite a newer note or tags.
+        for lead_id in list(self.order_leads(order).values_list("pk", flat=True)):
+            with transaction.atomic():
+                lead = Lead.objects.select_for_update().get(pk=lead_id)
+                if lead.attendee is None:
+                    continue
+                kept = {key: value for key, value in lead.attendee.items() if key in KEPT_ATTENDEE_KEYS}
+                if kept != lead.attendee:
+                    lead.attendee = kept
+                    lead.save(update_fields=["attendee"])
