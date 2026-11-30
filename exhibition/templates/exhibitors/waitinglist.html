@@ -1,25 +1,34 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
 {% load bootstrap3 %}
+{% load money %}
+{% load static %}
 
 {% block title %}{{ request.event.name }} - {% trans "Waiting list" %}{% endblock %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" type="text/css" href="{% static 'pretixcontrol/css/tickets-mobile.css' %}" />
+    <link rel="stylesheet" type="text/css" href="{% static 'pretixcontrol/css/orders-mobile.css' %}" />
+{% endblock %}
 
 {% block exhibitors_header %}
     <h1>{% trans "Waiting list" %}</h1>
 {% endblock %}
 
 {% block exhibitors_content %}
-    <p>
-        {% blocktrans trimmed %}
-            When exhibition packages sell out, buyers can join a waiting list. When capacity frees up,
-            you can send a reserved invite that holds a place for a limited time — just like ticket
-            waiting-list vouchers.
-        {% endblocktrans %}
-    </p>
+    {% if not wl_settings.waiting_list_enabled %}
+        <div class="alert alert-danger">
+            {% blocktrans trimmed %}
+                The waiting list is disabled, so if exhibition packages are sold out, people cannot add
+                themselves to this list. Enable it in the settings below if you want to offer a waiting list.
+            {% endblocktrans %}
+        </div>
+    {% endif %}
 
     <div class="panel panel-default">
         <div class="panel-heading">
-            <h3 class="panel-title">{% trans "Settings" %}</h3>
+            {% trans "Settings" %}
         </div>
         <div class="panel-body">
             <form method="post" class="form-horizontal">
@@ -35,112 +44,200 @@
         </div>
     </div>
 
-    <p class="list-toolbar">
-        <form method="post" class="form-inline" style="display:inline">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="auto">
-            <button type="submit" class="btn btn-default">
-                <i class="fa fa-magic"></i> {% trans "Assign automatically" %}
-            </button>
+    <div class="row waiting-list-panels">
+        <form method="post" class="col-md-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">
+                    {% trans "Send invites" %}
+                </div>
+                <div class="panel-body form-inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="auto">
+                    {% if wl_settings.waiting_list_auto %}
+                        <p>
+                            {% blocktrans trimmed %}
+                                You have configured that invites will automatically be sent to the persons on this
+                                list who waited the longest as soon as capacity becomes available. If you want, you
+                                can also send them out manually right now.
+                            {% endblocktrans %}
+                        </p>
+                    {% else %}
+                        <p>
+                            {% blocktrans trimmed %}
+                                You have configured that invites will <strong>not</strong> be sent automatically.
+                                You can either send them one-by-one in an order of your choice by clicking the
+                                buttons next to a line in this table (if sufficient quota is available) or you can
+                                press the big button below this text to send out as many invites as currently
+                                possible to the persons who waited longest.
+                            {% endblocktrans %}
+                        </p>
+                    {% endif %}
+                    <button class="btn btn-large btn-primary" type="submit">
+                        {% trans "Send as many invites as possible" %}
+                    </button>
+                </div>
+            </div>
         </form>
-        <span class="text-muted">
-            {% blocktrans trimmed count count=waiting_count %}
-                {{ count }} person currently waiting
-            {% plural %}
-                {{ count }} people currently waiting
-            {% endblocktrans %}
-        </span>
-    </p>
-
-    <ul class="nav nav-pills">
-        <li {% if status == "w" %}class="active"{% endif %}>
-            <a href="?status=w">{% trans "Waiting" %}</a>
-        </li>
-        <li {% if status == "s" %}class="active"{% endif %}>
-            <a href="?status=s">{% trans "Invite sent" %}</a>
-        </li>
-        <li {% if status == "r" %}class="active"{% endif %}>
-            <a href="?status=r">{% trans "Redeemed" %}</a>
-        </li>
-        <li {% if status == "a" %}class="active"{% endif %}>
-            <a href="?status=a">{% trans "All" %}</a>
-        </li>
-    </ul>
-
-    <form method="get" class="form-inline" style="margin: 1em 0">
-        <input type="hidden" name="status" value="{{ status }}">
-        <label for="id_product">{% trans "Product" %}</label>
-        <select name="product" id="id_product" class="form-control" onchange="this.form.submit()">
-            <option value="">{% trans "All products" %}</option>
-            {% for product in products %}
-                <option value="{{ product.pk }}" {% if selected_product == product.pk|stringformat:"s" %}selected{% endif %}>
-                    {{ product }}
-                </option>
-            {% endfor %}
-        </select>
-    </form>
-
-    {% if not entries %}
-        <div class="empty-collection">
-            <p>{% trans "No waiting list entries match this filter." %}</p>
+        <div class="col-md-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">
+                    {% trans "Sales estimate" %}
+                </div>
+                <div class="panel-body">
+                    {% blocktrans trimmed with amount=estimate|default:0|money:request.event.currency %}
+                        If you can make enough room at your event to fit all the persons on the waiting list in, you
+                        could sell packages worth an additional <strong>{{ amount }}</strong>.
+                    {% endblocktrans %}
+                </div>
+            </div>
         </div>
-    {% else %}
-        <div class="table-responsive">
-            <table class="table table-condensed table-hover">
-                <thead>
-                <tr>
-                    <th>{% trans "Since" %}</th>
-                    <th>{% trans "Name" %}</th>
-                    <th>{% trans "Email" %}</th>
-                    <th>{% trans "Product" %}</th>
-                    <th>{% trans "Priority" %}</th>
-                    <th>{% trans "Invite" %}</th>
-                    <th></th>
-                </tr>
-                </thead>
-                <tbody>
-                {% for entry in entries %}
-                    <tr>
-                        <td>{{ entry.created|date:"SHORT_DATETIME_FORMAT" }}</td>
-                        <td>{{ entry.name|default:"—" }}</td>
-                        <td>{{ entry.email }}</td>
-                        <td>{{ entry.product }}</td>
-                        <td>{{ entry.priority }}</td>
-                        <td>
-                            {% if entry.invite_redeemed_at %}
-                                {% trans "Redeemed" %}
-                                {% if entry.redeemed_order %}
-                                    (<a href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=entry.redeemed_order.code %}">{{ entry.redeemed_order.code }}</a>)
-                                {% endif %}
-                            {% elif entry.invite_code %}
-                                <code>{{ entry.invite_code }}</code>
-                                <br>
-                                <small class="text-muted">
-                                    {% blocktrans trimmed with until=entry.invite_valid_until|date:"SHORT_DATETIME_FORMAT" %}
-                                        Valid until {{ until }}
-                                    {% endblocktrans %}
-                                </small>
-                            {% else %}
-                                —
-                            {% endif %}
-                        </td>
-                        <td class="text-right">
-                            {% if not entry.invite_code and not entry.invite_redeemed_at %}
-                                <form method="post" style="display:inline">
-                                    {% csrf_token %}
-                                    <input type="hidden" name="entry" value="{{ entry.pk }}">
-                                    <button type="submit" name="action" value="send" class="btn btn-xs btn-primary">{% trans "Send invite" %}</button>
-                                    <button type="submit" name="action" value="move_top" class="btn btn-xs btn-default">{% trans "Move to top" %}</button>
-                                    <button type="submit" name="action" value="move_end" class="btn btn-xs btn-default">{% trans "Move to end" %}</button>
-                                </form>
-                                <a href="{% url 'plugins:exhibition:products.waitinglist.delete' organizer=request.event.organizer.slug event=request.event.slug pk=entry.pk %}" class="btn btn-xs btn-danger">{% trans "Delete" %}</a>
-                            {% endif %}
-                        </td>
-                    </tr>
-                {% endfor %}
-                </tbody>
-            </table>
-        </div>
+    </div>
+
+    <div class="advanced-filter-search waiting-list-filter">
+        <form class="filter-form advanced-filter-search-form" action="" method="get">
+            <div class="advanced-filter-search-bar">
+                <div class="input-group advanced-filter-search-query-group">
+                    <select name="status" class="form-control">
+                        <option value="" {% if not status or status == "a" %}selected="selected"{% endif %}>
+                            {% trans "All entries" %}
+                        </option>
+                        <option value="w" {% if status == "w" %}selected="selected"{% endif %}>
+                            {% trans "Waiting for an invite" %}
+                        </option>
+                        <option value="s" {% if status == "s" %}selected="selected"{% endif %}>
+                            {% trans "Invite sent" %}
+                        </option>
+                        <option value="r" {% if status == "r" %}selected="selected"{% endif %}>
+                            {% trans "Successfully redeemed" %}
+                        </option>
+                    </select>
+                </div>
+                <div class="input-group advanced-filter-search-query-group">
+                    <select name="product" class="form-control">
+                        <option value="">{% trans "All products" %}</option>
+                        {% for product in products %}
+                            <option value="{{ product.id }}"
+                                    {% if selected_product|add:0 == product.id %}selected="selected"{% endif %}>
+                                {{ product }}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="advanced-filter-search-actions">
+                    <a href="{{ request.path }}" class="btn btn-default btn-clear-filter"
+                       aria-label="{% trans 'Clear filters' %}" title="{% trans 'Clear filters' %}">
+                        <span class="fa fa-eraser" aria-hidden="true"></span>
+                        <span class="sr-only">{% trans "Clear filters" %}</span>
+                    </a>
+                    <button class="btn btn-primary" type="submit" aria-label="{% trans 'Apply filters' %}">
+                        <span class="fa fa-filter" aria-hidden="true"></span>
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+
+    <div>
+        <form method="post" action="?next={{ request.get_full_path|urlencode }}">
+            {% csrf_token %}
+            {% if entries|length == 0 %}
+                <p class="orders-section-empty">
+                    {% if filtered %}
+                        {% trans "No waiting list entries match the current filters." %}
+                    {% else %}
+                        {% trans "Nobody is on the waiting list yet." %}
+                    {% endif %}
+                </p>
+            {% else %}
+                <div class="table-responsive">
+                    <table class="table table-condensed table-hover table-flip tickets-table waiting-list-table">
+                        <thead>
+                        <tr>
+                            <th>{% trans "Name" %}</th>
+                            <th>{% trans "Email" %}</th>
+                            <th>{% trans "Product" %}</th>
+                            <th>{% trans "On the list since" %}</th>
+                            <th>{% trans "Status" %}</th>
+                            <th>{% trans "Invite" %}</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for entry in entries %}
+                            <tr>
+                                <td>{{ entry.name|default:"" }}</td>
+                                <td class="list-name-cell">
+                                    <strong>{{ entry.email }}</strong>
+                                </td>
+                                <td>{{ entry.product }}</td>
+                                <td>
+                                    {{ entry.created|date:"SHORT_DATETIME_FORMAT" }}
+                                    {% if entry.priority != 0 %}
+                                        <span class="label label-info" data-toggle="tooltip"
+                                              title="{% trans 'This entry has a modified priority. The higher this number is, the earlier this person will be assigned an invite.' %}">
+                                            {% if entry.priority > 0 %}+{% endif %}{{ entry.priority }}
+                                        </span>
+                                    {% endif %}
+                                </td>
+                                <td class="list-meta">
+                                    {% if entry.invite_redeemed_at %}
+                                        <span class="label label-success">{% trans "Invite redeemed" %}</span>
+                                    {% elif entry.invite_code %}
+                                        {% if entry.has_active_invite %}
+                                            <span class="label label-warning">{% trans "Invite sent" %}</span>
+                                        {% else %}
+                                            <span class="label label-danger">{% trans "Invite expired" %}</span>
+                                        {% endif %}
+                                    {% elif entry.availability %}
+                                        <span class="label label-warning">{% trans "Waiting, product available" %}</span>
+                                    {% else %}
+                                        <span class="label label-danger">{% trans "Waiting, product unavailable" %}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if entry.invite_redeemed_at and entry.redeemed_order %}
+                                        <a href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=entry.redeemed_order.code %}">
+                                            {{ entry.redeemed_order.code }}
+                                        </a>
+                                    {% elif entry.invite_code %}
+                                        <code>{{ entry.invite_code }}</code>
+                                    {% elif not entry.invite_code and not entry.invite_redeemed_at and entry.availability %}
+                                        <button name="send" value="{{ entry.pk }}" class="btn btn-default btn-xs">
+                                            {% trans "Send an invite" %}
+                                        </button>
+                                    {% endif %}
+                                </td>
+                                <td class="list-actions text-right flip">
+                                    {% if not entry.invite_code and not entry.invite_redeemed_at %}
+                                        <button name="move_top" value="{{ entry.pk }}" class="btn btn-default btn-sm"
+                                                data-toggle="tooltip" title="{% trans 'Move to the top of the list' %}">
+                                            <span class="fa fa-thumbs-up"></span>
+                                        </button>
+                                        <button name="move_end" value="{{ entry.pk }}" class="btn btn-default btn-sm"
+                                                data-toggle="tooltip" title="{% trans 'Move to the end of the list' %}">
+                                            <span class="fa fa-thumbs-down"></span>
+                                        </button>
+                                        <a href="{% url 'plugins:exhibition:products.waitinglist.delete' organizer=request.event.organizer.slug event=request.event.slug pk=entry.pk %}?next={{ request.get_full_path|urlencode }}"
+                                           class="btn btn-delete btn-danger btn-sm">
+                                            <i class="fa fa-trash"></i>
+                                        </a>
+                                    {% else %}
+                                        <button type="button" class="btn btn-default btn-sm disabled">
+                                            <span class="fa fa-thumbs-up"></span>
+                                        </button>
+                                        <button type="button" class="btn btn-default btn-sm disabled">
+                                            <span class="fa fa-thumbs-down"></span>
+                                        </button>
+                                        <span class="btn btn-delete btn-danger btn-sm disabled"><i class="fa fa-trash"></i></span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </form>
         {% include "pretixcontrol/pagination.html" %}
-    {% endif %}
+    </div>
 {% endblock %}

@@ -1,7 +1,9 @@
 """Public join and organizer management for exhibition waiting lists."""
 
+from decimal import Decimal
+
 from django.contrib import messages
-from django.db.models import Max, Min
+from django.db.models import Max, Min, Sum
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils.functional import cached_property
@@ -118,7 +120,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             .select_related("product", "redeemed_order")
             .order_by("-priority", "created")
         )
-        status = self.request.GET.get("status", "w")
+        status = self.request.GET.get("status", "")
         if status == "w":
             qs = qs.filter(invite_code__isnull=True, invite_redeemed_at__isnull=True)
         elif status == "s":
@@ -130,18 +132,33 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             qs = qs.filter(product_id=product)
         return qs
 
+    def get_sales_estimate(self):
+        total = ExhibitionWaitingListEntry.objects.filter(
+            event=self.request.event,
+            invite_code__isnull=True,
+            invite_redeemed_at__isnull=True,
+        ).aggregate(s=Sum("product__price"))["s"]
+        return total or Decimal("0.00")
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx["status"] = self.request.GET.get("status", "w")
-        ctx["settings_form"] = ExhibitionWaitingListSettingsForm(
-            instance=waiting_list_settings(self.request.event),
-        )
+        status = self.request.GET.get("status", "")
+        selected_product = self.request.GET.get("product", "")
+        ctx["status"] = status
+        ctx["selected_product"] = selected_product
+        ctx["filtered"] = bool(status in ("w", "s", "r") or selected_product)
+        ctx["wl_settings"] = waiting_list_settings(self.request.event)
+        ctx["settings_form"] = ExhibitionWaitingListSettingsForm(instance=ctx["wl_settings"])
         ctx["products"] = ExhibitionProduct.objects.filter(event=self.request.event).order_by("position", "id")
-        ctx["selected_product"] = self.request.GET.get("product", "")
-        ctx["waiting_count"] = ExhibitionWaitingListEntry.objects.filter(
-            event=self.request.event, invite_code__isnull=True, invite_redeemed_at__isnull=True
-        ).count()
+        ctx["estimate"] = self.get_sales_estimate()
+        for entry in ctx["entries"]:
+            remaining = entry.product.remaining_capacity(count_waitinglist=False)
+            entry.availability = remaining is None or remaining > 0
         return ctx
+
+    def _redirect_back(self, request):
+        nxt = request.GET.get("next") or request.get_full_path()
+        return redirect(nxt)
 
     def post(self, request, *args, **kwargs):
         if not request.user.has_event_permission(
@@ -176,29 +193,37 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             return redirect(request.path)
 
         cleanup_expired_invites(request.event)
-        entry_id = request.POST.get("entry")
-        entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=entry_id)
-        if action == "send":
+
+        if "send" in request.POST:
+            entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=request.POST.get("send"))
             try:
                 entry.send_invite(user=request.user)
                 messages.success(request, _("An invite has been sent to {email}.").format(email=entry.email))
             except ExhibitionWaitingListException as exc:
                 messages.error(request, str(exc))
-        elif action == "move_top":
+            return self._redirect_back(request)
+
+        if "move_top" in request.POST:
+            entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=request.POST.get("move_top"))
             max_prio = (
                 ExhibitionWaitingListEntry.objects.filter(event=request.event).aggregate(m=Max("priority"))["m"] or 0
             )
             entry.priority = max_prio + 1
             entry.save(update_fields=["priority"])
             messages.success(request, _("The entry has been moved to the top of the list."))
-        elif action == "move_end":
+            return self._redirect_back(request)
+
+        if "move_end" in request.POST:
+            entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=request.POST.get("move_end"))
             min_prio = (
                 ExhibitionWaitingListEntry.objects.filter(event=request.event).aggregate(m=Min("priority"))["m"] or 0
             )
             entry.priority = min_prio - 1
             entry.save(update_fields=["priority"])
             messages.success(request, _("The entry has been moved to the end of the list."))
-        return redirect(request.get_full_path())
+            return self._redirect_back(request)
+
+        return self._redirect_back(request)
 
 
 class ExhibitionWaitingListDeleteView(ExhibitionWaitingListMixin, TemplateView):
