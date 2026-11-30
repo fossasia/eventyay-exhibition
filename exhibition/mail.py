@@ -3,6 +3,7 @@
 import html
 import json
 import logging
+import math
 import re
 import uuid
 from collections import defaultdict
@@ -510,7 +511,8 @@ def waiting_list_invite_context(entry):
     hours = ""
     if entry.invite_valid_until:
         delta = entry.invite_valid_until - timezone.now()
-        hours = max(int(delta.total_seconds() // 3600), 0)
+        # Round positive remaining time up so a fresh one-hour invite does not show "0 hours".
+        hours = max(math.ceil(delta.total_seconds() / 3600), 0) if delta.total_seconds() > 0 else 0
     return _SafeDict(
         {
             "event_name": str(entry.event.name),

@@ -17,6 +17,8 @@ from .models import (
     ExhibitionOrderStateError,
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionWaitingListEntry,
+    ExhibitionWaitingListException,
     reserve_quota_capacity,
 )
 from .waitinglist import active_invite_for_code, trigger_assignment
@@ -193,6 +195,22 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
+        # Re-load the invite under the same transaction as quota locks so a second
+        # concurrent checkout cannot redeem a stale in-memory invite.
+        if waiting_invite is not None:
+            waiting_invite = (
+                ExhibitionWaitingListEntry.objects.select_for_update()
+                .filter(
+                    pk=waiting_invite.pk,
+                    invite_redeemed_at__isnull=True,
+                    invite_valid_until__gt=timezone.now(),
+                    invite_code__isnull=False,
+                )
+                .select_related("product")
+                .first()
+            )
+            if waiting_invite is None:
+                raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
         reserve_quota_capacity(all_products, ignore_invite=waiting_invite)
         order = ExhibitionOrder.objects.create(
             event=event,
@@ -242,7 +260,10 @@ def place_exhibition_order(
             user=user,
         )
         if waiting_invite is not None:
-            waiting_invite.mark_redeemed(order)
+            try:
+                waiting_invite.mark_redeemed(order)
+            except ExhibitionWaitingListException as exc:
+                raise ExhibitionOrderError(str(exc)) from exc
         if needs_approval:
             pass
         elif not total:

@@ -25,7 +25,7 @@ def waiting_list_enabled(event):
 def assign_automatically(event, *, user=None):
     """Send reserved invites to waiters while capacity remains, highest priority / oldest first."""
     settings_obj = waiting_list_settings(event)
-    if not settings_obj.waiting_list_auto:
+    if not settings_obj.waiting_list_enabled or not settings_obj.waiting_list_auto:
         return 0
 
     cleanup_expired_invites(event)
@@ -35,6 +35,7 @@ def assign_automatically(event, *, user=None):
             event=event,
             invite_code__isnull=True,
             invite_redeemed_at__isnull=True,
+            product__allow_waitinglist=True,
         )
         .select_related("product")
         .order_by("-priority", "created")
@@ -63,7 +64,7 @@ def assign_automatically(event, *, user=None):
 
 def trigger_assignment(event, *, user=None):
     settings_obj = waiting_list_settings(event)
-    if not settings_obj.waiting_list_auto:
+    if not settings_obj.waiting_list_enabled or not settings_obj.waiting_list_auto:
         return 0
     return assign_automatically(event, user=user)
 
@@ -73,7 +74,11 @@ def trigger_assignment(event, *, user=None):
 def process_waitinglist(sender, **kwargs):
     """Periodically assign exhibition waiting-list invites when auto-assign is enabled."""
     product_events = ExhibitionProduct.objects.filter(active=True).values_list("event_id", flat=True).distinct()
-    for settings_obj in ExhibitorSettings.objects.filter(waiting_list_auto=True, event_id__in=product_events):
+    for settings_obj in ExhibitorSettings.objects.filter(
+        waiting_list_enabled=True,
+        waiting_list_auto=True,
+        event_id__in=product_events,
+    ):
         assign_automatically(settings_obj.event)
 
 
@@ -94,7 +99,7 @@ def active_invite_for_code(event, code):
 
 
 def cleanup_expired_invites(event=None):
-    """Clear expired invite codes so capacity returns to the open pool / next waiter."""
+    """Clear expired invites and move those entries behind never-offered waiters."""
     qs = ExhibitionWaitingListEntry.objects.filter(
         invite_code__isnull=False,
         invite_redeemed_at__isnull=True,
@@ -102,4 +107,5 @@ def cleanup_expired_invites(event=None):
     )
     if event is not None:
         qs = qs.filter(event=event)
-    return qs.update(invite_code=None, invite_valid_until=None)
+    # Resetting ``created`` puts expired offers after waiters who have not yet been invited.
+    return qs.update(invite_code=None, invite_valid_until=None, created=timezone.now())

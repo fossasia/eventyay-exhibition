@@ -18,7 +18,12 @@ from .models import (
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
 )
-from .waitinglist import assign_automatically, waiting_list_enabled, waiting_list_settings
+from .waitinglist import (
+    assign_automatically,
+    cleanup_expired_invites,
+    waiting_list_enabled,
+    waiting_list_settings,
+)
 
 
 def packages_url(event):
@@ -107,6 +112,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
     permission = "can_change_event_settings"
 
     def get_queryset(self):
+        cleanup_expired_invites(self.request.event)
         qs = (
             ExhibitionWaitingListEntry.objects.filter(event=self.request.event)
             .select_related("product", "redeemed_order")
@@ -129,7 +135,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
         ctx["status"] = self.request.GET.get("status", "w")
         ctx["settings_form"] = ExhibitionWaitingListSettingsForm(
             instance=waiting_list_settings(self.request.event),
-            event=self.request.event,
         )
         ctx["products"] = ExhibitionProduct.objects.filter(event=self.request.event).order_by("position", "id")
         ctx["selected_product"] = self.request.GET.get("product", "")
@@ -150,7 +155,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             form = ExhibitionWaitingListSettingsForm(
                 request.POST,
                 instance=waiting_list_settings(request.event),
-                event=request.event,
             )
             if form.is_valid():
                 form.save()
@@ -171,6 +175,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             )
             return redirect(request.path)
 
+        cleanup_expired_invites(request.event)
         entry_id = request.POST.get("entry")
         entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=entry_id)
         if action == "send":

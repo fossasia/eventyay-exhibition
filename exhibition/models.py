@@ -2281,6 +2281,10 @@ class ExhibitionWaitingListEntry(LoggedModel):
             self.refresh_from_db()
             if self.invite_code and self.invite_redeemed_at is None:
                 raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+            # Lock quotas before the capacity check so concurrent invites cannot oversell.
+            quota_ids = list(self.product.quotas.order_by("pk").values_list("pk", flat=True))
+            if quota_ids:
+                list(ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk"))
             if self.product.remaining_capacity(count_waitinglist=False) == 0:
                 raise ExhibitionWaitingListException(_("This product is currently not available."))
 
@@ -2305,9 +2309,13 @@ class ExhibitionWaitingListEntry(LoggedModel):
         )
 
     def mark_redeemed(self, order):
-        self.invite_redeemed_at = timezone.now()
-        self.redeemed_order = order
-        self.save(update_fields=["invite_redeemed_at", "redeemed_order"])
+        updated = type(self).objects.filter(pk=self.pk, invite_redeemed_at__isnull=True).update(
+            invite_redeemed_at=timezone.now(),
+            redeemed_order=order,
+        )
+        if not updated:
+            raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
+        self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
 
 
 class ExhibitionQuotaQuerySet(models.QuerySet):
