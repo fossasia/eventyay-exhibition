@@ -170,7 +170,10 @@ def test_assign_invite_on_cancel_and_redeem(event):
 
 
 @pytest.mark.django_db
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    SITE_URL="https://testserver",
+)
 def test_manual_assign_and_organizer_list(event):
     with scopes_disabled():
         event.plugins = "exhibition"
@@ -183,7 +186,7 @@ def test_manual_assign_and_organizer_list(event):
         )
 
     client = _organizer_client(event)
-    response = client.get(_url(event, "products.waitinglist"), secure=True)
+    response = client.get(_url(event, "products.waitinglist"))
     assert response.status_code == 200
     assert b"waiter@example.com" in response.content
 

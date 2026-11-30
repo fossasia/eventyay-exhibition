@@ -2302,7 +2302,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
         mail(
             self.email,
             subject,
-            body,
+            LazyI18nString(body),
             {},
             self.event,
             locale=self.locale,
