@@ -72,6 +72,28 @@ expires, its place is free again. Once a quota is full, its products show as
 Quotas page. The products page warns you about booth products that are not
 on any booth quota.
 
+Waiting list
+------------
+
+Go to **Exhibition → Products → Waiting list** to enable the waiting list for
+sold-out exhibition packages (the same idea as the ticket waiting list):
+
+1. Turn on **Enable waiting list**.
+2. Optionally keep **Automatic waiting list assignment** on so that when an
+   order is cancelled or expires, the next person on the list receives a
+   reserved invite by email.
+3. Set how many hours the invite stays valid.
+
+On each product, **Generate waiting list for this product** (Availability tab)
+must stay on for that package to offer the public waiting-list link.
+
+When a product is sold out, the call page shows a **Waiting list** link.
+Buyers enter their email and get a confirmation on the page. Organizers can
+list, reorder, delete, or manually send invites from the waiting-list page.
+An invite reserves capacity (like a ticket waiting-list voucher). Redeeming
+it starts checkout with that package; expired invites return capacity to the
+pool.
+
 The order form
 --------------
 

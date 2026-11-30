@@ -25,6 +25,7 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from . import waitinglist as _waitinglist  # noqa: F401 — registers periodic waiting-list assignment
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
@@ -84,6 +85,8 @@ from .models import (
     LOG_REQUEST_CHANGED,
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
+    LOG_WAITINGLIST_DELETED,
+    LOG_WAITINGLIST_INVITE,
     REQUEST_LOG_ACTIONS,
     ExhibitionEmailDraft,
     ExhibitionEmailQueue,
@@ -589,6 +592,8 @@ LOG_ENTRY_LABELS = {
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
+    LOG_WAITINGLIST_INVITE: _("Exhibition waiting-list invite sent."),
+    LOG_WAITINGLIST_DELETED: _("Exhibition waiting-list entry deleted."),
     LOG_QUOTA_ADDED: _("Exhibition quota created."),
     LOG_QUOTA_CHANGED: _("Exhibition quota changed."),
     LOG_QUOTA_DELETED: _("Exhibition quota deleted."),

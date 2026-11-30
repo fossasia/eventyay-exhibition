@@ -19,6 +19,7 @@ from .models import (
     ExhibitionProduct,
     reserve_quota_capacity,
 )
+from .waitinglist import active_invite_for_code, trigger_assignment
 
 SUPPORTED_PAYMENT_PROVIDERS = ("manual", "banktransfer")
 FREE_PAYMENT_PROVIDER = "free"
@@ -148,6 +149,7 @@ def place_exhibition_order(
     check_availability=True,
     paid=False,
     payment_reference="",
+    waiting_invite_code=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
     products = list(products)
@@ -157,6 +159,11 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The order form has errors.")
 
     addon_list = list(addons or [])
+    waiting_invite = active_invite_for_code(event, waiting_invite_code) if waiting_invite_code else None
+    if waiting_invite_code and waiting_invite is None:
+        raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
+    if waiting_invite and waiting_invite.product_id not in {product.pk for product in products}:
+        raise ExhibitionOrderError("The waiting-list invite does not match the selected products.")
 
     now = timezone.now()
     for product in products:
@@ -186,7 +193,7 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
-        reserve_quota_capacity(all_products)
+        reserve_quota_capacity(all_products, ignore_invite=waiting_invite)
         order = ExhibitionOrder.objects.create(
             event=event,
             organization_name=organization_name,
@@ -234,6 +241,8 @@ def place_exhibition_order(
             },
             user=user,
         )
+        if waiting_invite is not None:
+            waiting_invite.mark_redeemed(order)
         if needs_approval:
             pass
         elif not total:
@@ -251,10 +260,19 @@ def expire_overdue_orders(now=None):
         expires__lt=now or timezone.now(),
     ).select_related("event")
     expired = 0
+    events = set()
     for order in overdue:
         try:
             order.expire()
         except ExhibitionOrderStateError:
             continue
         expired += 1
+        events.add(order.event_id)
+    for event_id in events:
+        from eventyay.base.models import Event
+
+        try:
+            trigger_assignment(Event.objects.get(pk=event_id))
+        except Event.DoesNotExist:
+            continue
     return expired

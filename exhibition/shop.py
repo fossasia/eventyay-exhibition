@@ -26,13 +26,14 @@ from .models import (
     ExhibitionQuotaExceeded,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
+from .waitinglist import active_invite_for_code, waiting_list_enabled
 
 
 def checkout_session_key(event):
     return f"exhibition_checkout_{event.pk}"
 
 
-def shop_products(event):
+def shop_products(event, *, waiting_invite=None):
     """The exhibition products on sale now, in sales order, each told whether its quotas are sold out."""
     products = list(
         ExhibitionProduct.objects.filter(event=event)
@@ -41,9 +42,16 @@ def shop_products(event):
         .in_sales_order()
         .select_related("category")
     )
+    list_enabled = waiting_list_enabled(event)
     for product in products:
-        product.remaining = product.remaining_capacity()
+        product.remaining = product.remaining_capacity(count_waitinglist=True)
         product.sold_out = product.remaining == 0
+        if waiting_invite and waiting_invite.product_id == product.pk and waiting_invite.has_active_invite:
+            product.sold_out = False
+            product.waiting_invite = waiting_invite
+        product.show_waiting_list = bool(
+            product.sold_out and list_enabled and product.allow_waitinglist and product.is_available()
+        )
     return products
 
 
@@ -89,10 +97,32 @@ class ShopIndexView(View):
     """Starts the checkout with the packages picked on the call for exhibitors page."""
 
     @cached_property
+    def waiting_invite(self):
+        code = self.request.GET.get("waiting_invite") or self.request.POST.get("waiting_invite")
+        return active_invite_for_code(self.request.event, code)
+
+    @cached_property
     def products(self):
-        return shop_products(self.request.event)
+        return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def get(self, request, *args, **kwargs):
+        invite = self.waiting_invite
+        if invite:
+            key = checkout_session_key(request.event)
+            cart = request.session.get(key, {})
+            cart["products"] = [invite.product_id]
+            cart["waiting_invite"] = invite.invite_code
+            cart.pop("addons", None)
+            request.session[key] = cart
+            messages.success(
+                request,
+                _("Your waiting-list invite for {product} has been applied. Please complete checkout.").format(
+                    product=invite.product
+                ),
+            )
+            if invite.product.addons.exists():
+                return redirect(shop_url(request.event, "shop.checkout.addons"))
+            return redirect(shop_url(request.event, "shop.checkout.details"))
         return redirect(packages_url(request.event))
 
     def post(self, request, *args, **kwargs):
@@ -114,6 +144,10 @@ class ShopIndexView(View):
         key = checkout_session_key(request.event)
         cart = request.session.get(key, {})
         cart["products"] = [product.pk for product in chosen]
+        if self.waiting_invite and self.waiting_invite.product_id in cart["products"]:
+            cart["waiting_invite"] = self.waiting_invite.invite_code
+        else:
+            cart.pop("waiting_invite", None)
         cart.pop("addons", None)
         request.session[key] = cart
         if any(p.addons.exists() for p in chosen):
@@ -658,6 +692,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
                 order_form=form,
                 payment_provider=self.payment_provider.identifier if self.payment_provider else "",
                 user=request.user if request.user.is_authenticated else None,
+                waiting_invite_code=self.cart.get("waiting_invite"),
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("Sorry, one of the selected products has sold out in the meantime."))

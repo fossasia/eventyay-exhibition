@@ -1,0 +1,239 @@
+"""Public join and organizer management for exhibition waiting lists."""
+
+from django.contrib import messages
+from django.db.models import Max
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
+from django.utils.functional import cached_property
+from django.utils.translation import gettext_lazy as _
+from django.views.generic import FormView, ListView, TemplateView, View
+from eventyay.base.i18n import get_language_without_region
+from eventyay.control.permissions import EventPermissionRequiredMixin
+from eventyay.presale.views import EventViewMixin
+
+from .forms import ExhibitionWaitingListForm, ExhibitionWaitingListSettingsForm
+from .models import (
+    LOG_WAITINGLIST_DELETED,
+    ExhibitionProduct,
+    ExhibitionWaitingListEntry,
+    ExhibitionWaitingListException,
+)
+from .waitinglist import assign_automatically, waiting_list_enabled, waiting_list_settings
+
+
+def packages_url(event):
+    return (
+        reverse(
+            "plugins:exhibition:public_call",
+            kwargs={"organizer": event.organizer.slug, "event": event.slug},
+        )
+        + "#exhibition-packages"
+    )
+
+
+class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
+    template_name = "exhibitors/waitinglist_join.html"
+    form_class = ExhibitionWaitingListForm
+
+    @cached_property
+    def product(self):
+        try:
+            return self.request.event.exhibition_products.get(pk=self.request.GET.get("product"))
+        except (ExhibitionProduct.DoesNotExist, ValueError, TypeError):
+            return None
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["event"] = self.request.event
+        kwargs["instance"] = ExhibitionWaitingListEntry(
+            event=self.request.event,
+            product=self.product,
+            locale=get_language_without_region(),
+        )
+        return kwargs
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["product"] = self.product
+        ctx["event"] = self.request.event
+        return ctx
+
+    def dispatch(self, request, *args, **kwargs):
+        self.request = request
+        if not waiting_list_enabled(request.event):
+            messages.error(request, _("Waiting lists are disabled for this event."))
+            return redirect(packages_url(request.event))
+        if not self.product:
+            messages.error(request, _("We could not identify the product you selected."))
+            return redirect(packages_url(request.event))
+        if not self.product.allow_waitinglist:
+            messages.error(request, _("The waiting list is disabled for this product."))
+            return redirect(packages_url(request.event))
+        if not self.product.is_available():
+            messages.error(request, _("This product is not currently on sale."))
+            return redirect(packages_url(request.event))
+        return super().dispatch(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        remaining = self.product.remaining_capacity(count_waitinglist=True)
+        if remaining is None or remaining > 0:
+            messages.error(
+                self.request,
+                _("You cannot add yourself to the waiting list as this product is currently available."),
+            )
+            return redirect(packages_url(self.request.event))
+        form.save()
+        messages.success(
+            self.request,
+            _(
+                "We've added you to the waiting list. You will receive an email as soon as a "
+                "package becomes available again."
+            ),
+        )
+        return redirect(packages_url(self.request.event))
+
+
+class ExhibitionWaitingListMixin(EventPermissionRequiredMixin):
+    permission = "can_view_orders"
+
+    def get_event(self):
+        return self.request.event
+
+
+class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
+    template_name = "exhibitors/waitinglist.html"
+    context_object_name = "entries"
+    paginate_by = 50
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        qs = (
+            ExhibitionWaitingListEntry.objects.filter(event=self.request.event)
+            .select_related("product", "redeemed_order")
+            .order_by("-priority", "created")
+        )
+        status = self.request.GET.get("status", "w")
+        if status == "w":
+            qs = qs.filter(invite_code__isnull=True, invite_redeemed_at__isnull=True)
+        elif status == "s":
+            qs = qs.filter(invite_code__isnull=False, invite_redeemed_at__isnull=True)
+        elif status == "r":
+            qs = qs.filter(invite_redeemed_at__isnull=False)
+        product = self.request.GET.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        return qs
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["status"] = self.request.GET.get("status", "w")
+        ctx["settings_form"] = ExhibitionWaitingListSettingsForm(
+            instance=waiting_list_settings(self.request.event),
+            event=self.request.event,
+        )
+        ctx["products"] = ExhibitionProduct.objects.filter(event=self.request.event).order_by("position", "id")
+        ctx["selected_product"] = self.request.GET.get("product", "")
+        ctx["waiting_count"] = ExhibitionWaitingListEntry.objects.filter(
+            event=self.request.event, invite_code__isnull=True, invite_redeemed_at__isnull=True
+        ).count()
+        return ctx
+
+    def post(self, request, *args, **kwargs):
+        if not request.user.has_event_permission(
+            request.event.organizer, request.event, "can_change_event_settings", request=request
+        ):
+            messages.error(request, _("You do not have permission to change these settings."))
+            return redirect(request.path)
+
+        action = request.POST.get("action")
+        if action == "settings":
+            form = ExhibitionWaitingListSettingsForm(
+                request.POST,
+                instance=waiting_list_settings(request.event),
+                event=request.event,
+            )
+            if form.is_valid():
+                form.save()
+                messages.success(request, _("Waiting list settings saved."))
+            else:
+                messages.error(request, _("Please correct the errors below."))
+                self.object_list = self.get_queryset()
+                ctx = self.get_context_data()
+                ctx["settings_form"] = form
+                return self.render_to_response(ctx)
+            return redirect(request.path)
+
+        if action == "auto":
+            sent = assign_automatically(request.event, user=request.user)
+            messages.success(
+                request,
+                _("Sent {count} waiting-list invite(s).").format(count=sent),
+            )
+            return redirect(request.path)
+
+        entry_id = request.POST.get("entry")
+        entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=entry_id)
+        if action == "send":
+            try:
+                entry.send_invite(user=request.user)
+                messages.success(request, _("An invite has been sent to {email}.").format(email=entry.email))
+            except ExhibitionWaitingListException as exc:
+                messages.error(request, str(exc))
+        elif action == "move_top":
+            max_prio = (
+                ExhibitionWaitingListEntry.objects.filter(event=request.event).aggregate(m=Max("priority"))["m"] or 0
+            )
+            entry.priority = max_prio + 1
+            entry.save(update_fields=["priority"])
+            messages.success(request, _("The entry has been moved to the top of the list."))
+        elif action == "move_end":
+            entry.priority = 0
+            entry.save(update_fields=["priority"])
+            messages.success(request, _("The entry has been moved to the end of the list."))
+        return redirect(request.get_full_path())
+
+
+class ExhibitionWaitingListDeleteView(ExhibitionWaitingListMixin, TemplateView):
+    template_name = "exhibitors/waitinglist_delete.html"
+    permission = "can_change_event_settings"
+
+    @cached_property
+    def entry(self):
+        return get_object_or_404(
+            ExhibitionWaitingListEntry,
+            event=self.request.event,
+            pk=self.kwargs["pk"],
+            invite_code__isnull=True,
+            invite_redeemed_at__isnull=True,
+        )
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["entry"] = self.entry
+        return ctx
+
+    def post(self, request, *args, **kwargs):
+        entry = self.entry
+        entry.log_action(LOG_WAITINGLIST_DELETED, user=request.user)
+        entry.delete()
+        messages.success(request, _("The waiting list entry has been deleted."))
+        return redirect(
+            reverse(
+                "plugins:exhibition:products.waitinglist",
+                kwargs={"organizer": request.event.organizer.slug, "event": request.event.slug},
+            )
+        )
+
+
+class ExhibitionWaitingListAutoAssignView(ExhibitionWaitingListMixin, View):
+    permission = "can_change_event_settings"
+
+    def post(self, request, *args, **kwargs):
+        sent = assign_automatically(request.event, user=request.user)
+        messages.success(request, _("Sent {count} waiting-list invite(s).").format(count=sent))
+        return redirect(
+            reverse(
+                "plugins:exhibition:products.waitinglist",
+                kwargs={"organizer": request.event.organizer.slug, "event": request.event.slug},
+            )
+        )
