@@ -106,7 +106,7 @@ class MyExhibitionsView(LoginRequiredMixin, PaginationMixin, ListView):
         requests = (
             ExhibitionRequest.objects.filter(user=self.request.user)
             .select_related("event", "event__organizer", "approved_exhibitor")
-            .order_by("-created")
+            .order_by("-created", "-pk")
         )
         for exhibition_request in requests:
             exhibitor = exhibition_request.approved_exhibitor if exhibition_request.is_accepted else None
