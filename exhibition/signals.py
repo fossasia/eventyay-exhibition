@@ -14,6 +14,7 @@ from eventyay.base.signals import (
     logentry_object_link,
     periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
 from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
@@ -25,6 +26,7 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
@@ -47,7 +49,9 @@ from .models import (
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_APPROVED,
     LOG_ORDER_CANCELLED,
+    LOG_ORDER_DENIED,
     LOG_ORDER_EXPIRED,
     LOG_ORDER_FORM_CHANGED,
     LOG_ORDER_PAID,
@@ -582,6 +586,8 @@ LOG_ENTRY_LABELS = {
     LOG_PRODUCT_CATEGORY_DELETED: _("Exhibition product category deleted."),
     LOG_ORDER_PLACED: _("Exhibition order placed."),
     LOG_ORDER_PAID: _("Exhibition order marked as paid."),
+    LOG_ORDER_APPROVED: _("Exhibition order approved."),
+    LOG_ORDER_DENIED: _("Exhibition order denied."),
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
@@ -785,3 +791,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer
