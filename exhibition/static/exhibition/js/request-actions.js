@@ -256,9 +256,12 @@
                                 store.remove(code)
                             })
                         }
-                        if (payload.data.reload) {
-                            refreshResults(payload.data.message)
-                            return
+                        var stateFilter = filterParams().get('state')
+                        var leftFilter = stateFilter && payload.data.results.some(function (result) {
+                            return result.state !== stateFilter
+                        })
+                        if (payload.data.reload || leftFilter) {
+                            return refreshResults(payload.data.message)
                         }
                         payload.data.results.forEach(updateRow)
                         showFeedback(true, payload.data.message)
@@ -417,37 +420,47 @@
         feedback.appendChild(alert)
     }
 
-    function refreshResults(message) {
+    async function refreshResults(message) {
         var region = document.querySelector('[data-ajax-results-region]')
         if (!region) {
             window.location.reload()
             return
         }
         region.style.opacity = '0.5'
-        fetch(window.location.href, {
+        var url = new URL(window.location.href)
+        var options = {
             credentials: 'same-origin',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
-        })
-            .then(function (response) {
-                return response.text()
-            })
-            .then(function (html) {
-                var fresh = new DOMParser()
-                    .parseFromString(html, 'text/html')
-                    .querySelector('[data-ajax-results-region]')
-                if (!fresh) {
-                    window.location.reload()
-                    return
-                }
-                region.replaceWith(fresh)
-                fresh.dispatchEvent(
-                    new CustomEvent('eventyay:ajax-results-replaced', { bubbles: true, detail: { container: fresh } })
-                )
-                announce(message)
-            })
-            .catch(function () {
-                window.location.reload()
-            })
+        }
+        try {
+            var response = await fetch(url, options)
+            if (response.status === 404 && url.searchParams.has('page')) {
+                url.searchParams.delete('page')
+                response = await fetch(url, options)
+            }
+            if (!response.ok) {
+                throw new Error('Could not refresh exhibition requests (' + response.status + ')')
+            }
+            var fresh = new DOMParser()
+                .parseFromString(await response.text(), 'text/html')
+                .querySelector('[data-ajax-results-region]')
+            if (!region.isConnected) return
+            if (!fresh) {
+                window.location.assign(url)
+                return
+            }
+            if (url.href !== window.location.href) {
+                window.history.replaceState(window.history.state, '', url)
+            }
+            region.replaceWith(fresh)
+            fresh.dispatchEvent(
+                new CustomEvent('eventyay:ajax-results-replaced', { bubbles: true, detail: { container: fresh } })
+            )
+            announce(message)
+        } catch (error) {
+            console.error('Could not refresh the exhibition requests list:', error)
+            if (region.isConnected) window.location.assign(url)
+        }
     }
 
     if (document.readyState === 'loading') {
