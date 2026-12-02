@@ -534,6 +534,26 @@ def rendered_waiting_list_invite(entry):
     return subject, body
 
 
+def send_waiting_list_joined(entry):
+    """Confirm a waiting-list signup. A mail failure must not undo the join."""
+    with override(entry.locale or "en"):
+        subject = gettext("You joined the waiting list for {event}").format(event=entry.event.name)
+        body = gettext(
+            "You joined the waiting list for {product} at {event}. We will email you if a place becomes available."
+        ).format(product=entry.product, event=entry.event.name)
+    try:
+        mail(
+            entry.email,
+            subject,
+            LazyI18nString(body),
+            {},
+            entry.event,
+            locale=entry.locale,
+        )
+    except Exception:
+        logger.exception("Could not send exhibition waiting-list join confirmation")
+
+
 def request_public_url(exhibition_request):
     path = reverse(
         "plugins:exhibition:request.user_edit",

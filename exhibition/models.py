@@ -2320,9 +2320,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
             )
             self.invite_code = None
             self.invite_valid_until = None
-            raise ExhibitionWaitingListMailError(
-                _("The invite email could not be sent. Please try again.")
-            ) from None
+            raise ExhibitionWaitingListMailError(_("The invite email could not be sent. Please try again.")) from None
 
     def mark_redeemed(self, order):
         updated = (
@@ -2336,6 +2334,23 @@ class ExhibitionWaitingListEntry(LoggedModel):
         if not updated:
             raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
         self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
+
+
+def waiting_list_capacity_filter():
+    """Active invites always count. Uninvited waiters count only while their queue is open."""
+    active_invite = Q(
+        invite_code__isnull=False,
+        invite_redeemed_at__isnull=True,
+        invite_valid_until__gt=timezone.now(),
+    )
+    enabled_events = ExhibitorSettings.objects.filter(waiting_list_enabled=True).values("event_id")
+    uninvited_open_queue = Q(
+        invite_code__isnull=True,
+        invite_redeemed_at__isnull=True,
+        product__allow_waitinglist=True,
+        product__event_id__in=enabled_events,
+    )
+    return active_invite | uninvited_open_queue
 
 
 class ExhibitionQuotaQuerySet(models.QuerySet):
@@ -2353,14 +2368,7 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
         )
         waiting = (
             ExhibitionWaitingListEntry.objects.filter(product__quotas=OuterRef("pk"))
-            .filter(
-                Q(invite_code__isnull=True, invite_redeemed_at__isnull=True)
-                | Q(
-                    invite_code__isnull=False,
-                    invite_redeemed_at__isnull=True,
-                    invite_valid_until__gt=timezone.now(),
-                )
-            )
+            .filter(waiting_list_capacity_filter())
             .order_by()
             .values("product__quotas")
             .annotate(count=Count("pk"))
@@ -2420,17 +2428,10 @@ class ExhibitionQuota(LoggedModel):
         return used
 
     def count_waitinglist(self):
-        """Unassigned waiters plus active (unredeemed, unexpired) invites."""
+        """Unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
         return (
             ExhibitionWaitingListEntry.objects.filter(product__quotas=self)
-            .filter(
-                Q(invite_code__isnull=True, invite_redeemed_at__isnull=True)
-                | Q(
-                    invite_code__isnull=False,
-                    invite_redeemed_at__isnull=True,
-                    invite_valid_until__gt=timezone.now(),
-                )
-            )
+            .filter(waiting_list_capacity_filter())
             .count()
         )
 

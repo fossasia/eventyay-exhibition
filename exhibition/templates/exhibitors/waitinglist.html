@@ -97,7 +97,8 @@
         <form class="filter-form advanced-filter-search-form" action="" method="get">
             <div class="advanced-filter-search-bar">
                 <div class="input-group advanced-filter-search-query-group">
-                    <select name="status" class="form-control">
+                    <label class="sr-only" for="waitinglist-status">{% trans "Status" %}</label>
+                    <select id="waitinglist-status" name="status" class="form-control">
                         <option value="" {% if not status or status == "a" %}selected="selected"{% endif %}>
                             {% trans "All entries" %}
                         </option>
@@ -113,7 +114,8 @@
                     </select>
                 </div>
                 <div class="input-group advanced-filter-search-query-group">
-                    <select name="product" class="form-control">
+                    <label class="sr-only" for="waitinglist-product">{% trans "Product" %}</label>
+                    <select id="waitinglist-product" name="product" class="form-control">
                         <option value="">{% trans "All products" %}</option>
                         {% for product in products %}
                             <option value="{{ product.id }}"
@@ -218,8 +220,9 @@
                                             <span class="fa fa-thumbs-down"></span>
                                         </button>
                                         <a href="{% url 'plugins:exhibition:products.waitinglist.delete' organizer=request.event.organizer.slug event=request.event.slug pk=entry.pk %}?next={{ request.get_full_path|urlencode }}"
-                                           class="btn btn-delete btn-danger btn-sm">
-                                            <i class="fa fa-trash"></i>
+                                           class="btn btn-delete btn-danger btn-sm"
+                                           aria-label="{% trans 'Delete' %}">
+                                            <i class="fa fa-trash" aria-hidden="true"></i>
                                         </a>
                                     {% else %}
                                         <button type="button" class="btn btn-default btn-sm disabled">

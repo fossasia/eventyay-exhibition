@@ -7,6 +7,7 @@ from django.db.models import Max, Min, Sum
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils.functional import cached_property
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext_lazy as _
 from django.views.generic import FormView, ListView, TemplateView, View
 from eventyay.base.i18n import get_language_without_region
@@ -14,6 +15,7 @@ from eventyay.control.permissions import EventPermissionRequiredMixin
 from eventyay.presale.views import EventViewMixin
 
 from .forms import ExhibitionWaitingListForm, ExhibitionWaitingListSettingsForm
+from .mail import send_waiting_list_joined
 from .models import (
     LOG_WAITINGLIST_DELETED,
     ExhibitionProduct,
@@ -89,7 +91,8 @@ class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
                 _("You cannot add yourself to the waiting list as this product is currently available."),
             )
             return redirect(packages_url(self.request.event))
-        form.save()
+        entry = form.save()
+        send_waiting_list_joined(entry)
         messages.success(
             self.request,
             _(
@@ -157,7 +160,13 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
         return ctx
 
     def _redirect_back(self, request):
-        nxt = request.GET.get("next") or request.get_full_path()
+        nxt = request.GET.get("next")
+        if not nxt or not url_has_allowed_host_and_scheme(
+            nxt,
+            allowed_hosts={request.get_host()},
+            require_https=request.is_secure(),
+        ):
+            nxt = request.path
         return redirect(nxt)
 
     def post(self, request, *args, **kwargs):
@@ -185,7 +194,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             return redirect(request.path)
 
         if action == "auto":
-            sent = assign_automatically(request.event, user=request.user)
+            sent = assign_automatically(request.event, user=request.user, force=True)
             messages.success(
                 request,
                 _("Sent {count} waiting-list invite(s).").format(count=sent),

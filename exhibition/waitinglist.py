@@ -23,10 +23,16 @@ def waiting_list_enabled(event):
     return bool(waiting_list_settings(event).waiting_list_enabled)
 
 
-def assign_automatically(event, *, user=None):
-    """Send reserved invites to waiters while capacity remains, highest priority / oldest first."""
+def assign_automatically(event, *, user=None, force=False):
+    """Send reserved invites to waiters while capacity remains, highest priority / oldest first.
+
+    ``force`` is the organizer's manual "send as many as possible" action. The
+    periodic task stays gated by ``waiting_list_auto``.
+    """
     settings_obj = waiting_list_settings(event)
-    if not settings_obj.waiting_list_enabled or not settings_obj.waiting_list_auto:
+    if not settings_obj.waiting_list_enabled:
+        return 0
+    if not settings_obj.waiting_list_auto and not force:
         return 0
 
     cleanup_expired_invites(event)
