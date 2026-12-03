@@ -2,6 +2,7 @@ import os
 import secrets
 import string
 from collections import defaultdict
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -393,6 +394,30 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
         blank=True,
         verbose_name=_("Layout caption"),
         help_text=_('Shown under the layout, such as "Hall 1, ground floor".'),
+    )
+    waiting_list_enabled = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Enable waiting list"),
+        help_text=_(
+            "Once an exhibition product is sold out, people can add themselves to a waiting list. "
+            "As soon as capacity frees up, a reserved invite can be sent to the next person on the list."
+        ),
+    )
+    waiting_list_auto = models.BooleanField(
+        default=True,
+        db_default=True,
+        verbose_name=_("Automatic waiting list assignment"),
+        help_text=_(
+            "When capacity becomes available, automatically send a reserved invite to the next person "
+            "on the waiting list."
+        ),
+    )
+    waiting_list_hours = models.PositiveIntegerField(
+        default=48,
+        db_default=48,
+        verbose_name=_("Waiting list reservation duration"),
+        help_text=_("Number of hours a waiting-list invite stays valid after it is sent."),
     )
 
     @property
@@ -796,6 +821,8 @@ LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
 LOG_ORDER_APPROVED = f"{LOG_PREFIX}.order.approved"
 LOG_ORDER_DENIED = f"{LOG_PREFIX}.order.denied"
+LOG_WAITINGLIST_INVITE = f"{LOG_PREFIX}.waitinglist.invite"
+LOG_WAITINGLIST_DELETED = f"{LOG_PREFIX}.waitinglist.deleted"
 LOG_QUOTA_ADDED = f"{LOG_PREFIX}.quota.added"
 LOG_QUOTA_CHANGED = f"{LOG_PREFIX}.quota.changed"
 LOG_QUOTA_DELETED = f"{LOG_PREFIX}.quota.deleted"
@@ -1541,6 +1568,15 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    allow_waitinglist = models.BooleanField(
+        default=True,
+        db_default=True,
+        verbose_name=_("Generate waiting list for this product"),
+        help_text=_(
+            "If the waiting list is enabled for the event and this product sells out, buyers can "
+            "join a waiting list for it."
+        ),
+    )
 
     class Meta:
         verbose_name = _("Exhibition product")
@@ -1576,9 +1612,19 @@ class ExhibitionProduct(LoggedModel):
         """Whether the product is on sale, going by its active flag and its availability window."""
         return self.active and self.is_available_by_time(now_dt)
 
-    def remaining_capacity(self):
-        """How many more can be sold going by the product's quotas, or None when nothing limits it."""
-        remaining = [quota.remaining for quota in self.quotas.with_usage() if quota.size is not None]
+    def remaining_capacity(self, *, count_waitinglist=True):
+        """How many more can be sold going by the product's quotas, or None when nothing limits it.
+
+        When ``count_waitinglist`` is True (shop display), unassigned waiters and active invites
+        reserve capacity. When False (invite assignment), only sold positions and active invites
+        count — matching ticket ``check_quotas(count_waitinglist=…)``.
+        """
+        remaining = []
+        for quota in self.quotas.all():
+            if quota.size is None:
+                continue
+            used = quota.count_used(count_waitinglist=count_waitinglist)
+            remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
 
     def save(self, *args, **kwargs):
@@ -1875,6 +1921,9 @@ class ExhibitionOrder(LoggedModel):
                 self.require_approval = False
                 self.save(update_fields=["require_approval"])
             self.release_organization(user=user)
+        from .waitinglist import trigger_assignment
+
+        trigger_assignment(self.event, user=user)
 
     def change_payment_provider(self, provider, *, user=None):
         """Switch a pending order to another payment method, as a buyer retrying the payment does."""
@@ -1953,6 +2002,9 @@ class ExhibitionOrder(LoggedModel):
             LOG_ORDER_EXPIRED,
             None,
         )
+        from .waitinglist import trigger_assignment
+
+        trigger_assignment(self.event)
 
     def _reclaim_quota_capacity(self, current):
         """An expired order released its quota capacity, so reviving it needs that capacity back."""
@@ -2108,9 +2160,206 @@ def order_questions_for(products):
     )
 
 
+def generate_waiting_list_invite_code():
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return get_random_string(length=16, allowed_chars=alphabet)
+
+
+class ExhibitionWaitingListException(Exception):
+    """Raised when a waiting-list invite cannot be sent."""
+
+
+class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
+    """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
+
+
+class ExhibitionWaitingListEntry(LoggedModel):
+    """Someone waiting for a sold-out exhibition product, mirroring ticket waiting lists."""
+
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.CASCADE,
+        related_name="exhibition_waitinglistentries",
+        verbose_name=_("Event"),
+    )
+    product = models.ForeignKey(
+        ExhibitionProduct,
+        on_delete=models.CASCADE,
+        related_name="waitinglistentries",
+        verbose_name=_("Product"),
+        help_text=_("The product the buyer is waiting for."),
+    )
+    created = models.DateTimeField(verbose_name=_("On waiting list since"), auto_now_add=True)
+    name = models.CharField(max_length=255, verbose_name=_("Name"), blank=True, default="")
+    email = models.EmailField(verbose_name=_("E-mail address"))
+    locale = models.CharField(max_length=190, default="en")
+    priority = models.IntegerField(default=0)
+    invite_code = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        unique=True,
+        verbose_name=_("Assigned invite code"),
+    )
+    invite_valid_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Invite valid until"),
+    )
+    invite_redeemed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Invite redeemed at"),
+    )
+    redeemed_order = models.ForeignKey(
+        "ExhibitionOrder",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="waitinglist_entries",
+        verbose_name=_("Redeemed order"),
+    )
+
+    class Meta:
+        verbose_name = _("Exhibition waiting list entry")
+        verbose_name_plural = _("Exhibition waiting list entries")
+        ordering = ("-priority", "created")
+
+    def __str__(self):
+        return f"{self.email} waits for {self.product}"
+
+    @property
+    def has_active_invite(self):
+        return bool(
+            self.invite_code
+            and self.invite_redeemed_at is None
+            and self.invite_valid_until
+            and self.invite_valid_until > timezone.now()
+        )
+
+    @property
+    def is_waiting(self):
+        return self.invite_code is None and self.invite_redeemed_at is None
+
+    def clean(self):
+        ExhibitionWaitingListEntry.clean_duplicate(self.email, self.product, self.pk)
+        ExhibitionWaitingListEntry.clean_product(self.event, self.product)
+
+    @staticmethod
+    def clean_product(event, product):
+        if product.event_id != event.pk:
+            raise ValidationError(_("The selected product does not belong to this event."))
+
+    @staticmethod
+    def clean_duplicate(email, product, pk=None):
+        qs = ExhibitionWaitingListEntry.objects.filter(
+            product=product,
+            email__iexact=email,
+            invite_code__isnull=True,
+            invite_redeemed_at__isnull=True,
+        )
+        if pk:
+            qs = qs.exclude(pk=pk)
+        if qs.exists():
+            raise ValidationError(
+                _(
+                    "You are already on this waiting list! We will notify you as soon as a "
+                    "package becomes available for you."
+                )
+            )
+
+    def send_invite(self, *, user=None, hours=None):
+        """Reserve capacity with an invite code and email the buyer, like a ticket waiting-list voucher."""
+        from eventyay.base.services.mail import mail
+
+        from . import mail as exhibition_mail
+
+        if self.invite_code and self.invite_redeemed_at is None:
+            raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+        if self.product.remaining_capacity(count_waitinglist=False) == 0:
+            raise ExhibitionWaitingListException(_("This product is currently not available."))
+
+        settings_obj = ExhibitorSettings.objects.filter(event=self.event).first()
+        hours = hours if hours is not None else (settings_obj.waiting_list_hours if settings_obj else 48)
+
+        with transaction.atomic():
+            entry = type(self).objects.select_for_update().filter(pk=self.pk).first()
+            if entry is None:
+                raise ExhibitionWaitingListException(_("This waiting list entry no longer exists."))
+            self.refresh_from_db()
+            if self.invite_code and self.invite_redeemed_at is None:
+                raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+            # Lock quotas before the capacity check so concurrent invites cannot oversell.
+            quota_ids = list(self.product.quotas.order_by("pk").values_list("pk", flat=True))
+            if quota_ids:
+                list(ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk"))
+            if self.product.remaining_capacity(count_waitinglist=False) == 0:
+                raise ExhibitionWaitingListException(_("This product is currently not available."))
+
+            code = generate_waiting_list_invite_code()
+            while type(self).objects.filter(invite_code=code).exists():
+                code = generate_waiting_list_invite_code()
+            self.invite_code = code
+            self.invite_valid_until = timezone.now() + timedelta(hours=hours)
+            self.invite_redeemed_at = None
+            self.redeemed_order = None
+            self.save(update_fields=["invite_code", "invite_valid_until", "invite_redeemed_at", "redeemed_order"])
+            self.log_action(LOG_WAITINGLIST_INVITE, user=user, data={"invite_code": code, "hours": hours})
+
+        subject, body = exhibition_mail.rendered_waiting_list_invite(self)
+        try:
+            mail(
+                self.email,
+                subject,
+                LazyI18nString(body),
+                {},
+                self.event,
+                locale=self.locale,
+            )
+        except Exception:
+            # Release the reservation so auto-assign / manual retry can recover.
+            type(self).objects.filter(pk=self.pk, invite_code=code).update(
+                invite_code=None,
+                invite_valid_until=None,
+            )
+            self.invite_code = None
+            self.invite_valid_until = None
+            raise ExhibitionWaitingListMailError(_("The invite email could not be sent. Please try again.")) from None
+
+    def mark_redeemed(self, order):
+        updated = (
+            type(self)
+            .objects.filter(pk=self.pk, invite_redeemed_at__isnull=True)
+            .update(
+                invite_redeemed_at=timezone.now(),
+                redeemed_order=order,
+            )
+        )
+        if not updated:
+            raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
+        self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
+
+
+def waiting_list_capacity_filter():
+    """Active invites always count. Uninvited waiters count only while their queue is open."""
+    active_invite = Q(
+        invite_code__isnull=False,
+        invite_redeemed_at__isnull=True,
+        invite_valid_until__gt=timezone.now(),
+    )
+    enabled_events = ExhibitorSettings.objects.filter(waiting_list_enabled=True).values("event_id")
+    uninvited_open_queue = Q(
+        invite_code__isnull=True,
+        invite_redeemed_at__isnull=True,
+        product__allow_waitinglist=True,
+        product__event_id__in=enabled_events,
+    )
+    return active_invite | uninvited_open_queue
+
+
 class ExhibitionQuotaQuerySet(models.QuerySet):
     def with_usage(self):
-        """Annotate ``used``: the products sold against each quota by orders that still hold their place."""
+        """Annotate ``used``: sold positions plus active waiting-list reservations against each quota."""
         sold = (
             ExhibitionOrderPosition.objects.filter(
                 product__quotas=OuterRef("pk"),
@@ -2121,7 +2370,17 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .annotate(count=Count("pk"))
             .values("count")
         )
-        return self.annotate(used=Coalesce(Subquery(sold), 0))
+        waiting = (
+            ExhibitionWaitingListEntry.objects.filter(product__quotas=OuterRef("pk"))
+            .filter(waiting_list_capacity_filter())
+            .order_by()
+            .values("product__quotas")
+            .annotate(count=Count("pk"))
+            .values("count")
+        )
+        return self.annotate(
+            used=Coalesce(Subquery(sold), 0) + Coalesce(Subquery(waiting), 0),
+        )
 
 
 class ExhibitionQuota(LoggedModel):
@@ -2161,10 +2420,32 @@ class ExhibitionQuota(LoggedModel):
         verbose_name_plural = _("Exhibition quotas")
         ordering = ("name", "id")
 
-    def count_used(self):
-        return ExhibitionOrderPosition.objects.filter(
+    def count_used(self, *, count_waitinglist=True):
+        used = ExhibitionOrderPosition.objects.filter(
             product__quotas=self,
             order__status__in=RESERVING_ORDER_STATUSES,
+        ).count()
+        if count_waitinglist:
+            used += self.count_waitinglist()
+        else:
+            used += self.count_active_invites()
+        return used
+
+    def count_waitinglist(self):
+        """Unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
+        return (
+            ExhibitionWaitingListEntry.objects.filter(product__quotas=self)
+            .filter(waiting_list_capacity_filter())
+            .count()
+        )
+
+    def count_active_invites(self):
+        """Active invites that already reserve capacity (like ticket vouchers with block_quota)."""
+        return ExhibitionWaitingListEntry.objects.filter(
+            product__quotas=self,
+            invite_code__isnull=False,
+            invite_redeemed_at__isnull=True,
+            invite_valid_until__gt=timezone.now(),
         ).count()
 
     @property
@@ -2179,7 +2460,7 @@ class ExhibitionQuota(LoggedModel):
         return self.name
 
 
-def reserve_quota_capacity(products):
+def reserve_quota_capacity(products, *, ignore_invite=None):
     """Lock the products' quotas inside the caller's transaction and raise if one lacks room for them."""
     product_ids = [product.pk for product in products]
     quota_ids = set(
@@ -2195,7 +2476,10 @@ def reserve_quota_capacity(products):
             continue
         quota_product_ids = set(quota.products.values_list("pk", flat=True))
         needed = sum(1 for product_id in product_ids if product_id in quota_product_ids)
-        if quota.count_used() + needed > quota.size:
+        used = quota.count_used(count_waitinglist=False)
+        if ignore_invite and ignore_invite.product_id in quota_product_ids and ignore_invite.has_active_invite:
+            used = max(used - 1, 0)
+        if used + needed > quota.size:
             names = ", ".join(str(product) for product in products if product.pk in quota_product_ids)
             raise ExhibitionQuotaExceeded(f"{names} is sold out.")
 

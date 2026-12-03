@@ -3,6 +3,7 @@
 import html
 import json
 import logging
+import math
 import re
 import uuid
 from collections import defaultdict
@@ -36,6 +37,7 @@ ORDER_PLACED_REQUIRE_APPROVAL = "order_placed_require_approval"
 ORDER_APPROVED = "order_approved"
 ORDER_DENIED = "order_denied"
 ORDER_PAID = "order_paid"
+WAITING_LIST_AVAILABLE = "waiting_list_available"
 
 LIFECYCLE_ROLES = (
     REQUEST_NEW,
@@ -51,6 +53,7 @@ LIFECYCLE_ROLES = (
     ORDER_APPROVED,
     ORDER_DENIED,
     ORDER_PAID,
+    WAITING_LIST_AVAILABLE,
 )
 TEMPLATE_ROLES = (*LIFECYCLE_ROLES, REQUEST_MESSAGE)
 
@@ -100,6 +103,10 @@ PLACEHOLDER_DOCS = (
     ("{order_contact_name}", _lazy("The contact person given in the order (order emails only)")),
     ("{order_organization}", _lazy("The organisation given in the order (order emails only)")),
     ("{order_payment_info}", _lazy("How to pay the order, from its payment method (order placed email only)")),
+    ("{waiting_list_product}", _lazy("The exhibition product that became available (waiting list email only)")),
+    ("{waiting_list_url}", _lazy("Checkout link with the reserved waiting-list invite (waiting list email only)")),
+    ("{waiting_list_code}", _lazy("The waiting-list invite code (waiting list email only)")),
+    ("{waiting_list_hours}", _lazy("How many hours the invite stays valid (waiting list email only)")),
 )
 
 _SETTINGS_PREFIX = "exhibition_mail_"
@@ -291,6 +298,21 @@ DEFAULT_TEMPLATE_SOURCES = {
             "The {event_name} team"
         ),
     ),
+    WAITING_LIST_AVAILABLE: (
+        gettext_noop("You have been selected from the waiting list for {event_name}"),
+        gettext_noop(
+            "Hello,\n\n"
+            "you have been selected from the waiting list for {event_name}.\n\n"
+            "Product: {waiting_list_product}\n"
+            "Invite code: {waiting_list_code}\n\n"
+            "Please complete your purchase within {waiting_list_hours} hours using this link:\n"
+            "{waiting_list_url}\n\n"
+            "If you do not redeem the invite in time, it will expire and the place may be "
+            "offered to the next person on the waiting list.\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
     REQUEST_MESSAGE: (
         gettext_noop("Your request for {event_name}"),
         gettext_noop(
@@ -384,6 +406,7 @@ ROLE_PLACEHOLDER_CONTEXT = {
     ORDER_APPROVED: ORDER_PLACEHOLDER_CONTEXT,
     ORDER_DENIED: ORDER_PLACEHOLDER_CONTEXT,
     ORDER_PAID: ORDER_PLACEHOLDER_CONTEXT,
+    WAITING_LIST_AVAILABLE: ["event"],
 }
 
 
@@ -489,6 +512,64 @@ def order_invoice_url(exhibition_order):
 
 def order_product_list(exhibition_order):
     return "\n".join(f"- {position}" for position in exhibition_order.positions.all())
+
+
+def waiting_list_invite_url(entry):
+    path = reverse(
+        "plugins:exhibition:shop",
+        kwargs={
+            "organizer": entry.event.organizer.slug,
+            "event": entry.event.slug,
+        },
+    )
+    return f"{urljoin(django_settings.SITE_URL, path)}?waiting_invite={entry.invite_code}"
+
+
+def waiting_list_invite_context(entry):
+    hours = ""
+    if entry.invite_valid_until:
+        delta = entry.invite_valid_until - timezone.now()
+        # Round positive remaining time up so a fresh one-hour invite does not show "0 hours".
+        hours = max(math.ceil(delta.total_seconds() / 3600), 0) if delta.total_seconds() > 0 else 0
+    return _SafeDict(
+        {
+            "event_name": str(entry.event.name),
+            "waiting_list_product": str(entry.product),
+            "waiting_list_code": entry.invite_code or "",
+            "waiting_list_url": waiting_list_invite_url(entry) if entry.invite_code else "",
+            "waiting_list_hours": str(hours),
+        }
+    )
+
+
+def rendered_waiting_list_invite(entry):
+    """Return ``(subject, body)`` for a waiting-list availability email."""
+    subject_tpl, body_tpl = get_email_template(entry.event, WAITING_LIST_AVAILABLE)
+    context = waiting_list_invite_context(entry)
+    with override(entry.locale or "en"):
+        subject = str(subject_tpl).format_map(context)
+        body = str(body_tpl).format_map(context)
+    return subject, body
+
+
+def send_waiting_list_joined(entry):
+    """Confirm a waiting-list signup. A mail failure must not undo the join."""
+    with override(entry.locale or "en"):
+        subject = gettext("You joined the waiting list for {event}").format(event=entry.event.name)
+        body = gettext(
+            "You joined the waiting list for {product} at {event}. We will email you if a place becomes available."
+        ).format(product=entry.product, event=entry.event.name)
+    try:
+        mail(
+            entry.email,
+            subject,
+            LazyI18nString(body),
+            {},
+            entry.event,
+            locale=entry.locale,
+        )
+    except Exception:
+        logger.exception("Could not send exhibition waiting-list join confirmation")
 
 
 def request_public_url(exhibition_request):

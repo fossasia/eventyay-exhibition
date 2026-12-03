@@ -107,6 +107,12 @@ from .views import (
     UserRequestReinstateView,
     UserRequestWithdrawView,
 )
+from .waitinglist_views import (
+    ExhibitionWaitingListAutoAssignView,
+    ExhibitionWaitingListDeleteView,
+    ExhibitionWaitingListIndexView,
+    ExhibitionWaitingListJoinView,
+)
 
 urlpatterns = [
     path(
@@ -189,6 +195,11 @@ urlpatterns = [
         "<str:organizer>/<str:event>/exhibition/packages/",
         ShopIndexView.as_view(),
         name="shop",
+    ),
+    path(
+        "<str:organizer>/<str:event>/exhibition/packages/waitinglist/",
+        ExhibitionWaitingListJoinView.as_view(),
+        name="waitinglist",
     ),
     path(
         "<str:organizer>/<str:event>/exhibition/packages/checkout/addons/",
@@ -374,6 +385,21 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/products/order-form",
         ExhibitionOrderFormView.as_view(),
         name="products.order_form",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/products/waitinglist",
+        ExhibitionWaitingListIndexView.as_view(),
+        name="products.waitinglist",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/products/waitinglist/auto",
+        ExhibitionWaitingListAutoAssignView.as_view(),
+        name="products.waitinglist.auto",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/products/waitinglist/<int:pk>/delete",
+        ExhibitionWaitingListDeleteView.as_view(),
+        name="products.waitinglist.delete",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/products/order-form/fields/add",
