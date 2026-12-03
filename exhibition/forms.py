@@ -171,6 +171,8 @@ class ExhibitionImageUploadMixin:
             if field_name == "logo":
                 with Image.open(upload) as image:
                     if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+                        rgba_image = image.convert("RGBA")
+
                         if image.mode == "RGB" and "transparency" in image.info:
                             transparency = image.info["transparency"]
                             red, green, blue = image.split()
@@ -182,15 +184,9 @@ class ExhibitionImageUploadMixin:
                                 ),
                                 blue.point(lambda p: 0 if p == transparency[2] else 255),
                             )
-
-                            image.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
-                            alpha.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
-
-                            rgba_image = image.convert("RGBA")
                             rgba_image.putalpha(alpha)
-                        else:
-                            image.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
-                            rgba_image = image.convert("RGBA")
+
+                        rgba_image.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
 
                         white_background = Image.new("RGBA", rgba_image.size, "white")
                         white_background.alpha_composite(rgba_image)
