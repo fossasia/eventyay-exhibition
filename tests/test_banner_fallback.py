@@ -38,6 +38,17 @@ def _html(event, name, **kwargs):
     return response.content.decode()
 
 
+def _inside_fallback(html, marker):
+    """The markup within the fallback wrapper.
+
+    Both pages render the logo elsewhere too, so an assertion against the whole page would still pass if the
+    stand-in lost its image. The wrapper holds one <img> and nothing nested, so its own </div> closes it.
+    """
+    assert marker in html, f"no {marker} on the page"
+    inner_start = html.index(">", html.index(marker)) + 1
+    return html[inner_start : html.index("</div>", inner_start)]
+
+
 @pytest.mark.django_db
 def test_an_exhibitor_without_a_banner_is_listed_publicly(public_event):
     """The queryset used to require a banner, which hid the exhibitor outright."""
@@ -54,19 +65,18 @@ def test_the_detail_page_stands_the_logo_in_for_a_missing_banner(public_event):
 
     html = _html(public_event, "public_detail", pk=no_banner.pk)
 
-    assert DETAIL_FALLBACK in html
-    assert no_banner.logo.url in html
+    assert f'src="{no_banner.logo.url}"' in _inside_fallback(html, DETAIL_FALLBACK)
     # A bannerless exhibitor used to render <img src="">, which browsers resolve to the page itself.
     assert 'src=""' not in html
 
 
 @pytest.mark.django_db
 def test_the_list_card_stands_the_logo_in_for_a_missing_banner(public_event):
-    _exhibitor(public_event, name="No banner", banner="")
+    no_banner = _exhibitor(public_event, name="No banner", banner="")
 
     html = _html(public_event, "public_list")
 
-    assert CARD_FALLBACK in html
+    assert f'src="{no_banner.logo.url}"' in _inside_fallback(html, CARD_FALLBACK)
     assert 'src=""' not in html
 
 
