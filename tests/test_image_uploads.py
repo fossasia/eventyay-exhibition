@@ -309,3 +309,58 @@ def test_a_stored_answer_in_a_format_no_longer_offered_is_kept():
     stored = File(buffer, name="exhibitors/answers/old.gif")
 
     assert answer_file_field().clean(None, stored) is stored
+
+@pytest.mark.django_db
+def test_transparent_logo_background_is_composited_to_white(event):
+    buffer = BytesIO()
+    image = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+
+    for x in range(5, 15):
+        for y in range(5, 15):
+            image.putpixel((x, y), (255, 0, 0, 255))
+
+    image.save(buffer, format="PNG")
+    image_bytes = buffer.getvalue()
+
+    # Verify the input contains both transparent and opaque pixels.
+    with Image.open(BytesIO(image_bytes)) as original:
+        assert original.mode == "RGBA"
+        assert original.getpixel((30, 30))[3] == 0
+        assert original.getpixel((10, 10))[3] == 255
+
+    logo = SimpleUploadedFile(
+        "logo.png",
+        image_bytes,
+        content_type="image/png",
+    )
+
+    form = exhibitor_form(
+        {
+            "logo": logo,
+            "banner": make_image("banner.png", "PNG"),
+        },
+        event=event,
+    )
+    assert form.is_valid(), form.errors
+
+    organization = form.save(commit=False)
+    organization.event = event
+    organization.save()
+
+    with organization.logo.open("rb") as stored, Image.open(stored) as result:
+        assert result.format == "WEBP"
+
+        rgba_result = result.convert("RGBA")
+
+        # Formerly transparent area must be fully opaque white.
+        white_pixel = rgba_result.getpixel((30, 30))
+        assert white_pixel[3] == 255
+        assert all(channel > 220 for channel in white_pixel[:3])
+
+        # Original red logo content must remain visible.
+        red_pixel = rgba_result.getpixel((10, 10))
+        assert red_pixel[3] == 255
+        assert red_pixel[0] > 180
+        assert red_pixel[1] < 80
+        assert red_pixel[2] < 80
+

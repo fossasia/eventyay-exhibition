@@ -167,6 +167,22 @@ class ExhibitionImageUploadMixin:
         try:
             if is_mpo:
                 upload = mpo_primary_image(upload)
+
+            if field_name == "logo":
+                with Image.open(upload) as image:
+                    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+                        rgba_image = image.convert("RGBA")
+                        white_background = Image.new("RGBA", rgba_image.size, "white")
+                        white_background.alpha_composite(rgba_image)
+
+                        buffer = BytesIO()
+                        white_background.convert("RGB").save(buffer, format="PNG")
+                        upload = SimpleUploadedFile(
+                            f"{Path(upload.name).stem}.png",
+                            buffer.getvalue(),
+                            content_type="image/png",
+                        )
+
             result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name])
         except (OSError, ValueError) as exc:
             logger.exception("Failed to convert %s upload %s to WebP", field_name, upload.name)
