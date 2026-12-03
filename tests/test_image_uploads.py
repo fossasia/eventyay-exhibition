@@ -310,6 +310,7 @@ def test_a_stored_answer_in_a_format_no_longer_offered_is_kept():
 
     assert answer_file_field().clean(None, stored) is stored
 
+
 @pytest.mark.django_db
 def test_transparent_logo_background_is_composited_to_white(event):
     buffer = BytesIO()
@@ -363,4 +364,3 @@ def test_transparent_logo_background_is_composited_to_white(event):
         assert red_pixel[0] > 180
         assert red_pixel[1] < 80
         assert red_pixel[2] < 80
-

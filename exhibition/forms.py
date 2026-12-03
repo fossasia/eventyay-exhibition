@@ -55,7 +55,7 @@ from eventyay.helpers.money import change_decimal_field
 from i18nfield.forms import I18nFormField, I18nTextInput
 from i18nfield.strings import LazyI18nString
 from phonenumber_field.formfields import PhoneNumberField
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from . import mail as mail_helpers
 from .models import (
@@ -171,7 +171,27 @@ class ExhibitionImageUploadMixin:
             if field_name == "logo":
                 with Image.open(upload) as image:
                     if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
-                        rgba_image = image.convert("RGBA")
+                        if image.mode == "RGB" and "transparency" in image.info:
+                            transparency = image.info["transparency"]
+                            red, green, blue = image.split()
+
+                            alpha = ImageChops.lighter(
+                                ImageChops.lighter(
+                                    red.point(lambda p: 0 if p == transparency[0] else 255),
+                                    green.point(lambda p: 0 if p == transparency[1] else 255),
+                                ),
+                                blue.point(lambda p: 0 if p == transparency[2] else 255),
+                            )
+
+                            image.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
+                            alpha.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
+
+                            rgba_image = image.convert("RGBA")
+                            rgba_image.putalpha(alpha)
+                        else:
+                            image.thumbnail((1000, 16383), Image.Resampling.LANCZOS)
+                            rgba_image = image.convert("RGBA")
+
                         white_background = Image.new("RGBA", rgba_image.size, "white")
                         white_background.alpha_composite(rgba_image)
 
