@@ -3570,7 +3570,7 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
     def apply(self, queryset, published, requestor):
         """Write the flag against the current database state, so a concurrent withdrawal still wins.
 
-        Returns the changed organizations and the exhibitors left unpublished for lack of a logo or banner.
+        Returns the changed organizations and the exhibitors left unpublished for lack of a logo.
         """
         with transaction.atomic():
             rows = queryset.select_for_update().filter(published=not published)
@@ -3654,8 +3654,8 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
         messages.warning(
             request,
             ngettext(
-                "%(count)d exhibitor could not be published because it is missing a logo or banner.",
-                "%(count)d exhibitors could not be published because they are missing a logo or banner.",
+                "%(count)d exhibitor could not be published because it is missing a logo.",
+                "%(count)d exhibitors could not be published because they are missing a logo.",
                 len(blocked),
             )
             % {"count": len(blocked)},

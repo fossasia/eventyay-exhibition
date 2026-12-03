@@ -1,5 +1,6 @@
 :root {
     --exhibition-banner-ratio: 3 / 1;
+    --exhibition-banner-fallback-bg: #f5f7fa;
 }
 
 .exhibition-detail-page {
@@ -45,6 +46,26 @@
     display: block;
     object-fit: contain;
     object-position: center;
+}
+
+/* Stand-in banner for an exhibitor that uploaded a logo but no banner. */
+.exhibition-detail-hero-fallback {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6%;
+    box-sizing: border-box;
+    background: var(--exhibition-banner-fallback-bg);
+}
+
+/* Beats .exhibition-detail-hero img, which would otherwise stretch the logo across the whole hero. */
+.exhibition-detail-hero .exhibition-detail-hero-fallback-logo {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
 }
 
 .exhibition-detail-content {

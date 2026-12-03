@@ -641,8 +641,8 @@ class ExhibitorInfo(LoggedModel):
 
     @property
     def missing_public_images(self):
-        """Exhibitors need both a logo and a banner before the public Exhibition page lists them."""
-        return self.is_exhibitor and not (self.logo and self.banner)
+        """Exhibitors need a logo before the public Exhibition page lists them; it stands in for a missing banner."""
+        return self.is_exhibitor and not self.logo
 
     @property
     def visible_logo_url(self):
