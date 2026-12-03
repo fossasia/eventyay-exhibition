@@ -111,7 +111,6 @@ def exhibitor_slides_path(instance, filename):
 
 
 LAYOUT_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
-LAYOUT_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
 
 
 def exhibition_layout_path(instance, filename):
@@ -157,9 +156,9 @@ LOCKED_FIELD_NOTICE = _(
     "This field is required for the exhibitor profile to display on the public event page and cannot be removed."
 )
 
-LOGO_HELP_TEXT = _("PNG or JPG, up to 10 MB. A square image of at least 400 × 400 pixels works best.")
+LOGO_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A square image of at least 400 × 400 pixels works best.")
 
-BANNER_HELP_TEXT = _("PNG or JPG, up to 10 MB. A wide image of at least 1200 × 400 pixels works best.")
+BANNER_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A wide image of at least 1200 × 400 pixels works best.")
 
 REQUEST_DEFAULT_FIELDS = (
     {
@@ -1854,6 +1853,11 @@ class ExhibitionOrder(LoggedModel):
     @property
     def can_be_denied(self):
         return self.can_be_approved
+
+    @property
+    def can_download_invoice(self):
+        """An invoice is only issued once the order has been paid."""
+        return self.status == ExhibitionOrderStatus.PAID
 
     def mark_paid(self, *, provider="", reference="", user=None):
         """Record a received payment and link the organisation; an expired order needs its quota room back."""
