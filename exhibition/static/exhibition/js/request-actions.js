@@ -420,12 +420,15 @@
         feedback.appendChild(alert)
     }
 
+    var refreshGeneration = 0
+
     async function refreshResults(message) {
         var region = document.querySelector('[data-ajax-results-region]')
         if (!region) {
             window.location.reload()
             return
         }
+        var generation = ++refreshGeneration
         region.style.opacity = '0.5'
         var url = new URL(window.location.href)
         var options = {
@@ -444,7 +447,7 @@
             var fresh = new DOMParser()
                 .parseFromString(await response.text(), 'text/html')
                 .querySelector('[data-ajax-results-region]')
-            if (!region.isConnected) return
+            if (generation !== refreshGeneration || !region.isConnected) return
             if (!fresh) {
                 window.location.assign(url)
                 return
@@ -459,7 +462,7 @@
             announce(message)
         } catch (error) {
             console.error('Could not refresh the exhibition requests list:', error)
-            if (region.isConnected) window.location.assign(url)
+            if (generation === refreshGeneration && region.isConnected) window.location.assign(url)
         }
     }
 
