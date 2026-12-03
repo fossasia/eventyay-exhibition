@@ -15,6 +15,7 @@ from eventyay.base.signals import (
     logentry_object_link,
     periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
 from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
@@ -26,10 +27,12 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
+    order_invoice_url,
     order_product_list,
     order_public_url,
     render_device_tokens,
@@ -444,6 +447,12 @@ def exhibition_mail_placeholders(sender, **kwargs):
             "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/",
         ),
         SimpleFunctionalMailTextPlaceholder(
+            "order_invoice_url",
+            ["exhibition_order"],
+            order_invoice_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/invoice/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
             "order_products",
             ["exhibition_order"],
             order_product_list,
@@ -817,3 +826,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer
