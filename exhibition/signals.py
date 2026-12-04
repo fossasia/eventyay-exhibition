@@ -8,12 +8,14 @@ from django.urls import reverse
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scopes_disabled
+from eventyay.base import signals as core_signals
 from eventyay.base.email import SimpleFunctionalMailTextPlaceholder
 from eventyay.base.signals import (
     logentry_display,
     logentry_object_link,
     periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
 from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
@@ -25,10 +27,12 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
+    order_invoice_url,
     order_product_list,
     order_public_url,
     render_device_tokens,
@@ -47,7 +51,9 @@ from .models import (
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_APPROVED,
     LOG_ORDER_CANCELLED,
+    LOG_ORDER_DENIED,
     LOG_ORDER_EXPIRED,
     LOG_ORDER_FORM_CHANGED,
     LOG_ORDER_PAID,
@@ -83,6 +89,8 @@ from .models import (
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
     REQUEST_LOG_ACTIONS,
+    ExhibitionAnswer,
+    ExhibitionEmailDraft,
     ExhibitionEmailQueue,
     ExhibitionOrder,
     ExhibitionOrderQuestion,
@@ -439,6 +447,12 @@ def exhibition_mail_placeholders(sender, **kwargs):
             "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/",
         ),
         SimpleFunctionalMailTextPlaceholder(
+            "order_invoice_url",
+            ["exhibition_order"],
+            order_invoice_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/invoice/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
             "order_products",
             ["exhibition_order"],
             order_product_list,
@@ -469,6 +483,15 @@ def exhibition_mail_placeholders(sender, **kwargs):
             _("Please transfer the amount to the bank account below."),
         ),
     ]
+
+
+@receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")
+@receiver(post_delete, sender=ExhibitionEmailDraft, dispatch_uid="exhibition_email_draft_attachment_release")
+def exhibition_email_attachment_release(sender, instance, **kwargs):
+    """Let an uploaded attachment expire once its last draft or queued email is gone."""
+    from .mail import release_attachment
+
+    release_attachment(instance.attachment_id)
 
 
 @receiver(post_delete, sender=ExhibitionQuestionOption, dispatch_uid="exhibition_option_dependency_cleanup")
@@ -572,6 +595,8 @@ LOG_ENTRY_LABELS = {
     LOG_PRODUCT_CATEGORY_DELETED: _("Exhibition product category deleted."),
     LOG_ORDER_PLACED: _("Exhibition order placed."),
     LOG_ORDER_PAID: _("Exhibition order marked as paid."),
+    LOG_ORDER_APPROVED: _("Exhibition order approved."),
+    LOG_ORDER_DENIED: _("Exhibition order denied."),
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
@@ -749,6 +774,25 @@ def expire_overdue_exhibition_orders(sender, **kwargs):
     expire_overdue_orders()
 
 
+def exhibition_image_backfill_targets(sender, **kwargs):
+    return {
+        "exhibition_exhibitor_logo": (ExhibitorInfo, "logo", False),
+        "exhibition_exhibitor_banner": (ExhibitorInfo, "banner", False),
+        "exhibition_request_logo": (ExhibitionRequest, "logo", False),
+        "exhibition_request_banner": (ExhibitionRequest, "banner", False),
+        "exhibition_layout_image": (ExhibitorSettings, "layout_image", False),
+        # Answers can also be PDFs or documents, so only raster images are converted.
+        "exhibition_answer": (ExhibitionAnswer, "file", False, True),
+    }
+
+
+register_image_backfill_targets = getattr(core_signals, "register_image_backfill_targets", None)
+if register_image_backfill_targets is not None:
+    register_image_backfill_targets.connect(
+        exhibition_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets"
+    )
+
+
 def is_admin_page(request):
     match = getattr(request, "resolver_match", None)
     if match is None:
@@ -782,3 +826,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer
