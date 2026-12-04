@@ -156,8 +156,8 @@ LOCKED_FIELD_NOTICE = _(
 )
 
 BANNER_FIELD_NOTICE = _(
-    "This field is always offered on the form and cannot be removed, but exhibitors may leave it empty: "
-    "the public pages stand the logo in for a missing banner."
+    "This field is always offered on the form and cannot be removed. It is optional unless you make it "
+    "required: without a banner, the public pages stand the logo in."
 )
 
 LOGO_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A square image of at least 400 × 400 pixels works best.")
