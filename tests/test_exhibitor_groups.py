@@ -158,6 +158,10 @@ def test_adding_a_sponsor_needs_no_group(event, image_uploads):
         )
 
         assert "exhibitor_group" not in form.fields
+        assert not form.fields["sponsor_group"].required
+        assert form.fields["sponsor_group"].help_text == (
+            "Without a sponsor group, this sponsor will not appear in the sponsor section of the public website."
+        )
         assert form.is_valid(), form.errors
 
 
