@@ -477,6 +477,9 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
         queryset=SponsorGroup.objects.none(),
         required=False,
         label=_("Sponsor group"),
+        help_text=_(
+            "Without a sponsor group, this sponsor will not appear in the sponsor section of the public website."
+        ),
     )
     allow_voucher_access = forms.BooleanField(
         required=False,
