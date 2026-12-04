@@ -1,7 +1,11 @@
 """The exhibition banner is optional on both application forms; the public pages stand the logo in without one."""
 
+from importlib import import_module
+
 import pytest
+from django.apps import apps
 from django_scopes import scopes_disabled
+from eventyay.base.models import Event
 
 from exhibition.forms import ExhibitionRequestForm, ExhibitorInfoForm
 from exhibition.models import ExhibitorSettings
@@ -100,3 +104,32 @@ def test_a_draft_may_still_leave_a_required_banner_for_later(event):
         form = ExhibitionRequestForm(event=event, data=_request_data(action="draft"), draft_save=True)
 
         assert form.is_valid(), form.errors
+
+
+@pytest.mark.django_db
+def test_the_migration_clears_only_the_stored_banner_requirement(event):
+    """The lock wrote ``required: true`` back on every save; clearing it must leave the other fields alone."""
+    flagged = ExhibitorSettings.objects.create(
+        event=event,
+        request_field_settings={
+            "banner": {"active": True, "required": True, "position": 7, "label": "Hero image"},
+            "logo": {"active": True, "required": True},
+            "description": {"active": False, "required": False},
+        },
+    )
+    other_event = Event.objects.create(organizer=event.organizer, name="Other", slug="other", date_from=event.date_from)
+    untouched = ExhibitorSettings.objects.create(
+        event=other_event, request_field_settings={"logo": {"active": True, "required": True}}
+    )
+
+    migration = import_module("exhibition.migrations.0041_banner_field_optional")
+    migration.relax_stored_banner_requirement(apps, None)
+
+    flagged.refresh_from_db()
+    untouched.refresh_from_db()
+    assert flagged.request_field_settings == {
+        "banner": {"active": True, "required": False, "position": 7, "label": "Hero image"},
+        "logo": {"active": True, "required": True},
+        "description": {"active": False, "required": False},
+    }
+    assert untouched.request_field_settings == {"logo": {"active": True, "required": True}}
