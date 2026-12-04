@@ -5,24 +5,24 @@ back to ``request_field_settings`` whenever an organizer saved the exhibition fi
 No organizer ever chose it, so clear it rather than leave those events demanding a banner.
 """
 
-from django.db import migrations
+from django.db import migrations, transaction
 
 
 def relax_stored_banner_requirement(apps, schema_editor):
+    """Clear the flag row by row, each locked, so an organizer saving at the same moment is not overwritten.
+
+    Only rows that store the flag are read, one at a time, rather than every event's settings at once.
+    """
     ExhibitorSettings = apps.get_model("exhibition", "ExhibitorSettings")
-    updated = []
-    for settings in ExhibitorSettings.objects.all():
-        stored = settings.request_field_settings
-        if not isinstance(stored, dict):
-            continue
-        banner = stored.get("banner")
-        if not isinstance(banner, dict) or not banner.get("required"):
-            continue
-        banner["required"] = False
-        settings.request_field_settings = stored
-        updated.append(settings)
-    if updated:
-        ExhibitorSettings.objects.bulk_update(updated, ["request_field_settings"])
+    flagged = ExhibitorSettings.objects.filter(request_field_settings__banner__required=True)
+    for pk in flagged.values_list("pk", flat=True).iterator():
+        with transaction.atomic():
+            settings = ExhibitorSettings.objects.select_for_update().filter(pk=pk).first()
+            banner = (settings.request_field_settings or {}).get("banner") if settings else None
+            if not isinstance(banner, dict) or not banner.get("required"):
+                continue
+            banner["required"] = False
+            settings.save(update_fields=["request_field_settings"])
 
 
 class Migration(migrations.Migration):
