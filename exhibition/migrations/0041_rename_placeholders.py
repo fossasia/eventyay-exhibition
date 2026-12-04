@@ -65,7 +65,7 @@ def backwards(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0036_exhibition_sales"),
+        ("exhibition", "0040_exhibitionproduct_require_approval"),
     ]
 
     operations = [
