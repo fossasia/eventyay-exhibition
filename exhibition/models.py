@@ -155,6 +155,11 @@ LOCKED_FIELD_NOTICE = _(
     "This field is required for the exhibitor profile to display on the public event page and cannot be removed."
 )
 
+BANNER_FIELD_NOTICE = _(
+    "This field is always offered on the form and cannot be removed, but exhibitors may leave it empty: "
+    "the public pages stand the logo in for a missing banner."
+)
+
 LOGO_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A square image of at least 400 × 400 pixels works best.")
 
 BANNER_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A wide image of at least 1200 × 400 pixels works best.")
@@ -188,11 +193,9 @@ REQUEST_DEFAULT_FIELDS = (
         "key": "banner",
         "label": _("Exhibition banner"),
         "help_text": BANNER_HELP_TEXT,
-        "lock_notice": LOCKED_FIELD_NOTICE,
+        "lock_notice": BANNER_FIELD_NOTICE,
         "active": True,
-        "required": True,
         "active_locked": True,
-        "required_locked": True,
     },
     {"key": "booth_name", "label": _("Preferred booth name"), "active": False},
     {

@@ -118,6 +118,11 @@ def flag_oversized_upload(form, field_name, submitted):
 
 EXHIBITION_IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
 
+BANNER_DISPLAY_HELP_TEXT = _(
+    "Shown as the banner on the public exhibitor page. Without one, the logo stands in. "
+    "A banner is shown in full on a plain background if it is not 3:1. List cards crop it to fill."
+)
+
 EXHIBITION_IMAGE_SETTING_KEYS = {
     "logo": "organizer_logo_image",
     "banner": "organizer_header_image",
@@ -603,10 +608,7 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
                 "Lets this exhibitor sign in to the lead scanning app and scan attendees at their booth. "
                 "Turn this off to block scanning entirely."
             ),
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
 
     PROFILE_SETTING_FIELD_MAP = {
@@ -1562,10 +1564,7 @@ class ExhibitionRequestForm(ExhibitionImageUploadMixin, ExhibitionQuestionFields
             "notes": _("Message to the organizers"),
         }
         help_texts = {
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
         widgets = {
             "notes": forms.Textarea(attrs={"rows": 4}),
