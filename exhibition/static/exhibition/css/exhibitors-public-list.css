@@ -103,7 +103,7 @@
     justify-content: center;
     padding: 1.5rem;
     box-sizing: border-box;
-    background: #f5f7fa;
+    background: var(--exhibition-banner-fallback-bg);
 }
 
 /* Beats .exhibition-public-card-image img, whose `cover` would crop the logo. */
