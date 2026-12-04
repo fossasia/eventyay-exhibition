@@ -12,23 +12,36 @@
 {% endblock %}
 
 {% block exhibitors_content %}
-    <p class="list-toolbar">
-        <a href="{% url 'plugins:exhibition:orders' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-default">
-            <i class="fa fa-arrow-left"></i> {% trans "All orders" %}
-        </a>
-        {% if can_change_orders %}
-            {% if order.can_be_marked_paid %}
-                <a href="{% url 'plugins:exhibition:orders.mark_paid' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-success">
-                    <i class="fa fa-check"></i> {% trans "Mark as paid" %}
-                </a>
-            {% endif %}
-            {% if order.can_be_cancelled %}
-                <a href="{% url 'plugins:exhibition:orders.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-danger">
-                    <i class="fa fa-ban"></i> {% trans "Cancel order" %}
-                </a>
-            {% endif %}
+    {% if can_change_orders %}
+        {% if order.can_be_approved or order.can_be_marked_paid or order.can_be_cancelled %}
+            <p class="list-toolbar">
+                {% if order.can_be_approved %}
+                    <form method="post" action="{% url 'plugins:exhibition:orders.approve' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" style="display:inline">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-success">
+                            <i class="fa fa-thumbs-up"></i> {% trans "Approve" %}
+                        </button>
+                    </form>
+                    <form method="post" action="{% url 'plugins:exhibition:orders.deny' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" style="display:inline">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-danger">
+                            <i class="fa fa-thumbs-down"></i> {% trans "Deny" %}
+                        </button>
+                    </form>
+                {% endif %}
+                {% if order.can_be_marked_paid %}
+                    <a href="{% url 'plugins:exhibition:orders.mark_paid' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-success">
+                        <i class="fa fa-check"></i> {% trans "Mark as paid" %}
+                    </a>
+                {% endif %}
+                {% if order.can_be_cancelled and not order.can_be_approved %}
+                    <a href="{% url 'plugins:exhibition:orders.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-danger">
+                        <i class="fa fa-ban"></i> {% trans "Cancel order" %}
+                    </a>
+                {% endif %}
+            </p>
         {% endif %}
-    </p>
+    {% endif %}
     <div class="row">
         <div class="col-md-6">
             <div class="panel panel-default">
@@ -39,8 +52,20 @@
                         <dd>{{ order.code }}</dd>
                         <dt>{% trans "Order date" %}</dt>
                         <dd>{{ order.created|date:"SHORT_DATETIME_FORMAT" }}</dd>
+                        {% if order.can_be_approved %}
+                            <dt>{% trans "Approval" %}</dt>
+                            <dd><span class="label label-warning">{% trans "Awaiting approval" %}</span></dd>
+                        {% endif %}
                         <dt>{% trans "Buyer's order page" %}</dt>
                         <dd><a href="{{ buyer_url }}" target="_blank" rel="noopener">{% trans "Open" %}</a></dd>
+                        {% if order.can_download_invoice %}
+                            <dt>{% trans "Invoice" %}</dt>
+                            <dd>
+                                <a href="{% url 'plugins:exhibition:orders.invoice' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
+                                    <i class="fa fa-download" aria-hidden="true"></i> {% trans "Download" %}
+                                </a>
+                            </dd>
+                        {% endif %}
                         {% if order.status == "pending" or order.status == "expired" %}
                             {% if order.expires %}
                                 <dt>{% trans "Expiration date" %}</dt>
@@ -122,12 +147,16 @@
                 </tr>
                 </thead>
                 <tbody>
-                {% for position in order.positions.all %}
-                    <tr>
-                        <td>{{ position }}</td>
+                {% for position in positions %}
+                    <tr {% if position.is_addon %}class="addon-row text-muted"{% endif %}>
+                        <td {% if position.is_addon %}style="padding-left: 25px;"{% endif %}>
+                            {% if position.is_addon %}<i class="fa fa-level-up fa-rotate-90"></i> {% endif %}
+                            {{ position }}
+                            {% if position.is_addon %}<span class="label label-info">{% trans "Add-on" %}</span>{% endif %}
+                        </td>
                         <td>{{ position.get_purpose_display }}</td>
                         <td>{% if position.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                        <td class="text-right">{{ position.price|money:order.currency }}</td>
+                        <td class="text-right">{% if position.price %}{{ position.price|money:order.currency }}{% else %}{% trans "Free" %}{% endif %}</td>
                     </tr>
                 {% endfor %}
                 </tbody>
