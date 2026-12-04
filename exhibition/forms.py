@@ -900,17 +900,17 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
         return cleaned_data
 
     def _validate_publish_images(self, cleaned_data):
-        """Publishing an exhibitor needs both images, even where the profile settings leave them optional."""
+        """Publishing an exhibitor needs a logo, even where the profile settings leave it optional.
+
+        A banner stays welcome but no longer gates publishing: the public pages fall back to the logo without one.
+        """
         if not cleaned_data.get("published") or not self._resolved_is_exhibitor:
             return
-        images = ("logo", "banner")
-        if any(self.has_error(name) for name in images):
-            return
-        if all(self._image_after_save(cleaned_data, name) for name in images):
+        if self.has_error("logo") or self._image_after_save(cleaned_data, "logo"):
             return
         self.add_error(
             "published",
-            _("Both a logo and an exhibition banner are required to publish this exhibitor on the public site."),
+            _("A logo is required to publish this exhibitor on the public site."),
         )
 
     def _image_after_save(self, cleaned_data, name):
