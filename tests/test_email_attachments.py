@@ -79,7 +79,7 @@ def test_every_recipient_gets_the_uploaded_attachment(mail_event):
     with scopes_disabled():
         _submit(
             _compose_view(mail_event),
-            {"state": "accepted", **_compose_data(mail_event, subject="Hi", body="<p>Floor plan attached</p>")},
+            {"states": ["accepted"], **_compose_data(mail_event, subject="Hi", body="<p>Floor plan attached</p>")},
             {"attachment": _upload()},
         )
         rows = list(ExhibitionEmailQueue.objects.filter(event=mail_event))
@@ -93,7 +93,7 @@ def test_every_recipient_gets_the_uploaded_attachment(mail_event):
 @pytest.mark.django_db
 def test_compose_form_rejects_unsupported_file_types(mail_event):
     form = ExhibitionComposeForm(
-        data={"state": "accepted", **_compose_data(mail_event, subject="Hi", body="<p>Body</p>")},
+        data={"states": ["accepted"], **_compose_data(mail_event, subject="Hi", body="<p>Body</p>")},
         files={"attachment": SimpleUploadedFile("run.exe", b"MZ", content_type="application/octet-stream")},
         event=mail_event,
     )
@@ -108,7 +108,7 @@ def test_draft_keeps_its_attachment_until_queued(mail_event):
     with scopes_disabled():
         _submit(
             _compose_view(mail_event, post={"_draft": "draft"}),
-            {"state": "accepted", **_compose_data(mail_event, subject="Hi", body="<p>Body</p>")},
+            {"states": ["accepted"], **_compose_data(mail_event, subject="Hi", body="<p>Body</p>")},
             {"attachment": _upload()},
         )
         draft = ExhibitionEmailDraft.objects.get(event=mail_event)
@@ -119,7 +119,7 @@ def test_draft_keeps_its_attachment_until_queued(mail_event):
         _submit(
             view,
             {
-                "state": "accepted",
+                "states": ["accepted"],
                 "attachment-cachedfile": str(draft.attachment_id),
                 **_compose_data(mail_event, subject="Hi", body="<p>Body</p>"),
             },

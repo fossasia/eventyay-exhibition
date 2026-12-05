@@ -20,7 +20,9 @@ from .models import (
     reserve_quota_capacity,
 )
 
-SUPPORTED_PAYMENT_PROVIDERS = ("manual", "banktransfer")
+# Bank transfer used to be offered too; eventyay removed that provider (fossasia/eventyay#7936), so orders
+# still stored with it can only move on to a method listed here.
+SUPPORTED_PAYMENT_PROVIDERS = ("manual",)
 FREE_PAYMENT_PROVIDER = "free"
 
 
@@ -54,20 +56,6 @@ def payment_instructions(exhibition_order):
     provider = exhibition_order.event.get_payment_providers().get(exhibition_order.payment_provider)
     if provider is None:
         return ""
-    if exhibition_order.payment_provider == "banktransfer":
-        lines = []
-        if provider.settings.get("bank_details_type") == "sepa":
-            lines += [
-                f"{_('Account holder')}: {provider.settings.get('bank_details_sepa_name')}",
-                f"{_('IBAN')}: {provider.settings.get('bank_details_sepa_iban')}",
-                f"{_('BIC')}: {provider.settings.get('bank_details_sepa_bic')}",
-                f"{_('Bank')}: {provider.settings.get('bank_details_sepa_bank')}",
-            ]
-        details = provider.settings.get("bank_details", as_type=LazyI18nString)
-        if details:
-            lines.append(str(details))
-        lines.append(_("Please use the order code {code} as the payment reference.").format(code=exhibition_order.code))
-        return "\n".join(lines)
     instructions = str(provider.settings.get("email_instructions", as_type=LazyI18nString) or "")
     return instructions.format_map(
         defaultdict(

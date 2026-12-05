@@ -91,11 +91,15 @@ products is never asked.
 Payment
 -------
 
-Exhibition orders can be paid by **Manual payment** or **Bank transfer**.
-Enable and configure them in the event's payment settings, the same as for
-tickets. Other payment methods are not offered for exhibition orders. If
-products with a price are on sale but neither method is enabled, the products
-page shows a warning.
+Exhibition orders can be paid by **Manual payment**. Enable and configure it
+in the event's payment settings, the same as for tickets. Other payment
+methods are not offered for exhibition orders. If products with a price are
+on sale but manual payment is not enabled, the products page shows a warning.
+
+Bank transfer used to be offered as well, but eventyay no longer provides it.
+An order placed with bank transfer before then can still be paid: the buyer
+moves it to manual payment with **Re-try payment or choose another payment
+method** on their order page.
 
 A paid order stays pending until you receive the payment. The buyer has the
 event's payment term to pay. After that, the order expires and frees its

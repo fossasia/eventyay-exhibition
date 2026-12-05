@@ -915,7 +915,7 @@ def test_compose_view_reports_a_single_email_in_the_singular(mail_event, post, s
     when = timezone.now() + timedelta(days=1)
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "organization_type": "",
             "scheduled_at": when.strftime("%Y-%m-%dT%H:%M") if scheduled else "",
             **_compose_data(mail_event, subject="Hi", body="Body"),
