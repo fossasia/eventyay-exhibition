@@ -216,35 +216,55 @@ def test_the_packages_address_leads_to_the_call_page(event):
     assert Client().get(_url(event, "shop")).url == _packages_url(event)
 
 
-@pytest.mark.django_db
-@override_settings(SITE_URL="https://testserver")
-def test_a_pending_order_can_switch_its_payment_method(event):
-    with scopes_disabled():
-        event.plugins = "exhibition,eventyay.plugins.banktransfer"
-        event.save()
+def _pending_manual_order(event):
+    _enable_plugin(event)
     event.settings.set("payment_manual__enabled", True)
-    event.settings.set("payment_banktransfer__enabled", True)
-    event.settings.set("payment_banktransfer_bank_details", "Acme Bank")
     with scopes_disabled():
-        order = place_exhibition_order(
+        return place_exhibition_order(
             event,
             [_product(event, "Gold Sponsor", price="5000.00")],
             **CUSTOMER_DATA,
             payment_provider="manual",
         )
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_a_pending_bank_transfer_order_can_move_to_a_method_that_still_exists(event):
+    """eventyay removed bank transfer (fossasia/eventyay#7936); orders placed with it must still be payable."""
+    order = _pending_manual_order(event)
+    with scopes_disabled():
+        ExhibitionOrder.objects.filter(pk=order.pk).update(payment_provider="banktransfer")
     client = Client()
     order_url = _url(event, "shop.order", code=order.code, secret=order.secret)
     change_url = _url(event, "shop.order.pay_change", code=order.code, secret=order.secret)
 
     assert "Re-try payment or choose another payment method" in client.get(order_url).content.decode()
 
-    response = client.post(change_url, {"payment": "banktransfer"})
+    response = client.post(change_url, {"payment": "manual"})
 
     assert response.url == order_url
     with scopes_disabled():
         order.refresh_from_db()
-        assert order.payment_provider == "banktransfer"
-        assert LogEntry.objects.filter(action_type=LOG_ORDER_PAYMENT_CHANGED, object_id=order.pk).exists()
+        assert order.payment_provider == "manual"
+        logged = LogEntry.objects.get(action_type=LOG_ORDER_PAYMENT_CHANGED, object_id=order.pk)
+        assert logged.parsed_data == {"old_provider": "banktransfer", "provider": "manual"}
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_a_removed_payment_method_cannot_be_chosen(event):
+    """A stale form or bookmark posting the old identifier must not switch the order onto a dead provider."""
+    order = _pending_manual_order(event)
+    change_url = _url(event, "shop.order.pay_change", code=order.code, secret=order.secret)
+
+    response = Client().post(change_url, {"payment": "banktransfer"})
+
+    assert response.status_code == 200
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.payment_provider == "manual"
+        assert not LogEntry.objects.filter(action_type=LOG_ORDER_PAYMENT_CHANGED, object_id=order.pk).exists()
 
 
 @pytest.mark.django_db
