@@ -4110,7 +4110,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         if self.single_request is not None or form.cleaned_data.get("organizations"):
             return ""
         return mail_helpers.compose_role(
-            form.cleaned_data.get("state"),
+            form.cleaned_data.get("states"),
             form.cleaned_data.get("organization_type"),
             form.cleaned_data.get("sponsor_group"),
         )
@@ -4406,7 +4406,7 @@ class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView
             selection = (
                 draft.exhibition_request_id,
                 tuple(sorted(draft.organizations or ())),
-                draft.state,
+                tuple(sorted(draft.states or ())),
                 draft.organization_type,
                 draft.sponsor_group_id,
             )
@@ -4414,7 +4414,7 @@ class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView
                 counts[selection] = draft.recipient_count()
             draft.recipient_total = counts[selection]
             picked = draft.exhibition_request_id or draft.organizations
-            reminder = not picked and draft.state == mail_helpers.VOUCHERS_NOT_ALL_USED
+            reminder = not picked and mail_helpers.VOUCHERS_NOT_ALL_USED in (draft.states or ())
             draft.group_label = VOUCHER_REMINDER_LABEL if reminder else ""
         return context
 
