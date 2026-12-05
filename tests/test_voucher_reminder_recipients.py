@@ -139,7 +139,7 @@ def test_option_is_offered_only_when_the_event_uses_vouchers(mail_event):
 
         def offered():
             form = ExhibitionComposeForm(event=mail_event)
-            return mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["state"].choices)
+            return mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["states"].choices)
 
         assert not offered()
         _vouchers(mail_event, _organization(mail_event, "Allocated"), 1, emailed=False)
@@ -286,7 +286,7 @@ def test_reopened_draft_keeps_the_group_after_vouchers_stop_being_used(mail_even
     with scopes_disabled():
         form = ExhibitionComposeForm(event=mail_event, initial={"states": [mail_helpers.VOUCHERS_NOT_ALL_USED]})
 
-    assert mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["state"].choices)
+    assert mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["states"].choices)
 
 
 def _list_html(event, view_class, url_name):
