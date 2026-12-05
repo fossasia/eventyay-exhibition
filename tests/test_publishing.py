@@ -481,19 +481,34 @@ def _messages(request):
 
 
 @pytest.mark.django_db
-def test_publishing_skips_exhibitors_missing_a_logo_or_banner(event):
+def test_publishing_skips_exhibitors_missing_a_logo(event):
     with scopes_disabled():
         complete = _exhibitor(event, name="Complete")
-        no_banner = _exhibitor(event, name="No banner", banner="")
+        no_logo = _exhibitor(event, name="No logo", logo="")
 
-        view, request = _publish_view(event, {"action": "publish", "selected": [str(complete.pk), str(no_banner.pk)]})
+        view, request = _publish_view(event, {"action": "publish", "selected": [str(complete.pk), str(no_logo.pk)]})
         view.post(request)
 
         complete.refresh_from_db()
-        no_banner.refresh_from_db()
+        no_logo.refresh_from_db()
         assert complete.published is True
-        assert no_banner.published is False
-        assert "1 exhibitor could not be published because it is missing a logo or banner." in _messages(request)
+        assert no_logo.published is False
+        assert "1 exhibitor could not be published because it is missing a logo." in _messages(request)
+
+
+@pytest.mark.django_db
+def test_publishing_an_exhibitor_without_a_banner_goes_through(event):
+    """The public pages stand the logo in for a missing banner, so a publish round no longer holds it back."""
+    with scopes_disabled():
+        no_banner = _exhibitor(event, name="No banner", banner="")
+
+        view, request = _publish_view(event, {"action": "publish", "selected": [str(no_banner.pk)]})
+        view.post(request)
+
+        no_banner.refresh_from_db()
+        assert no_banner.published is True
+        assert no_banner in public_exhibitors_queryset(event)
+        assert _messages(request) == ["1 organization is now visible on the public website."]
 
 
 @pytest.mark.django_db
@@ -547,12 +562,28 @@ def test_publish_all_rechecks_images_and_ignores_malformed_ids(event):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(("is_exhibitor", "published"), [(False, True), (True, False)])
-def test_only_sponsor_only_organizations_publish_without_a_banner(event, is_exhibitor, published):
+@pytest.mark.parametrize("is_exhibitor", [False, True])
+def test_organizations_publish_without_a_banner(event, is_exhibitor):
     with scopes_disabled():
         group = SponsorGroup.objects.create(event=event, name="Gold", show_on_front_page=True)
         sponsor = _exhibitor(
             event, name="Sponsor", is_exhibitor=is_exhibitor, is_sponsor=True, sponsor_group=group, banner=""
+        )
+
+        view, request = _publish_view(event, {"action": "publish", "selected": [str(sponsor.pk)]}, "sponsor")
+        view.post(request)
+
+        sponsor.refresh_from_db()
+        assert sponsor.published is True
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("is_exhibitor", "published"), [(False, True), (True, False)])
+def test_only_sponsor_only_organizations_publish_without_a_logo(event, is_exhibitor, published):
+    with scopes_disabled():
+        group = SponsorGroup.objects.create(event=event, name="Gold", show_on_front_page=True)
+        sponsor = _exhibitor(
+            event, name="Sponsor", is_exhibitor=is_exhibitor, is_sponsor=True, sponsor_group=group, logo=""
         )
 
         view, request = _publish_view(event, {"action": "publish", "selected": [str(sponsor.pk)]}, "sponsor")
@@ -593,11 +624,11 @@ def test_form_blocks_publishing_without_images_when_they_are_optional(event, mon
 
 
 @pytest.mark.django_db
-def test_form_requires_a_banner_for_an_exhibitor_that_also_sponsors(event, monkeypatch):
+def test_form_requires_a_logo_for_an_exhibitor_that_also_sponsors(event, monkeypatch):
     monkeypatch.setattr(ExhibitorInfoForm, "profile_key_is_required", lambda form, key: False)
     with scopes_disabled():
         group = SponsorGroup.objects.create(event=event, name="Gold", show_on_front_page=True)
-        exhibitor = _exhibitor(event, exhibitor_group="paid", is_sponsor=True, sponsor_group=group, banner="")
+        exhibitor = _exhibitor(event, exhibitor_group="paid", is_sponsor=True, sponsor_group=group, logo="")
         form = ExhibitorInfoForm(
             data={
                 "name_0": "Acme",
@@ -649,11 +680,11 @@ def test_banner_help_text_keeps_the_display_guidance(event):
 
 
 @pytest.mark.django_db
-def test_organizer_is_warned_about_exhibitors_missing_images(event, settings):
+def test_organizer_is_warned_about_exhibitors_missing_a_logo(event, settings):
     with scopes_disabled():
         event.plugins = "exhibition"
         event.save(update_fields=["plugins"])
-        exhibitor = _exhibitor(event, name="Acme", published=True, banner="")
+        exhibitor = _exhibitor(event, name="Acme", published=True, logo="")
         _exhibitor(event, name="Waiting", logo="")
         organizer = _organizer_with_settings_access(event)
     client = _client(organizer)
@@ -665,7 +696,7 @@ def test_organizer_is_warned_about_exhibitors_missing_images(event, settings):
     )
     edit_html = client.get(edit_url).content.decode()
 
-    assert "Published, missing images" in list_html
+    assert "Published, missing a logo" in list_html
     assert "label label-success" not in list_html
     assert "fa fa-exclamation-triangle text-warning" in list_html
     assert "it does not appear on the public Exhibition page" in edit_html
