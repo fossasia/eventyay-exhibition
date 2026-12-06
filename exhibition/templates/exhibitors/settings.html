@@ -19,6 +19,7 @@
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'pretixcontrol/css/order-form-toggles.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-add.css' %}">
+    <link rel="stylesheet" href="{% static 'exhibition/css/dragsort-table.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-settings.css' %}">
     <script defer src="{% static 'exhibition/js/schedule-datetime.js' %}"></script>
 {% endblock %}
@@ -323,7 +324,7 @@
                             </thead>
                             <tbody data-sponsor-group-list>
                             {% for group in sponsor_groups %}
-                                <tr class="sponsor-group-row" data-group-id="{{ group.pk }}" data-editor-id="group-editor-{{ group.pk }}">
+                                <tr class="sponsor-group-row" data-group-id="{{ group.pk }}" data-editor-id="group-editor-{{ group.pk }}" draggable="false">
                                     <td>
                                         <span class="sponsor-group-display-name">{{ group.localized_name }}</span>
                                     </td>
@@ -359,9 +360,8 @@
                                             {% if group.organization_count == 0 %}
                                                 <a href="{% url 'plugins:exhibition:settings.sponsors.delete_group' organizer=request.event.organizer.slug event=request.event.slug pk=group.pk %}" class="btn btn-delete btn-danger btn-sm" title="{% trans 'Delete' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
                                             {% endif %}
-                                            <button type="button" class="btn btn-primary btn-sm sponsor-group-drag-handle" data-group-drag-handle aria-label="{% trans 'Reorder sponsor group' %}" title="{% trans 'Reorder sponsor group' %}" data-toggle="tooltip">
-                                                <i class="fa fa-arrows"></i>
-                                            </button>
+                                            {% trans "Reorder sponsor group" as move_label %}
+                                            {% include "exhibitors/_drag_handle.html" with label=move_label mode="sortable" %}
                                         </div>
                                     </td>
                                 </tr>

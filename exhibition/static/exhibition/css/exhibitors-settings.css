@@ -10,10 +10,6 @@
     font-weight: 600;
 }
 
-.sponsor-group-drag-handle {
-    cursor: move;
-}
-
 .sponsor-group-edit-toggle {
     margin-right: 6px;
 }
@@ -52,11 +48,16 @@
 }
 
 .sponsor-group-row.sortable-ghost {
-    opacity: 0.45;
+    opacity: 0.5;
+    background-color: #f8f8f8;
 }
 
 .sponsor-group-row.sortable-chosen {
-    background: #f8fafc;
+    background-color: #eef0f2;
+}
+
+.sponsor-group-row.sortable-chosen .dragsort-handle {
+    cursor: grabbing;
 }
 
 .call-secret-panel {
