@@ -494,6 +494,9 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                                 )
                             )
                             continue
+                        if count > p.effective_max_per_order:
+                            errors.append(p.order_limit_error(count))
+                            continue
                         remaining = p.remaining_capacity()
                         if remaining == 0:
                             errors.append(_("{product} is sold out.").format(product=p))

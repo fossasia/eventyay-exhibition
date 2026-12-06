@@ -244,3 +244,24 @@ def test_the_add_on_step_reports_an_add_on_below_its_minimum(event):
 
     assert response.status_code == 200
     assert "You need to select at least 2 products of the product Staff Pass." in response.content.decode()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_the_add_on_step_rejects_an_add_on_above_its_maximum(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        passes = ExhibitionProductCategory.objects.create(event=event, name={"en": "Passes"}, is_addon=True)
+        base = _product(event, "Main Booth", max_per_order=1)
+        addon = _product(event, "Staff Pass", category=passes, max_per_order=2)
+        rule = ExhibitionProductAddOn.objects.create(
+            base_product=base, addon_category=passes, max_count=1000, multi_allowed=True
+        )
+    client = Client()
+    client.post(_url(event, "shop"), {"product": [base.pk]})
+
+    response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}_{addon.pk}": "3"})
+
+    assert response.status_code == 200
+    assert "You cannot select more than 2 products of the product Staff Pass." in response.content.decode()
+    assert not client.session.get(checkout_session_key(event), {}).get("addons")
