@@ -140,7 +140,15 @@ class ShopIndexView(View):
                 _("{products} is sold out.").format(products=", ".join(str(product) for product in sold_out)),
             )
             return redirect(packages_url(request.event))
-        limit_errors = [error for pk, count in counts.items() if (error := on_sale[pk].order_limit_error(count))]
+        # A product can also come in as an add-on of another package, so when the add-on step follows,
+        # it checks the minimum against the whole order. The maximum is checked here, before expanding units.
+        has_addon_step = any(on_sale[pk].addons.exists() for pk in counts)
+        limit_errors = [
+            error
+            for pk, count in counts.items()
+            if (count > on_sale[pk].effective_max_per_order or not has_addon_step)
+            and (error := on_sale[pk].order_limit_error(count))
+        ]
         if limit_errors:
             for error in limit_errors:
                 messages.error(request, error)

@@ -265,3 +265,41 @@ def test_the_add_on_step_rejects_an_add_on_above_its_maximum(event):
     assert response.status_code == 200
     assert "You cannot select more than 2 products of the product Staff Pass." in response.content.decode()
     assert not client.session.get(checkout_session_key(event), {}).get("addons")
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_an_add_on_can_make_up_a_base_product_minimum(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        passes = ExhibitionProductCategory.objects.create(event=event, name={"en": "Passes"})
+        staff_pass = _product(event, "Staff Pass", category=passes, min_per_order=2)
+        booth = _product(event, "Main Booth", max_per_order=1)
+        rule = ExhibitionProductAddOn.objects.create(base_product=booth, addon_category=passes, max_count=1)
+    client = Client()
+
+    response = client.post(_url(event, "shop"), {f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"})
+
+    assert response.url == _url(event, "shop.checkout.addons")
+    booth_index = _cart_products(client, event).index(booth.pk)
+    response = client.post(_url(event, "shop.checkout.addons"), {f"addon_{booth_index}_{rule.pk}": str(staff_pass.pk)})
+    assert response.url == _url(event, "shop.checkout.details")
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_the_add_on_step_still_enforces_a_minimum_the_add_ons_do_not_reach(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        passes = ExhibitionProductCategory.objects.create(event=event, name={"en": "Passes"})
+        staff_pass = _product(event, "Staff Pass", category=passes, min_per_order=3)
+        booth = _product(event, "Main Booth", max_per_order=1)
+        rule = ExhibitionProductAddOn.objects.create(base_product=booth, addon_category=passes, max_count=1)
+    client = Client()
+    client.post(_url(event, "shop"), {f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"})
+    booth_index = _cart_products(client, event).index(booth.pk)
+
+    response = client.post(_url(event, "shop.checkout.addons"), {f"addon_{booth_index}_{rule.pk}": str(staff_pass.pk)})
+
+    assert response.status_code == 200
+    assert "You need to select at least 3 products of the product Staff Pass." in response.content.decode()
