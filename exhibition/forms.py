@@ -1,13 +1,17 @@
 import json
+import logging
 from collections import Counter
 from html import unescape
+from io import BytesIO
+from pathlib import Path
 
 import dateutil.parser
 from django import forms
 from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
-from django.core.files.uploadedfile import UploadedFile
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
+from django.core.validators import FileExtensionValidator
 from django.db import transaction
 from django.db.models import Max
 from django.forms import inlineformset_factory
@@ -47,16 +51,17 @@ from eventyay.consts import SizeKey
 from eventyay.control.forms import CachedFileField, ExtFileField, SplitDateTimeField
 from eventyay.helpers.countries import CachedCountries
 from eventyay.helpers.i18n import get_format_without_seconds, is_rtl
+from eventyay.helpers.image_optimize import optimize_question_image, optimize_uploaded_image
 from eventyay.helpers.money import change_decimal_field
 from i18nfield.forms import I18nFormField, I18nTextInput
 from i18nfield.strings import LazyI18nString
 from phonenumber_field.formfields import PhoneNumberField
+from PIL import Image, ImageOps
 
 from . import mail as mail_helpers
 from .models import (
     DEPENDENCY_PARENT_VARIANTS,
     LAYOUT_IMAGE_EXTENSIONS,
-    LAYOUT_IMAGE_FORMATS,
     ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
     REQUEST_DEFAULT_FIELD_KEYS,
@@ -97,6 +102,8 @@ from .social_links import (
 )
 from .utils import localized_value_for, merge_localized_value, pool_tag_choices
 
+logger = logging.getLogger(__name__)
+
 
 def flag_oversized_upload(form, field_name, submitted):
     """Reject an upload past the limit the field advertises, which ImageField itself does not check."""
@@ -108,6 +115,68 @@ def flag_oversized_upload(form, field_name, submitted):
         return False
     form.add_error(field_name, _("The upload limit is {size}.").format(size=filesize(max_size)))
     return True
+
+
+EXHIBITION_IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
+
+EXHIBITION_IMAGE_SETTING_KEYS = {
+    "logo": "organizer_logo_image",
+    "banner": "organizer_header_image",
+    "layout_image": "organizer_header_image",
+}
+
+
+def mpo_primary_image(upload):
+    """Return the first picture of an MPO upload as a still PNG upload, so core encodes it like any photo."""
+    upload.seek(0)
+    with Image.open(upload) as mpo:
+        mpo.seek(0)
+        if Image.MAX_IMAGE_PIXELS is not None and mpo.width * mpo.height > Image.MAX_IMAGE_PIXELS:
+            raise ValueError("MPO frame exceeds the maximum pixel count")
+        photo = ImageOps.exif_transpose(mpo)
+    buffer = BytesIO()
+    photo.save(buffer, format="PNG", compress_level=1)
+    return SimpleUploadedFile(f"{Path(upload.name).stem}.png", buffer.getvalue(), content_type="image/png")
+
+
+class ExhibitionImageUploadMixin:
+    """Store new image uploads as WebP, through the same pipeline core uses for event images."""
+
+    def set_image_accept_attrs(self):
+        for field_name in EXHIBITION_IMAGE_SETTING_KEYS:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["accept"] = ",".join(EXHIBITION_IMAGE_CONTENT_TYPES)
+
+    def clean_logo(self):
+        return self.convert_image_upload("logo")
+
+    def clean_banner(self):
+        return self.convert_image_upload("banner")
+
+    def convert_image_upload(self, field_name):
+        upload = self.cleaned_data.get(field_name)
+        if not isinstance(upload, UploadedFile):
+            return upload
+        if upload.size > django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]:
+            return upload
+        image = upload.image
+        is_mpo = image.format == "MPO"
+        if not is_mpo and Image.MIME.get(image.format) not in EXHIBITION_IMAGE_CONTENT_TYPES:
+            raise ValidationError(_("Upload a PNG, JPG or WebP image."))
+        if not is_mpo and getattr(image, "is_animated", False):
+            raise ValidationError(_("Animated images are not supported. Please upload a still image."))
+        try:
+            if is_mpo:
+                upload = mpo_primary_image(upload)
+            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name])
+        except (OSError, ValueError) as exc:
+            logger.exception("Failed to convert %s upload %s to WebP", field_name, upload.name)
+            raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
+        return SimpleUploadedFile(
+            f"{Path(upload.name).stem}.{result.optimized_ext}",
+            result.optimized.read(),
+            content_type=f"image/{result.optimized_ext}",
+        )
 
 
 def profile_help_text(field, setting):
@@ -404,11 +473,14 @@ class SessionChoiceField(forms.ModelMultipleChoiceField):
         return str(obj.title)
 
 
-class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
+class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixin, I18nModelForm):
     sponsor_group = forms.ModelChoiceField(
         queryset=SponsorGroup.objects.none(),
         required=False,
         label=_("Sponsor group"),
+        help_text=_(
+            "Without a sponsor group, this sponsor will not appear in the sponsor section of the public website."
+        ),
     )
     allow_voucher_access = forms.BooleanField(
         required=False,
@@ -599,8 +671,7 @@ class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
                 )
         else:
             self._drop_fields(("sessions",))
-        for field_name in ("logo", "banner"):
-            self.fields[field_name].widget.attrs.setdefault("accept", "image/*")
+        self.set_image_accept_attrs()
         self.fields["slides"].widget.attrs.setdefault("accept", ".pdf,application/pdf")
         if self.instance and self.instance.pk:
             self.initial["lead_scanning_scope_by_device"] = self.instance.lead_scanning_scope_by_device
@@ -830,17 +901,17 @@ class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
         return cleaned_data
 
     def _validate_publish_images(self, cleaned_data):
-        """Publishing an exhibitor needs both images, even where the profile settings leave them optional."""
+        """Publishing an exhibitor needs a logo, even where the profile settings leave it optional.
+
+        A banner stays welcome but no longer gates publishing: the public pages fall back to the logo without one.
+        """
         if not cleaned_data.get("published") or not self._resolved_is_exhibitor:
             return
-        images = ("logo", "banner")
-        if any(self.has_error(name) for name in images):
-            return
-        if all(self._image_after_save(cleaned_data, name) for name in images):
+        if self.has_error("logo") or self._image_after_save(cleaned_data, "logo"):
             return
         self.add_error(
             "published",
-            _("Both a logo and an exhibition banner are required to publish this exhibitor on the public site."),
+            _("A logo is required to publish this exhibitor on the public site."),
         )
 
     def _image_after_save(self, cleaned_data, name):
@@ -1054,7 +1125,7 @@ class ExhibitorVoucherDefaultsForm(forms.ModelForm):
             self.fields[name].choices = [("", empty_label), *((tag, tag) for tag in known)]
 
 
-class ExhibitionLayoutForm(I18nModelForm):
+class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
     """The floor plan shown to visitors of the public Exhibition page."""
 
     class Meta:
@@ -1073,10 +1144,10 @@ class ExhibitionLayoutForm(I18nModelForm):
         layout_image = self.cleaned_data.get("layout_image")
         if flag_oversized_upload(self, "layout_image", layout_image):
             return layout_image
-        image = getattr(layout_image, "image", None)
-        if isinstance(layout_image, UploadedFile) and getattr(image, "format", None) not in LAYOUT_IMAGE_FORMATS:
-            raise forms.ValidationError(_("Upload a PNG, JPG or WebP image."))
-        return layout_image
+        if isinstance(layout_image, UploadedFile):
+            # The model checks the extension too, but only sees the converted .webp name.
+            FileExtensionValidator(LAYOUT_IMAGE_EXTENSIONS)(layout_image)
+        return self.convert_image_upload("layout_image")
 
     def save(self, commit=True):
         instance = super().save(commit=commit)
@@ -1135,17 +1206,10 @@ class CallSettingsForm(I18nModelForm):
             )
 
 
+ANSWER_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".jfif", ".webp")
+
 ANSWER_FILE_EXTENSIONS = (
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".jfif",
-    ".gif",
-    ".bmp",
-    ".tif",
-    ".tiff",
-    ".heic",
-    ".heif",
+    *ANSWER_IMAGE_EXTENSIONS,
     ".svg",
     ".pdf",
     ".txt",
@@ -1157,6 +1221,28 @@ ANSWER_FILE_EXTENSIONS = (
     ".pptx",
     ".pages",
 )
+
+
+class ExhibitionAnswerFileField(ExtFileField):
+    """A file answer: images must be PNG, JPG or WebP; documents and SVG pass by extension, as before."""
+
+    def clean(self, data, initial=None):
+        if not isinstance(data, UploadedFile):
+            # No new upload: keep a stored answer even in a format that is no longer offered.
+            return super(ExtFileField, self).clean(data, initial)
+        upload = super().clean(data, initial)
+        if Path(upload.name).suffix.lower() in ANSWER_IMAGE_EXTENSIONS:
+            try:
+                upload.seek(0)
+                with Image.open(upload) as image:
+                    image_format = image.format
+            except (OSError, ValueError, Image.DecompressionBombError):
+                image_format = None
+            finally:
+                upload.seek(0)
+            if image_format != "MPO" and Image.MIME.get(image_format) not in EXHIBITION_IMAGE_CONTENT_TYPES:
+                raise ValidationError(_("Upload a PNG, JPG or WebP image."))
+        return upload
 
 
 def parse_answer_datetime(value):
@@ -1302,7 +1388,7 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                 ),
             )
         if question.variant == ExhibitionQuestionVariant.FILE:
-            return ExtFileField(
+            return ExhibitionAnswerFileField(
                 disabled=readonly,
                 ext_whitelist=ANSWER_FILE_EXTENSIONS,
                 help_text=help_text,
@@ -1393,8 +1479,8 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                     answer.file = None
                     answer.answer = ""
                 elif isinstance(value, UploadedFile):
-                    answer.file = value
-                    answer.answer = value.name
+                    answer.file = optimize_question_image(value)
+                    answer.answer = answer.file.name
                 answer.save()
                 answer.options.clear()
             elif isinstance(field, forms.ModelMultipleChoiceField):
@@ -1416,7 +1502,7 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                 answer.options.clear()
 
 
-class ExhibitionRequestForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
+class ExhibitionRequestForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixin, I18nModelForm):
     content_locale = forms.ChoiceField(
         label=_("Language"),
         help_text=_("The language you are filling in this form with."),
@@ -1516,9 +1602,7 @@ class ExhibitionRequestForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
             self.required_request_fields = {
                 key: value["required"] for key, value in self.request_field_settings.items()
             }
-        for field_name in ("logo", "banner"):
-            if field_name in self.fields:
-                self.fields[field_name].widget.attrs.setdefault("accept", "image/*")
+        self.set_image_accept_attrs()
         if "slides" in self.fields:
             self.fields["slides"].widget.attrs.setdefault("accept", ".pdf,application/pdf")
         description_field = self.fields.get("description")
@@ -2405,6 +2489,7 @@ class ExhibitionComposeForm(forms.Form):
         choices=[
             ("", _("Any state")),
             *((state.value, state.label) for state in ExhibitionRequestState if state != ExhibitionRequestState.DRAFT),
+            (mail_helpers.VOUCHERS_NOT_ALL_USED, _("Vouchers sent – not all used")),
         ],
         required=False,
     )
@@ -2447,6 +2532,13 @@ class ExhibitionComposeForm(forms.Form):
                 self.fields.pop(name)
         else:
             self.set_organization_choices(show_emails)
+            chosen_states = (self.initial.get("state"), self.data.get("state"))
+            if mail_helpers.VOUCHERS_NOT_ALL_USED not in chosen_states and not mail_helpers.event_uses_vouchers(
+                self.event
+            ):
+                self.fields["state"].choices = [
+                    choice for choice in self.fields["state"].choices if choice[0] != mail_helpers.VOUCHERS_NOT_ALL_USED
+                ]
         self.fields["body"] = ExhibitionEmailBodyFormField(
             label=_("Body"),
             placeholders=mail_helpers.placeholder_names(self.event, mail_helpers.REQUEST_PLACEHOLDER_CONTEXT),

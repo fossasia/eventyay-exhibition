@@ -8,12 +8,14 @@ from django.urls import reverse
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scopes_disabled
+from eventyay.base import signals as core_signals
 from eventyay.base.email import SimpleFunctionalMailTextPlaceholder
 from eventyay.base.signals import (
     logentry_display,
     logentry_object_link,
     periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
 from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
@@ -25,10 +27,12 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
+    order_invoice_url,
     order_product_list,
     order_public_url,
     render_device_tokens,
@@ -44,6 +48,7 @@ from .models import (
     LOG_CALL_SECRET_REGENERATED,
     LOG_CALL_SETTINGS_CHANGED,
     LOG_EMAIL_SENT,
+    LOG_EMAIL_SKIPPED,
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
@@ -85,6 +90,7 @@ from .models import (
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
     REQUEST_LOG_ACTIONS,
+    ExhibitionAnswer,
     ExhibitionEmailDraft,
     ExhibitionEmailQueue,
     ExhibitionOrder,
@@ -442,6 +448,12 @@ def exhibition_mail_placeholders(sender, **kwargs):
             "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/",
         ),
         SimpleFunctionalMailTextPlaceholder(
+            "order_invoice_url",
+            ["exhibition_order"],
+            order_invoice_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/invoice/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
             "order_products",
             ["exhibition_order"],
             order_product_list,
@@ -576,6 +588,7 @@ LOG_ENTRY_LABELS = {
     LOG_QUESTION_CHANGED: _("Exhibitor form question changed."),
     LOG_QUESTION_DELETED: _("Exhibitor form question deleted."),
     LOG_EMAIL_SENT: _("Email sent."),
+    LOG_EMAIL_SKIPPED: _("Email not sent: the recipient no longer matches the group it was written for."),
     LOG_PRODUCT_ADDED: _("Exhibition product created."),
     LOG_PRODUCT_CHANGED: _("Exhibition product changed."),
     LOG_PRODUCT_DELETED: _("Exhibition product deleted."),
@@ -763,6 +776,25 @@ def expire_overdue_exhibition_orders(sender, **kwargs):
     expire_overdue_orders()
 
 
+def exhibition_image_backfill_targets(sender, **kwargs):
+    return {
+        "exhibition_exhibitor_logo": (ExhibitorInfo, "logo", False),
+        "exhibition_exhibitor_banner": (ExhibitorInfo, "banner", False),
+        "exhibition_request_logo": (ExhibitionRequest, "logo", False),
+        "exhibition_request_banner": (ExhibitionRequest, "banner", False),
+        "exhibition_layout_image": (ExhibitorSettings, "layout_image", False),
+        # Answers can also be PDFs or documents, so only raster images are converted.
+        "exhibition_answer": (ExhibitionAnswer, "file", False, True),
+    }
+
+
+register_image_backfill_targets = getattr(core_signals, "register_image_backfill_targets", None)
+if register_image_backfill_targets is not None:
+    register_image_backfill_targets.connect(
+        exhibition_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets"
+    )
+
+
 def is_admin_page(request):
     match = getattr(request, "resolver_match", None)
     if match is None:
@@ -796,3 +828,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer
