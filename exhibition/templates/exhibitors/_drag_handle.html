@@ -1,6 +1,6 @@
 {% load i18n %}
 {% comment %}
-  Drag handle matching the Video -> Rooms & Stages handle (mdi-drag-vertical).
+  Six-dot vertical drag handle matching the Video -> Rooms & Stages handle.
   Accepts:
   - `label`: accessible label and tooltip text (defaults to "Move")
   - `mode`: "dragsort" (default, for orga/js/dragsort.js) or "sortable" (for Sortable.js sponsor groups)
@@ -8,15 +8,15 @@
 {% endcomment %}
 {% trans "Move" as default_label %}
 {% if disabled %}
-    <span class="dragsort-handle disabled"{% if label %} title="{{ label }}" aria-label="{{ label }}"{% endif %} aria-disabled="true">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3h2v2H9zm4 0h2v2h-2zM9 7h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2z"/></svg>
+    <span class="dragsort-handle disabled" title="{{ label|default:default_label }}" aria-label="{{ label|default:default_label }}" aria-disabled="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 7h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 15h2v2H9zm4 0h2v2h-2z"/></svg>
     </span>
 {% elif mode == "sortable" %}
     <button type="button" class="dragsort-handle sponsor-group-drag-handle" data-group-drag-handle title="{{ label|default:default_label }}" aria-label="{{ label|default:default_label }}" data-toggle="tooltip">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3h2v2H9zm4 0h2v2h-2zM9 7h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 7h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 15h2v2H9zm4 0h2v2h-2z"/></svg>
     </button>
 {% else %}
     <button type="button" draggable="true" class="dragsort-handle dragsort-button" title="{{ label|default:default_label }}" aria-label="{{ label|default:default_label }}" data-toggle="tooltip">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3h2v2H9zm4 0h2v2h-2zM9 7h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 7h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 15h2v2H9zm4 0h2v2h-2z"/></svg>
     </button>
 {% endif %}

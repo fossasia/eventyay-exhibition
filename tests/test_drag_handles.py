@@ -2,6 +2,7 @@ import json
 
 import pytest
 from bs4 import BeautifulSoup
+from django.template.loader import render_to_string
 from django.test import Client, override_settings
 from django.urls import reverse
 from django_scopes import scopes_disabled
@@ -17,10 +18,7 @@ from exhibition.models import (
     SponsorGroup,
 )
 
-MDI_DRAG_VERTICAL_PATH = (
-    "M9 3h2v2H9zm4 0h2v2h-2zM9 7h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9z"
-    "m4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2z"
-)
+SIX_DOT_DRAG_HANDLE_PATH = "M9 7h2v2H9zm4 0h2v2h-2zM9 11h2v2H9zm4 0h2v2h-2zM9 15h2v2H9zm4 0h2v2h-2z"
 
 
 def _url(event, name, **kwargs):
@@ -57,7 +55,8 @@ def _assert_rooms_and_stages_handle(handle, *, is_sortable=False):
     assert svg.get("aria-hidden") == "true"
     path = svg.find("path")
     assert path is not None
-    assert path.get("d") == MDI_DRAG_VERTICAL_PATH
+    assert path.get("d") == SIX_DOT_DRAG_HANDLE_PATH
+    assert path.get("d").lower().count("z") == 6
     if is_sortable:
         assert "sponsor-group-drag-handle" in classes
         assert "dragsort-button" not in classes
@@ -297,3 +296,35 @@ def test_all_seven_reorder_endpoints_preserve_positions_and_levels(event):
         group2.refresh_from_db()
         assert (group2.level, group1.level) == (1, 2)
         assert ExhibitorSettings.objects.filter(event=event).exists()
+
+
+@pytest.mark.parametrize(
+    ("context", "expected_tag", "expected_label"),
+    [
+        ({}, "button", "Move"),
+        ({"mode": "sortable"}, "button", "Move"),
+        ({"disabled": True}, "span", "Move"),
+        ({"disabled": True, "label": "Reordering disabled"}, "span", "Reordering disabled"),
+    ],
+)
+def test_drag_handle_template_modes_and_labels(context, expected_tag, expected_label):
+    html = render_to_string("exhibitors/_drag_handle.html", context)
+    soup = BeautifulSoup(html, "html.parser")
+    handle = soup.find(expected_tag)
+    assert handle is not None
+    assert "dragsort-handle" in handle.get("class", [])
+    assert handle.get("title") == expected_label
+    assert handle.get("aria-label") == expected_label
+    if context.get("disabled"):
+        assert "disabled" in handle.get("class", [])
+        assert handle.get("aria-disabled") == "true"
+    else:
+        _assert_rooms_and_stages_handle(handle, is_sortable=context.get("mode") == "sortable")
+
+    svg = handle.find("svg")
+    assert svg is not None
+    assert svg.get("aria-hidden") == "true"
+    path = svg.find("path")
+    assert path is not None
+    assert path.get("d") == SIX_DOT_DRAG_HANDLE_PATH
+    assert path.get("d").lower().count("z") == 6
