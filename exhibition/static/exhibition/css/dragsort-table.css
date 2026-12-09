@@ -12,20 +12,57 @@
     box-shadow: 0 2px rgba(0, 0, 0, 0.6);
 }
 
+.dragsort-table tr[dragsort-id].dragging th,
 .dragsort-table tr[dragsort-id].dragging td {
     background-color: #eef0f2;
 }
 
-.dragsort-table .dragsort-button:not(:disabled) {
-    cursor: grab;
+.dragsort-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--color-text-lighter, rgba(0, 0, 0, 0.55));
+    vertical-align: middle;
+    user-select: none;
+    touch-action: none;
+    cursor: row-resize;
+    line-height: 1;
 }
 
-.dragsort-table .dragsort-button:not(:disabled):active {
+.dragsort-handle svg {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+    display: block;
+}
+
+.dragsort-handle:hover,
+.dragsort-handle:focus-visible {
+    color: var(--color-text, #0d0f10);
+}
+
+.dragsort-handle:focus-visible {
+    outline: 2px solid var(--color-primary, #3b1c4a);
+    outline-offset: 2px;
+}
+
+.dragsort-handle:active {
     cursor: grabbing;
 }
 
-body.dragging .dragsort-button {
-    transform: translate(-9999px);
+.dragsort-handle.disabled,
+.dragsort-handle:disabled {
+    cursor: auto;
+    color: var(--color-grey-light, #cccccc);
+}
+
+body.dragging,
+body.dragging .dragsort-handle {
+    cursor: grabbing;
 }
 
 .organization-select-col {

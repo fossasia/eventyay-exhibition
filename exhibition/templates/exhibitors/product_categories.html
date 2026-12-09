@@ -44,7 +44,7 @@
                 </thead>
                 <tbody dragsort-url="{% url 'plugins:exhibition:products.categories.reorder' organizer=request.event.organizer.slug event=request.event.slug %}">
                 {% for category in categories %}
-                    <tr dragsort-id="{{ category.pk }}">
+                    <tr dragsort-id="{{ category.pk }}" draggable="false">
                         <td class="list-name-cell">
                             <strong>
                                 <a href="{% url 'plugins:exhibition:products.categories.edit' organizer=request.event.organizer.slug event=request.event.slug pk=category.pk %}">{{ category.backend_name }}</a>
@@ -62,9 +62,8 @@
                                class="btn btn-default btn-sm" title="{% trans 'Edit' %}" data-toggle="tooltip"><i class="fa fa-edit"></i></a>
                             <a href="{% url 'plugins:exhibition:products.categories.delete' organizer=request.event.organizer.slug event=request.event.slug pk=category.pk %}"
                                class="btn btn-delete btn-danger btn-sm" title="{% trans 'Delete' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
-                            <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
-                                <i class="fa fa-arrows"></i>
-                            </button>
+                            {% trans "Move" as move_label %}
+                            {% include "exhibitors/_drag_handle.html" with label=move_label %}
                         </td>
                     </tr>
                 {% endfor %}

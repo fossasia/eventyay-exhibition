@@ -78,7 +78,7 @@
                 {% for group in product_groups %}
                     <tbody {% if reorder_enabled %}dragsort-url="{% url 'plugins:exhibition:products.reorder' organizer=request.event.organizer.slug event=request.event.slug %}?category_id={% if group.grouper %}{{ group.grouper.pk }}{% else %}none{% endif %}"{% endif %}>
                     {% for product in group.list %}
-                        <tr {% if reorder_enabled %}dragsort-id="{{ product.pk }}"{% endif %}>
+                        <tr {% if reorder_enabled %}dragsort-id="{{ product.pk }}"{% endif %} draggable="false">
                             <td class="list-name-cell">
                                 <strong>
                                     {% if not product.active %}<strike>{% endif %}
@@ -119,9 +119,8 @@
                                 <a href="{% url 'plugins:exhibition:products.delete' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}?next={{ request.get_full_path|urlencode }}"
                                    class="btn btn-delete btn-danger btn-sm" title="{% trans 'Delete' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
                                 {% if reorder_enabled %}
-                                    <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
-                                        <i class="fa fa-arrows"></i>
-                                    </button>
+                                    {% trans "Move" as move_label %}
+                                    {% include "exhibitors/_drag_handle.html" with label=move_label %}
                                 {% endif %}
                             </td>
                         </tr>

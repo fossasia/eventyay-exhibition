@@ -35,7 +35,7 @@
                     </thead>
                     <tbody dragsort-url="{% url 'plugins:exhibition:call.questions' organizer=request.event.organizer.slug event=request.event.slug %}">
                     {% for field in request_fields %}
-                        <tr dragsort-id="{{ field.dragsort_id }}">
+                        <tr dragsort-id="{{ field.dragsort_id }}" draggable="false">
                             <th class="{% if field.lock_notice %}info-toggle-header{% endif %}">
                                 {% if field.is_custom %}
                                     <a href="{% url 'plugins:exhibition:call.questions.edit' organizer=request.event.organizer.slug event=request.event.slug pk=field.pk %}">{{ field.label }}</a>
@@ -93,9 +93,8 @@
                                     <a class="btn btn-default btn-sm" href="{% url 'plugins:exhibition:call.fields.edit' organizer=request.event.organizer.slug event=request.event.slug key=field.dragsort_id %}" title="{% trans 'Edit' %}" data-toggle="tooltip"><i class="fa fa-edit"></i></a>
                                     <a class="btn btn-delete btn-danger btn-sm" href="{% url 'plugins:exhibition:call.fields.reset' organizer=request.event.organizer.slug event=request.event.slug key=field.dragsort_id %}" title="{% trans 'Reset to default' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
                                 {% endif %}
-                                <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move field' %}" aria-label="{% trans 'Move field' %}" data-toggle="tooltip">
-                                    <i class="fa fa-arrows"></i>
-                                </button>
+                                {% trans "Move field" as move_label %}
+                                {% include "exhibitors/_drag_handle.html" with label=move_label %}
                             </td>
                         </tr>
                     {% endfor %}
