@@ -2041,7 +2041,7 @@ class ExhibitionQuestionForm(I18nModelForm):
             "active": _("Active"),
         }
         widgets = {
-            "dependency_values": forms.SelectMultiple,
+            "dependency_values": forms.SelectMultiple(attrs={"class": "select2-static"}),
         }
 
     choice_variants = QUESTION_OPTION_VARIANTS
