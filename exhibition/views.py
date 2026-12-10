@@ -10,7 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Max, Min, Prefetch, Q
 from django.forms.models import inlineformset_factory
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -73,6 +73,7 @@ from .forms import (
     SponsorGroupForm,
     social_link_prefixes,
 )
+from .invoice import invoice_response
 from .mail import order_public_url
 from .models import (
     LOG_CALL_SETTINGS_CHANGED,
@@ -197,6 +198,34 @@ def organization_list_url(event, organization_type):
         "exhibitor": "plugins:exhibition:exhibitors",
     }.get(organization_type, "plugins:exhibition:exhibitors")
     return reverse(route, kwargs=event_kwargs(event))
+
+
+def organization_list_type(request, organization):
+    """The list a row action on ``organization`` came from: ``?type=`` first, else its own type."""
+    organization_type = request.POST.get("type") or request.GET.get("type")
+    if organization_type in ("sponsor", "exhibitor"):
+        return organization_type
+    return "sponsor" if organization.is_sponsor and not organization.is_exhibitor else "exhibitor"
+
+
+def organization_list_return_url(request, organization):
+    """The Exhibitors or Sponsors list page a row action on ``organization`` came from."""
+    organization_type = organization_list_type(request, organization)
+    return list_return_url(request, organization_list_url(request.event, organization_type))
+
+
+def with_list_state(request, url):
+    """``url`` carrying the ``type`` and ``next`` of the list the page was opened from."""
+    params = {key: request.GET[key] for key in ("type", "next") if request.GET.get(key)}
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def list_return_url(request, list_url):
+    """The ``next`` page of ``list_url`` a row action came from, so it keeps its page and filters."""
+    next_url = request.POST.get("next") or request.GET.get("next") or ""
+    if next_url.startswith(f"{list_url}?"):
+        return next_url
+    return list_url
 
 
 def send_request_confirmation(event, exhibition_request, requestor):
@@ -353,7 +382,22 @@ def export_download_response(exporter, export_format):
     return response
 
 
-class FilteredListMixin(PaginationMixin):
+class ClampedPaginationMixin(PaginationMixin):
+    """Shows the last page instead of a 404 when the requested page no longer exists."""
+
+    def paginate_queryset(self, queryset, page_size):
+        paginator = self.get_paginator(
+            queryset,
+            page_size,
+            orphans=self.get_paginate_orphans(),
+            allow_empty_first_page=self.get_allow_empty(),
+        )
+        number = self.kwargs.get(self.page_kwarg) or self.request.GET.get(self.page_kwarg)
+        page = paginator.get_page(paginator.num_pages if number == "last" else number)
+        return paginator, page, page.object_list, page.has_other_pages()
+
+
+class FilteredListMixin(ClampedPaginationMixin):
     """Wires a control-panel FilterForm and pagination into a ListView."""
 
     selection_field = None
@@ -1964,10 +2008,12 @@ class ExhibitionProductMixin(EventPermissionRequiredMixin):
         return ExhibitionProduct.objects.filter(event=self.request.event).select_related("category").in_sales_order()
 
     def get_success_url(self):
-        return reverse("plugins:exhibition:products", kwargs=event_kwargs(self.request.event))
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:products", kwargs=event_kwargs(self.request.event))
+        )
 
 
-class ExhibitionProductListView(ExhibitionProductMixin, PaginationMixin, ListView):
+class ExhibitionProductListView(ExhibitionProductMixin, ClampedPaginationMixin, ListView):
     template_name = "exhibitors/products.html"
     context_object_name = "products"
 
@@ -2426,6 +2472,16 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
         )
         context["buyer_url"] = order_public_url(self.order)
         return context
+
+
+class ExhibitionOrderInvoiceView(ExhibitionOrderMixin, View):
+    """Where an organizer downloads the invoice of a paid order."""
+
+    def get(self, request, *args, **kwargs):
+        if not self.order.can_download_invoice:
+            messages.error(request, _("An invoice is available once the order has been paid."))
+            return redirect(self.get_order_url())
+        return invoice_response(self.order)
 
 
 class ExhibitionOrderActionMixin(ExhibitionOrderMixin):
@@ -3301,6 +3357,7 @@ class ExhibitorEditView(ExhibitorLinkFormsetMixin, EventPermissionRequiredMixin,
             "exhibitor": _("Edit Exhibitor"),
             "both": _("Edit Exhibitor & Sponsor"),
         }.get(organization_type_of(self.object), _("Edit Exhibitor or Sponsor"))
+        context["cancel_url"] = self.get_success_url()
         context["exhibition_orders"] = self.object.exhibition_orders.prefetch_related(
             Prefetch("positions", queryset=ExhibitionOrderPosition.objects.select_related("product")),
             Prefetch(
@@ -3313,11 +3370,7 @@ class ExhibitorEditView(ExhibitorLinkFormsetMixin, EventPermissionRequiredMixin,
         return context
 
     def get_success_url(self):
-        # Return to the list the organization was edited from; fall back to its type.
-        organization_type = self.request.GET.get("type")
-        if organization_type not in ("sponsor", "exhibitor"):
-            organization_type = "sponsor" if self.object.is_sponsor and not self.object.is_exhibitor else "exhibitor"
-        return organization_list_url(self.request.event, organization_type)
+        return organization_list_return_url(self.request, self.object)
 
 
 class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
@@ -3344,7 +3397,7 @@ class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
             "exhibitor": _("Delete Exhibitor"),
             "both": _("Delete Exhibitor & Sponsor"),
         }.get(organization_type, _("Delete Exhibitor or Sponsor"))
-        context["cancel_url"] = organization_list_url(self.request.event, organization_type)
+        context["cancel_url"] = self.get_success_url()
         returnable, deletable, kept = split_vouchers_for_deletion(self.object)
         context["vouchers_returned"] = len(returnable)
         context["vouchers_deleted"] = len(deletable)
@@ -3353,7 +3406,7 @@ class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
         return context
 
     def get_success_url(self) -> str:
-        return organization_list_url(self.request.event, organization_type_of(self.object))
+        return organization_list_return_url(self.request, self.object)
 
 
 class ExhibitorCopyKeyView(EventPermissionRequiredMixin, View):
@@ -3388,6 +3441,7 @@ class ExhibitorVoucherManageView(EventPermissionRequiredMixin, DetailView):
         context = super().get_context_data(**kwargs)
         defaults = resolve_voucher_defaults(self.object)
         context.setdefault("form", ExhibitorVoucherBatchForm(initial={"count": defaults["count"]}))
+        context["cancel_url"] = organization_list_return_url(self.request, self.object)
         context["vouchers"] = self.voucher_links()
         context["pool_tag"] = defaults["pool_tag"]
         context["pool_remaining"] = pool_remaining(self.request.event, defaults["pool_tag"])
@@ -3405,9 +3459,9 @@ class ExhibitorVoucherManageView(EventPermissionRequiredMixin, DetailView):
         return response
 
     def get_success_url(self):
-        return reverse(
-            "plugins:exhibition:vouchers",
-            kwargs={**event_kwargs(self.request.event), "pk": self.object.pk},
+        return with_list_state(
+            self.request,
+            reverse("plugins:exhibition:vouchers", kwargs={**event_kwargs(self.request.event), "pk": self.object.pk}),
         )
 
     def post(self, request, *args, **kwargs):
@@ -3559,7 +3613,7 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
     def apply(self, queryset, published, requestor):
         """Write the flag against the current database state, so a concurrent withdrawal still wins.
 
-        Returns the changed organizations and the exhibitors left unpublished for lack of a logo or banner.
+        Returns the changed organizations and the exhibitors left unpublished for lack of a logo.
         """
         with transaction.atomic():
             rows = queryset.select_for_update().filter(published=not published)
@@ -3643,8 +3697,8 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
         messages.warning(
             request,
             ngettext(
-                "%(count)d exhibitor could not be published because it is missing a logo or banner.",
-                "%(count)d exhibitors could not be published because they are missing a logo or banner.",
+                "%(count)d exhibitor could not be published because it is missing a logo.",
+                "%(count)d exhibitors could not be published because they are missing a logo.",
                 len(blocked),
             )
             % {"count": len(blocked)},
@@ -3878,12 +3932,13 @@ class ExhibitorDeviceManageView(EventPermissionRequiredMixin, DetailView):
         context.setdefault("form", ExhibitorDeviceProvisionForm())
         context["device_links"] = self.device_links()
         context["can_provision"] = self.can_provision()
+        context["cancel_url"] = organization_list_return_url(self.request, self.object)
         return context
 
     def get_success_url(self):
-        return reverse(
-            "plugins:exhibition:devices",
-            kwargs={**event_kwargs(self.request.event), "pk": self.object.pk},
+        return with_list_state(
+            self.request,
+            reverse("plugins:exhibition:devices", kwargs={**event_kwargs(self.request.event), "pk": self.object.pk}),
         )
 
     def post(self, request, *args, **kwargs):
@@ -3937,6 +3992,27 @@ EMAIL_MANAGE_PERMISSION = (
     "can_change_exhibition_proposals",
     "is_exhibition_reviewer",
 )
+
+
+class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
+    """The organizations the compose filters in the query string reach, resolved as sending would."""
+
+    permission = EMAIL_MANAGE_PERMISSION
+
+    def get(self, request, *args, **kwargs):
+        show_emails = not should_hide_applicant_emails(request.user, request.event, request=request)
+        form = ExhibitionComposeForm(data=request.GET, event=request.event, show_emails=show_emails, saving_draft=True)
+        if not form.is_valid():
+            return JsonResponse({"error": str(_("These filters are not valid."))}, status=400)
+        exhibition_requests, profiles = form.recipients()
+        entries = [
+            (localize_event_text(item.name) or str(item.name), mail_helpers.request_recipient(item))
+            for item in exhibition_requests
+        ]
+        entries += [(localize_event_text(item.name) or str(item.name), item.recipient_email) for item in profiles]
+        entries.sort(key=lambda entry: entry[0].lower())
+        recipients = [{"name": name, "email": email if show_emails else ""} for name, email in entries]
+        return JsonResponse({"count": len(recipients), "recipients": recipients})
 
 
 class EmailComposeView(EventPermissionRequiredMixin, FormView):
@@ -4038,7 +4114,12 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             if previous_attachment_id != draft.attachment_id:
                 mail_helpers.release_attachment(previous_attachment_id)
         messages.success(self.request, _("The draft has been saved."))
-        return redirect("plugins:exhibition:email.drafts", **event_kwargs(self.request.event))
+        return redirect(self.drafts_url())
+
+    def drafts_url(self):
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        )
 
     def queue_emails(self, form, scheduled_at, send_now):
         """Queue the composed email, consuming the draft it came from so that draft is queued only once.
@@ -4049,6 +4130,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             exhibition_requests, profiles = [self.single_request], []
         else:
             exhibition_requests, profiles = form.recipients()
+        self.dropped = []
         with transaction.atomic():
             draft = None
             if self.draft is not None:
@@ -4065,11 +4147,13 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
                 scheduled_at=scheduled_at,
                 send_now=send_now,
                 requestor=self.request.user,
+                role=self.compose_role(form),
+                dropped=self.dropped,
                 attachment=form.cleaned_data.get("attachment") or None,
                 reply_to=form.cleaned_data.get("reply_to", ""),
                 bcc=form.cleaned_data.get("bcc", ""),
             )
-            if created and draft is not None:
+            if (created or self.dropped) and draft is not None:
                 draft.delete()
         return created
 
@@ -4104,6 +4188,16 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             messages.success(self.request, _("Test email sent to %(email)s.") % {"email": test_email})
         return self.render_to_response(self.get_context_data(form=form))
 
+    def compose_role(self, form):
+        """Tag emails for a group that is checked again at send time; picked organizations are not re-checked."""
+        if self.single_request is not None or form.cleaned_data.get("organizations"):
+            return ""
+        return mail_helpers.compose_role(
+            form.cleaned_data.get("state"),
+            form.cleaned_data.get("organization_type"),
+            form.cleaned_data.get("sponsor_group"),
+        )
+
     def form_valid(self, form):
         from .tasks import send_scheduled_email
 
@@ -4119,7 +4213,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         created = self.queue_emails(form, scheduled_at, send_now)
         if created is None:
             return self.draft_already_queued()
-        if not created:
+        if not created and not self.dropped:
             messages.warning(self.request, _("No applicants matched the selected filters."))
             return self.form_invalid(form)
 
@@ -4139,10 +4233,11 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             )
             return redirect("plugins:exhibition:email.outbox", **event_kwargs(event))
         if send_now:
-            messages.success(
+            report_sent_emails(
                 self.request,
-                ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", count)
-                % {"count": count},
+                len(created),
+                len(self.dropped),
+                _("No emails were sent."),
             )
             return redirect("plugins:exhibition:email.sent", **event_kwargs(event))
         messages.success(
@@ -4201,6 +4296,41 @@ class ApplicantEmailVisibilityMixin:
         return context
 
 
+VOUCHER_REMINDER_LABEL = _("Vouchers not all used")
+
+
+def send_queued_emails(rows, requestor):
+    """Send ``rows``; returns how many went out and how many were dropped for leaving their group."""
+    sent = skipped = 0
+    for row in rows:
+        if row.send(requestor=requestor):
+            sent += 1
+        elif row.pk is None:
+            skipped += 1
+    return sent, skipped
+
+
+def report_sent_emails(request, sent, skipped, nothing_message):
+    """Tell the organizer what a send did, using ``nothing_message`` when no row was sent or dropped."""
+    if sent:
+        messages.success(
+            request,
+            ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", sent) % {"count": sent},
+        )
+    if skipped:
+        messages.warning(
+            request,
+            ngettext(
+                "%(count)d email was not sent: its recipient no longer belongs to the group it was written for.",
+                "%(count)d emails were not sent: their recipients no longer belong to the group they were written for.",
+                skipped,
+            )
+            % {"count": skipped},
+        )
+    if not sent and not skipped:
+        messages.info(request, nothing_message)
+
+
 def group_email_entries(emails):
     """Collapse rows that share a compose batch into one entry per message."""
     entries = []
@@ -4231,6 +4361,7 @@ def group_email_entries(emails):
                 "sent_at": email.sent_at,
                 "scheduled_at": email.scheduled_at,
                 "is_batch": True,
+                "group_label": VOUCHER_REMINDER_LABEL if mail_helpers.is_voucher_reminder(email.role) else "",
                 "has_attachment": bool(email.attachment_id),
             }
             by_batch[key] = entry
@@ -4340,7 +4471,7 @@ class EmailSentListView(EmailListMixin, EventPermissionRequiredMixin, ListView):
         return ExhibitionEmailQueue.objects.filter(event=self.request.event, sent_at__isnull=False)
 
 
-class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView):
+class EmailDraftListView(EventPermissionRequiredMixin, ClampedPaginationMixin, ListView):
     """Composed emails saved for later. They stay here, unsent, until queued from the compose screen."""
 
     permission = EMAIL_MANAGE_PERMISSION
@@ -4367,7 +4498,20 @@ class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView
             if selection not in counts:
                 counts[selection] = draft.recipient_count()
             draft.recipient_total = counts[selection]
+            picked = draft.exhibition_request_id or draft.organizations
+            reminder = not picked and draft.state == mail_helpers.VOUCHERS_NOT_ALL_USED
+            draft.group_label = VOUCHER_REMINDER_LABEL if reminder else ""
         return context
+
+
+def outbox_return_url(request):
+    """The outbox page a row action came from, without a finished bulk run's ``?bulk=done``."""
+    url, _sep, query = list_return_url(
+        request, reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(request.event))
+    ).partition("?")
+    params = QueryDict(query, mutable=True)
+    params.pop("bulk", None)
+    return f"{url}?{params.urlencode()}" if params else url
 
 
 class EmailDraftDeleteView(EventPermissionRequiredMixin, DeleteView):
@@ -4381,9 +4525,19 @@ class EmailDraftDeleteView(EventPermissionRequiredMixin, DeleteView):
     def get_queryset(self):
         return ExhibitionEmailDraft.objects.filter(event=self.request.event)
 
+    def drafts_url(self):
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["cancel_url"] = self.drafts_url()
+        return context
+
     def get_success_url(self):
         messages.success(self.request, _("The draft has been discarded."))
-        return reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        return self.drafts_url()
 
 
 class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin, UpdateView):
@@ -4454,8 +4608,11 @@ class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin,
                     row.subject = subject
                     row.body = body
                     row.attachment = attachment
-                    row.send(requestor=self.request.user)
-                messages.success(self.request, _("The emails have been saved and sent."))
+                sent, skipped = send_queued_emails(rows, self.request.user)
+                if sent == len(rows):
+                    messages.success(self.request, _("The emails have been saved and sent."))
+                else:
+                    report_sent_emails(self.request, sent, skipped, _("No emails were sent."))
             else:
                 if reschedule:
                     self.reschedule(rows, scheduled_at)
@@ -4478,8 +4635,13 @@ class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin,
             self.release_replaced_attachments(previous_ids, attachment)
             self.object = locked
         if "_send" in self.request.POST:
-            self.object.send(requestor=self.request.user)
-            messages.success(self.request, _("The email has been saved and sent."))
+            if not self.object.send(requestor=self.request.user) and self.object.pk is None:
+                messages.warning(
+                    self.request,
+                    _("The email was not sent: its recipient no longer belongs to the group it was written for."),
+                )
+            else:
+                messages.success(self.request, _("The email has been saved and sent."))
         else:
             if reschedule:
                 self.reschedule([self.object], scheduled_at)
@@ -4512,7 +4674,7 @@ class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin,
     def get_success_url(self):
         if ExhibitionEmailQueue.objects.filter(pk=self.object.pk, sent_at__isnull=False).exists():
             return reverse("plugins:exhibition:email.sent", kwargs=event_kwargs(self.request.event))
-        return reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(self.request.event))
+        return outbox_return_url(self.request)
 
 
 class EmailSendView(EventPermissionRequiredMixin, View):
@@ -4526,15 +4688,9 @@ class EmailSendView(EventPermissionRequiredMixin, View):
             rows = ExhibitionEmailQueue.objects.filter(event=request.event, batch=email.batch, sent_at__isnull=True)
         else:
             rows = [email]
-        count = 0
-        for row in rows:
-            row.send(requestor=request.user)
-            count += 1
-        messages.success(
-            request,
-            ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", count) % {"count": count},
-        )
-        return redirect("plugins:exhibition:email.outbox", **event_kwargs(request.event))
+        sent, skipped = send_queued_emails(rows, request.user)
+        report_sent_emails(request, sent, skipped, _("No emails were sent."))
+        return redirect(outbox_return_url(request))
 
 
 class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin, DeleteView):
@@ -4556,6 +4712,7 @@ class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixi
             )
         else:
             context["recipients"] = [self.object.to_email]
+        context["cancel_url"] = outbox_return_url(self.request)
         return context
 
     def form_valid(self, form):
@@ -4569,7 +4726,7 @@ class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixi
 
     def get_success_url(self):
         messages.success(self.request, _("The email has been discarded."))
-        return reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(self.request.event))
+        return outbox_return_url(self.request)
 
 
 class EmailBulkActionView(EventPermissionRequiredMixin, View):
@@ -4626,19 +4783,9 @@ class EmailBulkActionView(EventPermissionRequiredMixin, View):
         rows = self.target_rows(request, scope)
 
         if action == "send":
-            count = 0
-            for row in rows:
-                row.send(requestor=request.user)
-                count += 1
-            if count:
-                messages.success(
-                    request,
-                    ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", count)
-                    % {"count": count},
-                )
-            else:
-                messages.info(request, _("No emails were selected."))
-            return self.outbox_redirect(request, done=bool(count))
+            sent, skipped = send_queued_emails(rows, request.user)
+            report_sent_emails(request, sent, skipped, _("No emails were selected."))
+            return self.outbox_redirect(request, done=bool(sent or skipped))
 
         if request.POST.get("confirmed"):
             count = rows.count()
