@@ -1,0 +1,13 @@
+{% load event_tags %}
+<li class="exhibition-supported-by-card"{% if repeated and not duplicate %} aria-hidden="true"{% endif %}>
+    {% if organization.url %}
+        <a href="{{ organization.url }}" target="_blank" rel="noopener noreferrer" class="exhibition-supported-by-link"{% if repeated %} tabindex="-1"{% endif %}>
+    {% endif %}
+            <span class="exhibition-supported-by-logo">
+                <img src="{{ organization.visible_logo_url }}" alt="{% if not repeated %}{{ organization.name|event_localize }}{% endif %}" loading="lazy">
+            </span>
+            <span class="exhibition-supported-by-caption">{{ group.localized_name }}</span>
+    {% if organization.url %}
+        </a>
+    {% endif %}
+</li>

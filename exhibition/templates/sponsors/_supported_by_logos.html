@@ -1,0 +1,10 @@
+{% load event_tags %}
+<ul class="exhibition-supported-by-list"{% if duplicate %} aria-hidden="true"{% endif %}>
+    {% for organization in group.marquee_organizations %}
+        {% if duplicate or forloop.counter > group.marquee_logo_count %}
+            {% include 'sponsors/_supported_by_logo.html' with repeated=True %}
+        {% else %}
+            {% include 'sponsors/_supported_by_logo.html' with repeated=False %}
+        {% endif %}
+    {% endfor %}
+</ul>

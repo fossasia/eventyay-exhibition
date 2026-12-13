@@ -4,28 +4,55 @@
 
 .front-page.exhibition-supported-by h3 {
     margin-top: 0;
-    margin-bottom: 20px;
+    margin-bottom: 24px;
+    text-align: center;
 }
 
-.exhibition-supported-by-group + .exhibition-supported-by-group {
+/* Each sponsor group is one row of logos scrolling in a loop; neighbouring rows move in opposite
+   directions. The list is rendered twice so the loop has no gap; short lists are repeated on the
+   server so one copy is wide enough to fill the row. */
+.exhibition-supported-by-marquee {
+    overflow: hidden;
+    mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent);
+}
+
+.exhibition-supported-by-marquee + .exhibition-supported-by-marquee {
     margin-top: 28px;
 }
 
-.exhibition-supported-by-group h4 {
-    margin: 0 0 14px;
-    font-size: 24px;
-    font-weight: 600;
+.exhibition-supported-by-track {
+    display: flex;
+    width: max-content;
+    animation: exhibition-supported-by-scroll calc(var(--sponsor-count, 8) * 3s) linear infinite;
 }
 
-.exhibition-supported-by-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 18px;
-    align-items: start;
+.exhibition-supported-by-marquee:nth-of-type(even) .exhibition-supported-by-track {
+    animation-direction: reverse;
+}
+
+.exhibition-supported-by-marquee:hover .exhibition-supported-by-track,
+.exhibition-supported-by-marquee:focus-within .exhibition-supported-by-track {
+    animation-play-state: paused;
+}
+
+.exhibition-supported-by-list {
+    display: flex;
+    flex: none;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+@keyframes exhibition-supported-by-scroll {
+    to {
+        transform: translateX(-50%);
+    }
 }
 
 .exhibition-supported-by-card {
-    min-width: 0;
+    flex: 0 0 auto;
+    min-width: 140px;
+    padding: 0 24px;
 }
 
 .exhibition-supported-by-link {
@@ -40,41 +67,66 @@
     text-decoration: none;
 }
 
-.exhibition-supported-by-card .thumbnail {
-    margin-bottom: 0;
-    border-radius: 8px;
-    overflow: hidden;
-    width: 100%;
-}
-
 .exhibition-supported-by-logo {
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 200px;
-    padding: 20px;
-    background: #fff;
-    text-align: center;
+    height: 64px;
 }
 
 .exhibition-supported-by-logo img {
     display: block;
-    width: auto;
-    height: auto;
-    max-width: 200px;
-    max-height: 200px;
+    max-width: 160px;
+    max-height: 100%;
     object-fit: contain;
-    margin: 0 auto;
 }
 
-@media (max-width: 991px) {
-    .exhibition-supported-by-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+.exhibition-supported-by-caption {
+    display: block;
+    margin-top: 10px;
+    font-size: 14px;
+    color: #6c757d;
+    text-align: center;
 }
 
 @media (max-width: 575px) {
-    .exhibition-supported-by-grid {
-        grid-template-columns: 1fr;
+    .exhibition-supported-by-card {
+        min-width: 110px;
+        padding: 0 16px;
+    }
+
+    .exhibition-supported-by-logo img {
+        max-width: 120px;
+    }
+
+    .exhibition-supported-by-logo {
+        height: 48px;
+    }
+
+    .exhibition-supported-by-caption {
+        font-size: 13px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .exhibition-supported-by-marquee {
+        mask-image: none;
+    }
+
+    .exhibition-supported-by-track {
+        width: auto;
+        animation: none;
+    }
+
+    .exhibition-supported-by-list {
+        flex: 1 1 auto;
+        flex-wrap: wrap;
+        justify-content: center;
+        row-gap: 20px;
+    }
+
+    .exhibition-supported-by-list[aria-hidden='true'],
+    .exhibition-supported-by-card[aria-hidden='true'] {
+        display: none;
     }
 }

@@ -1,28 +1,11 @@
 {% load i18n %}
-{% load event_tags %}
 <section class="front-page exhibition-supported-by" aria-labelledby="supported-by-heading">
     <h3 id="supported-by-heading">{% trans "Supported By" %}</h3>
     {% for group in sponsor_groups %}
-        <div class="exhibition-supported-by-group">
-            <h4>{{ group.localized_name }}</h4>
-            <div class="exhibition-supported-by-grid">
-                {% for organization in group.front_page_organizations %}
-                    {% if organization.visible_logo_url %}
-                        <div class="exhibition-supported-by-card">
-                            {% if organization.url %}
-                                <a href="{{ organization.url }}" target="_blank" rel="noopener noreferrer" class="exhibition-supported-by-link">
-                            {% endif %}
-                                    <div class="thumbnail">
-                                        <div class="exhibition-supported-by-logo">
-                                            <img src="{{ organization.visible_logo_url }}" alt="{{ organization.name|event_localize }}" loading="lazy">
-                                        </div>
-                                    </div>
-                            {% if organization.url %}
-                                </a>
-                            {% endif %}
-                        </div>
-                    {% endif %}
-                {% endfor %}
+        <div class="exhibition-supported-by-marquee" style="--sponsor-count: {{ group.marquee_organizations|length }}">
+            <div class="exhibition-supported-by-track">
+                {% include 'sponsors/_supported_by_logos.html' with duplicate=False %}
+                {% include 'sponsors/_supported_by_logos.html' with duplicate=True %}
             </div>
         </div>
     {% endfor %}

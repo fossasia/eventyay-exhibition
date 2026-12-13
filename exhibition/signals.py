@@ -1,3 +1,5 @@
+import math
+
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Prefetch
 from django.db.models.signals import post_delete, pre_delete
@@ -185,6 +187,9 @@ def exhibition_dashboard_component(sender, request=None, **kwargs):
     )
 
 
+MARQUEE_MIN_LOGOS = 12
+
+
 @receiver(front_page_after_content, dispatch_uid="exhibition_front_page_supporters")
 def presale_supported_by(sender, request=None, **kwargs):
     sponsor_groups = list(
@@ -204,6 +209,11 @@ def presale_supported_by(sender, request=None, **kwargs):
         if any(organization.visible_logo_url for organization in group.front_page_organizations)
     ]
     sponsor_groups.sort(key=lambda group: (group.level, group.pk))
+    for group in sponsor_groups:
+        logos = [organization for organization in group.front_page_organizations if organization.visible_logo_url]
+        # Repeat a short list so one pass of the scrolling row is wide enough to fill the screen.
+        group.marquee_organizations = logos * math.ceil(MARQUEE_MIN_LOGOS / len(logos))
+        group.marquee_logo_count = len(logos)
 
     if not sponsor_groups:
         return ""
