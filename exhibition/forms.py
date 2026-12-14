@@ -119,6 +119,11 @@ def flag_oversized_upload(form, field_name, submitted):
 
 EXHIBITION_IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
 
+BANNER_DISPLAY_HELP_TEXT = _(
+    "Shown as the banner on the public exhibitor page. Without one, the logo stands in. "
+    "A banner is shown in full on a plain background if it is not 3:1. List cards crop it to fill."
+)
+
 EXHIBITION_IMAGE_SETTING_KEYS = {
     "logo": "organizer_logo_image",
     "banner": "organizer_header_image",
@@ -478,6 +483,9 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
         queryset=SponsorGroup.objects.none(),
         required=False,
         label=_("Sponsor group"),
+        help_text=_(
+            "Without a sponsor group, this sponsor will not appear in the sponsor section of the public website."
+        ),
     )
     allow_voucher_access = forms.BooleanField(
         required=False,
@@ -604,10 +612,7 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
                 "Lets this exhibitor sign in to the lead scanning app and scan attendees at their booth. "
                 "Turn this off to block scanning entirely."
             ),
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
 
     PROFILE_SETTING_FIELD_MAP = {
@@ -898,17 +903,17 @@ class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixi
         return cleaned_data
 
     def _validate_publish_images(self, cleaned_data):
-        """Publishing an exhibitor needs both images, even where the profile settings leave them optional."""
+        """Publishing an exhibitor needs a logo, even where the profile settings leave it optional.
+
+        A banner stays welcome but no longer gates publishing: the public pages fall back to the logo without one.
+        """
         if not cleaned_data.get("published") or not self._resolved_is_exhibitor:
             return
-        images = ("logo", "banner")
-        if any(self.has_error(name) for name in images):
-            return
-        if all(self._image_after_save(cleaned_data, name) for name in images):
+        if self.has_error("logo") or self._image_after_save(cleaned_data, "logo"):
             return
         self.add_error(
             "published",
-            _("Both a logo and an exhibition banner are required to publish this exhibitor on the public site."),
+            _("A logo is required to publish this exhibitor on the public site."),
         )
 
     def _image_after_save(self, cleaned_data, name):
@@ -1563,10 +1568,7 @@ class ExhibitionRequestForm(ExhibitionImageUploadMixin, ExhibitionQuestionFields
             "notes": _("Message to the organizers"),
         }
         help_texts = {
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
         widgets = {
             "notes": forms.Textarea(attrs={"rows": 4}),
@@ -2486,6 +2488,7 @@ class ExhibitionComposeForm(forms.Form):
         choices=[
             ("", _("Any state")),
             *((state.value, state.label) for state in ExhibitionRequestState if state != ExhibitionRequestState.DRAFT),
+            (mail_helpers.VOUCHERS_NOT_ALL_USED, _("Vouchers sent – not all used")),
         ],
         required=False,
     )
@@ -2528,6 +2531,13 @@ class ExhibitionComposeForm(forms.Form):
                 self.fields.pop(name)
         else:
             self.set_organization_choices(show_emails)
+            chosen_states = (self.initial.get("state"), self.data.get("state"))
+            if mail_helpers.VOUCHERS_NOT_ALL_USED not in chosen_states and not mail_helpers.event_uses_vouchers(
+                self.event
+            ):
+                self.fields["state"].choices = [
+                    choice for choice in self.fields["state"].choices if choice[0] != mail_helpers.VOUCHERS_NOT_ALL_USED
+                ]
         self.fields["body"] = ExhibitionEmailBodyFormField(
             label=_("Body"),
             placeholders=mail_helpers.placeholder_names(self.event, mail_helpers.REQUEST_PLACEHOLDER_CONTEXT),

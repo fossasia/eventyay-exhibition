@@ -156,6 +156,11 @@ LOCKED_FIELD_NOTICE = _(
     "This field is required for the exhibitor profile to display on the public event page and cannot be removed."
 )
 
+BANNER_FIELD_NOTICE = _(
+    "This field is always offered on the form and cannot be removed. It is optional unless you make it "
+    "required: without a banner, the public pages stand the logo in."
+)
+
 LOGO_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A square image of at least 400 × 400 pixels works best.")
 
 BANNER_HELP_TEXT = _("PNG, JPG or WebP, up to 10 MB. A wide image of at least 1200 × 400 pixels works best.")
@@ -189,11 +194,9 @@ REQUEST_DEFAULT_FIELDS = (
         "key": "banner",
         "label": _("Exhibition banner"),
         "help_text": BANNER_HELP_TEXT,
-        "lock_notice": LOCKED_FIELD_NOTICE,
+        "lock_notice": BANNER_FIELD_NOTICE,
         "active": True,
-        "required": True,
         "active_locked": True,
-        "required_locked": True,
     },
     {"key": "booth_name", "label": _("Preferred booth name"), "active": False},
     {
@@ -637,13 +640,15 @@ class ExhibitorInfo(LoggedModel):
         stored = (self.email or "").strip()
         if stored:
             return stored
-        exhibition_requests = sorted(
-            self.source_requests.all(), key=lambda exhibition_request: exhibition_request.pk, reverse=True
-        )
-        if not exhibition_requests:
+        latest = self.latest_source_request
+        if latest is None:
             return ""
-        latest = exhibition_requests[0]
         return (latest.email or "").strip() or (latest.user.email if latest.user_id else "")
+
+    @property
+    def latest_source_request(self):
+        """The newest application behind this profile, read from any prefetched requests."""
+        return max(self.source_requests.all(), key=lambda exhibition_request: exhibition_request.pk, default=None)
 
     @property
     def localized_booth_name(self):
@@ -666,8 +671,8 @@ class ExhibitorInfo(LoggedModel):
 
     @property
     def missing_public_images(self):
-        """Exhibitors need both a logo and a banner before the public Exhibition page lists them."""
-        return self.is_exhibitor and not (self.logo and self.banner)
+        """Exhibitors need a logo before the public Exhibition page lists them; it stands in for a missing banner."""
+        return self.is_exhibitor and not self.logo
 
     @property
     def visible_logo_url(self):
@@ -808,6 +813,7 @@ LOG_QUESTION_ADDED = f"{LOG_PREFIX}.question.added"
 LOG_QUESTION_CHANGED = f"{LOG_PREFIX}.question.changed"
 LOG_QUESTION_DELETED = f"{LOG_PREFIX}.question.deleted"
 LOG_EMAIL_SENT = f"{LOG_PREFIX}.email.sent"
+LOG_EMAIL_SKIPPED = f"{LOG_PREFIX}.email.skipped"
 LOG_PRODUCT_ADDED = f"{LOG_PREFIX}.product.added"
 LOG_PRODUCT_CHANGED = f"{LOG_PREFIX}.product.changed"
 LOG_PRODUCT_DELETED = f"{LOG_PREFIX}.product.deleted"
@@ -2595,11 +2601,17 @@ class ExhibitionEmailQueue(LoggedModel):
     DELIVERY_FIELDS = ("to_email", "subject", "body", "reply_to", "locale", "attachment_id")
 
     def send(self, requestor=None):
-        """Deliver the email via core mail() and mark it sent, holding the row so a concurrent discard waits."""
+        """Deliver the email via core mail() and mark it sent, holding the row so a concurrent discard waits.
+
+        A composed email whose recipient has left its group since it was queued is dropped instead of sent.
+        Returns whether this call delivered the email.
+        """
         from eventyay.base.services.mail import mail
 
+        from .mail import still_in_compose_group
+
         if self.sent_at:
-            return
+            return False
 
         with transaction.atomic():
             current = (
@@ -2610,9 +2622,17 @@ class ExhibitionEmailQueue(LoggedModel):
                 .first()
             )
             if current is None:
-                return
+                return False
             for name, value in current.items():
                 setattr(self, name, value)
+            if not still_in_compose_group(self):
+                self.log_action(
+                    LOG_EMAIL_SKIPPED,
+                    user=requestor,
+                    data={"to": self.to_email, "subject": self.subject},
+                )
+                self.delete()
+                return False
             mail(
                 email=self.to_email,
                 subject=self.subject,
@@ -2632,6 +2652,7 @@ class ExhibitionEmailQueue(LoggedModel):
                 user=requestor,
                 data={"to": self.to_email, "subject": self.subject},
             )
+        return True
 
     send.alters_data = True
 
