@@ -1,0 +1,9 @@
+/* Design tokens shared by the public exhibition pages.
+ *
+ * The list and the detail page load separate stylesheets, so a value both
+ * need is declared here and linked from both templates. Declaring it in
+ * either page's own stylesheet would leave it undefined on the other. */
+
+:root {
+    --exhibition-banner-fallback-bg: #f5f7fa;
+}

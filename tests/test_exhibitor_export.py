@@ -276,13 +276,22 @@ def test_position_matches_the_public_exhibitor_page(event):
         public = {"published": True, "logo": "exhibitors/logo.png", "banner": "exhibitors/banner.png"}
         _organization(event, "Hidden", exhibitor_position=1, published=False, logo="x.png", banner="x.png")
         _organization(event, "Inactive", exhibitor_position=2, active=False, **public)
+        # A missing banner no longer hides an exhibitor, so this one is on the page and holds a position.
         _organization(event, "No banner", exhibitor_position=3, published=True, logo="x.png")
-        _organization(event, "First", exhibitor_position=4, **public)
-        _organization(event, "Second", exhibitor_position=5, **public)
+        _organization(event, "Second", exhibitor_position=4, **public)
+        _organization(event, "Third", exhibitor_position=5, **public)
+        _organization(event, "No logo", exhibitor_position=6, published=True, banner="x.png")
     rows, _header = _rows(_download(_client(event), event))
     positions = {row["Name"]: row["Position on the public exhibitor page"] for row in rows}
 
-    assert positions == {"Hidden": "", "Inactive": "", "No banner": "", "First": "1", "Second": "2"}
+    assert positions == {
+        "Hidden": "",
+        "Inactive": "",
+        "No logo": "",
+        "No banner": "1",
+        "Second": "2",
+        "Third": "3",
+    }
 
 
 @pytest.mark.django_db

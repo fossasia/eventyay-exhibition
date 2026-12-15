@@ -30,6 +30,7 @@
                         {% bootstrap_field form.category layout="control" %}
                         {% bootstrap_field form.purpose layout="control" %}
                         {% bootstrap_field form.includes_booth layout="control" %}
+                        {% bootstrap_field form.require_approval layout="control" %}
                     </fieldset>
                     <fieldset>
                         <legend>{% trans "Price" %}</legend>
@@ -216,7 +217,7 @@
                 </div>
                 <div class="form-group submit-group">
                     <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
-                    <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:products' organizer=request.event.organizer.slug event=request.event.slug %}">
+                    <a class="btn btn-default btn-lg" href="{{ view.get_success_url }}">
                         {% trans "Cancel" %}
                     </a>
                 </div>

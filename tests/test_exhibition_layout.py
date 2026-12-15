@@ -67,7 +67,7 @@ def test_organizer_uploads_a_layout_with_a_caption(event):
         logged = LogEntry.objects.filter(action_type=LOG_SETTINGS_CHANGED).last()
 
     assert response.status_code == 302
-    assert settings.layout_image.name == f"exhibitors/layouts/{event.pk}/layout.png"
+    assert settings.layout_image.name == f"exhibitors/layouts/{event.pk}/layout.webp"
     assert str(settings.layout_caption) == "Hall 1, ground floor"
     assert settings.allowed_fields == ["attendee_name"]
     assert "layout_image" in logged.parsed_data["changed"]

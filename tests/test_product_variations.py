@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 
 import pytest
@@ -9,6 +10,7 @@ from eventyay.base.models.auth import User
 from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionProductCategory,
     ExhibitionProductVariation,
     ExhibitionQuota,
     ExhibitionQuotaExceeded,
@@ -188,3 +190,119 @@ def test_product_without_variations_still_orders_normally(event):
         order = place_exhibition_order(event, [product], payment_provider="manual", **CUSTOMER_DATA)
         assert order.status == ExhibitionOrderStatus.PENDING
         assert order.positions.get().variation_id is None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_public_call_renders_compact_variation_ui_and_expanded_setting(event):
+    client = Client()
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        product = _product(event, "Booth Package", price="1000.00")
+        small = _variation(product, "Small", price="900.00")
+        large = _variation(product, "Large", price="1500.00")
+        sold_out_quota = ExhibitionQuota.objects.create(event=event, name="Large quota", size=0)
+        sold_out_quota.variations.add(large)
+
+    html = client.get(_url(event, "public_call")).content.decode()
+    assert '<details class="item-with-variations"' in html
+    assert f'id="exhibition-product-{product.pk}"' in html
+    assert "variation-toggle" in html
+    assert "Show variants" in html
+    assert "Hide variants" in html
+    assert "variation-compact" in html
+    assert "variation-active" in html
+    assert "variation-sold-out" in html
+    assert "availability-box--compact" in html
+    assert "900" in html and "1,500" in html
+
+    client.post(_url(event, "shop"), {"variation": str(small.pk)})
+    reopened_html = client.get(_url(event, "public_call")).content.decode()
+    assert re.search(rf'id="exhibition-product-{product.pk}"\s+open>', reopened_html)
+
+    event.settings.set("show_variations_expanded", True)
+    expanded_html = client.get(_url(event, "public_call")).content.decode()
+    assert "item-with-variations--permanent" in expanded_html
+    assert "variation-toggle" not in expanded_html
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_deactivating_last_variation_mid_checkout_rejects_checkout(event):
+    client = Client()
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        _enable_manual_payment(event)
+        product = _product(event, "Booth Package", price="1000.00")
+        only_var = _variation(product, "Only Option", price="1500.00")
+
+    response = client.post(_url(event, "shop"), {"variation": str(only_var.pk)})
+    assert response.status_code == 302
+
+    with scopes_disabled():
+        only_var.active = False
+        only_var.save(update_fields=["active"])
+
+    details_response = client.get(_url(event, "shop.checkout.details"))
+    assert details_response.status_code == 302
+    assert details_response.url == _url(event, "public_call") + "#exhibition-packages"
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_addon_products_cannot_have_active_variations(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        addon_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
+        regular_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Booths"}, is_addon=False)
+        addon_prod = _product(event, "Extra Pass", category=addon_cat)
+        var_prod = _product(event, "Sized Booth", category=regular_cat)
+        _variation(var_prod, "Large")
+
+    add_var_data = {
+        "name_0": "Extra Pass",
+        "category": str(addon_cat.pk),
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "100.00",
+        "active": "on",
+        "variations-TOTAL_FORMS": "1",
+        "variations-INITIAL_FORMS": "0",
+        "variations-MIN_NUM_FORMS": "0",
+        "variations-MAX_NUM_FORMS": "1000",
+        "variations-0-value_0": "VIP",
+        "variations-0-active": "on",
+        "variations-0-ORDER": "0",
+    }
+    response = client.post(_url(event, "products.edit", pk=addon_prod.pk), add_var_data)
+    assert response.status_code == 200
+    assert "Add-on products cannot have active variations." in response.content.decode()
+    with scopes_disabled():
+        assert not addon_prod.variations.exists()
+
+    move_cat_data = {
+        "name_0": "Sized Booth",
+        "category": str(addon_cat.pk),
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "1000.00",
+        "active": "on",
+    }
+    move_response = client.post(_url(event, "products.edit", pk=var_prod.pk), move_cat_data)
+    assert move_response.status_code == 200
+    assert "Add-on products cannot have active variations." in move_response.content.decode()
+    with scopes_disabled():
+        var_prod.refresh_from_db()
+        assert var_prod.category_id == regular_cat.pk
+
+    cat_response = client.post(
+        _url(event, "products.categories.edit", pk=regular_cat.pk),
+        {"name_0": "Booths", "is_addon": "on"},
+    )
+    assert cat_response.status_code == 200
+    assert "cannot be marked as add-on categories" in cat_response.content.decode()
+    with scopes_disabled():
+        regular_cat.refresh_from_db()
+        assert regular_cat.is_addon is False

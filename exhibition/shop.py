@@ -17,6 +17,7 @@ from django.views.generic import TemplateView
 from eventyay.control.forms import ExtFileField
 
 from .forms import ExhibitionOrderForm
+from .invoice import invoice_response
 from .models import (
     ExhibitionOrder,
     ExhibitionOrderError,
@@ -48,8 +49,12 @@ def shop_products(event):
         product.shop_variations = variations
         if variations:
             for variation in variations:
+                variation.product = product
                 variation.remaining = variation.remaining_capacity()
                 variation.sold_out = variation.remaining == 0
+            prices = [variation.display_price for variation in variations]
+            product.min_price = min(prices)
+            product.max_price = max(prices)
             product.sold_out = all(variation.sold_out for variation in variations)
             product.remaining = None
         else:
@@ -198,11 +203,16 @@ class ShopCheckoutMixin:
         return [products_by_id.get(pk) for pk in pk_list]
 
     @cached_property
-    def variations(self):
-        """Variation for each cart product slot, or ``None`` when the product has none."""
+    def _recorded_variation_ids(self):
         variation_ids = list(self.cart.get("variations") or [])
         if len(variation_ids) < len(self.products):
             variation_ids.extend([None] * (len(self.products) - len(variation_ids)))
+        return variation_ids
+
+    @cached_property
+    def variations(self):
+        """Variation for each cart product slot, or ``None`` when the product has none."""
+        variation_ids = self._recorded_variation_ids
         variation_pks = [pk for pk in variation_ids if pk]
         by_id = {
             variation.pk: variation
@@ -345,6 +355,10 @@ class ShopCheckoutMixin:
         addons_total = sum((price for _, _, price in self.addon_items), Decimal("0.00"))
         return base_total + addons_total
 
+    @cached_property
+    def needs_approval(self):
+        return any(product.require_approval for product in self.all_products)
+
     def dispatch(self, request, *args, **kwargs):
         if not self.cart.get("products"):
             messages.info(request, _("Please select the products you want to order."))
@@ -352,9 +366,14 @@ class ShopCheckoutMixin:
         if None in self.products:
             messages.error(request, _("One of the selected products is no longer on sale."))
             return redirect(packages_url(request.event))
-        for product, variation in zip(self.products, self.variations, strict=False):
+        for product, variation_id, variation in zip(
+            self.products, self._recorded_variation_ids, self.variations, strict=False
+        ):
             if not product:
                 continue
+            if variation_id is not None and (variation is None or not variation.active):
+                messages.error(request, _("One of the selected product variations is no longer available."))
+                return redirect(packages_url(request.event))
             if product.has_variations and (variation is None or not variation.active):
                 messages.error(
                     request,
@@ -394,7 +413,8 @@ class ShopCheckoutMixin:
         if self.has_addons_step:
             steps.append(("addons", _("Add-ons"), "shop.checkout.addons"))
         steps.append(("details", _("Your details"), "shop.checkout.details"))
-        if self.total:
+        # Payment is chosen after approval for packages that need organizer review.
+        if self.total and not self.needs_approval:
             steps.append(("payment", _("Payment"), "shop.checkout.payment"))
         steps.append(("confirm", _("Review order"), "shop.checkout.confirm"))
         identifiers = [identifier for identifier, label, name in steps]
@@ -644,7 +664,7 @@ class ShopDetailsView(ShopCheckoutMixin, TemplateView):
             stored[name] = {"path": path, "name": upload.name}
         details = {key: values for key, values in request.POST.lists() if key != "csrfmiddlewaretoken"}
         self.save_cart(details=details, files=stored)
-        next_step = "shop.checkout.payment" if self.total else "shop.checkout.confirm"
+        next_step = "shop.checkout.payment" if self.total and not self.needs_approval else "shop.checkout.confirm"
         return redirect(shop_url(request.event, next_step))
 
 
@@ -662,7 +682,7 @@ class ShopPaymentView(ShopCheckoutMixin, TemplateView):
         redirect_response = self.check_addons_ready()
         if redirect_response:
             return redirect_response
-        if not self.total:
+        if not self.total or self.needs_approval:
             return redirect(shop_url(self.request.event, "shop.checkout.confirm"))
         return None
 
@@ -697,7 +717,9 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
 
     @cached_property
     def payment_provider(self):
-        return usable_payment_providers(self.request.event).get(self.cart.get("payment")) if self.total else None
+        if not self.total or self.needs_approval:
+            return None
+        return usable_payment_providers(self.request.event).get(self.cart.get("payment"))
 
     def check_step(self):
         redirect_response = self.check_addons_ready()
@@ -706,7 +728,10 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
         if self.order_form is None or not self.order_form.is_valid():
             messages.error(self.request, _("Please check your details."))
             return redirect(shop_url(self.request.event, "shop.checkout.details"))
-        if self.total and self.payment_provider is None:
+        if self.total and not usable_payment_providers(self.request.event):
+            messages.error(self.request, _("No payment method is available for this event."))
+            return redirect(packages_url(self.request.event))
+        if self.total and not self.needs_approval and self.payment_provider is None:
             messages.error(self.request, _("Please select a payment method."))
             return redirect(shop_url(self.request.event, "shop.checkout.payment"))
         return None
@@ -722,11 +747,13 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
             for name, field in form.question_fields()
             if name not in form.hidden_question_fields and form.cleaned_data.get(name) not in (None, "", [], False)
         ]
+        context["needs_approval"] = self.needs_approval
         context["payment_provider"] = self.payment_provider
         if self.payment_provider is not None:
             context["payment"] = self.payment_provider.checkout_confirm_render(self.request)
         context["prev_url"] = shop_url(
-            self.request.event, "shop.checkout.payment" if self.total else "shop.checkout.details"
+            self.request.event,
+            "shop.checkout.payment" if self.total and not self.needs_approval else "shop.checkout.details",
         )
         return context
 
@@ -785,10 +812,16 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["thanks"] = "thanks" in self.request.GET
         context["is_pending"] = order.status == ExhibitionOrderStatus.PENDING
         context["is_paid"] = order.status == ExhibitionOrderStatus.PAID
+        context["requires_approval"] = order.can_be_approved
         context["payment_instructions"] = payment_instructions(order)
         provider = self.request.event.get_payment_providers().get(order.payment_provider)
         context["payment_method"] = provider.public_name if provider else ""
-        context["can_change_payment"] = context["is_pending"] and bool(usable_payment_providers(self.request.event))
+        context["can_change_payment"] = (
+            context["is_pending"] and not order.can_be_approved and bool(usable_payment_providers(self.request.event))
+        )
+        context["invoice_url"] = shop_url(
+            self.request.event, "shop.order.invoice", code=order.code, secret=order.secret
+        )
         return context
 
 
@@ -802,7 +835,7 @@ class ShopOrderPayChangeView(ShopOrderMixin, TemplateView):
         return usable_payment_providers(self.request.event)
 
     def dispatch(self, request, *args, **kwargs):
-        if self.order.status != ExhibitionOrderStatus.PENDING:
+        if self.order.status != ExhibitionOrderStatus.PENDING or self.order.require_approval:
             messages.error(request, _("This order is not awaiting a payment."))
             return redirect(self.order_url())
         return super().dispatch(request, *args, **kwargs)
@@ -829,3 +862,13 @@ class ShopOrderPayChangeView(ShopOrderMixin, TemplateView):
         except ExhibitionOrderStateError:
             messages.error(request, _("This order is not awaiting a payment."))
         return redirect(self.order_url())
+
+
+class ShopOrderInvoiceView(ShopOrderMixin, View):
+    """Where a buyer downloads the invoice of a paid order."""
+
+    def get(self, request, *args, **kwargs):
+        if not self.order.can_download_invoice:
+            messages.error(request, _("An invoice is available once the order has been paid."))
+            return redirect(self.order_url())
+        return invoice_response(self.order)
