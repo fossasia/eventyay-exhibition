@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('base', '0101_remove_loungemeshaccesstoken_base_lounge_token_82a916_idx_and_more'),
-        ('exhibition', '0040_exhibitionproduct_require_approval'),
+        ('exhibition', '0041_banner_field_optional'),
     ]
 
     operations = [
