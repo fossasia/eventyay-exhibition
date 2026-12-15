@@ -12,6 +12,7 @@ from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 from eventyay.helpers.daterange import format_variation_sales_date
 
+from exhibition.forms import ExhibitionOrderProductsForm, ExhibitionProductVariationsFormSet
 from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
@@ -20,7 +21,11 @@ from exhibition.models import (
     ExhibitionQuota,
     ExhibitionQuotaExceeded,
 )
-from exhibition.orders import ExhibitionOrderError, place_exhibition_order
+from exhibition.orders import (
+    ExhibitionOrderError,
+    paid_products_lack_payment_method,
+    place_exhibition_order,
+)
 from exhibition.shop import checkout_session_key, shop_products
 
 CUSTOMER_DATA = {
@@ -77,6 +82,7 @@ def test_variation_price_overrides_product_price(event):
         _variation(product, "Small")  # uses product price
 
         order = place_exhibition_order(event, [product], variations=[large], payment_provider="manual", **CUSTOMER_DATA)
+        assert order.total == Decimal("1500.00")
         position = order.positions.get()
         assert position.variation_id == large.pk
         assert position.price == Decimal("1500.00")
@@ -597,3 +603,167 @@ def test_organizer_can_configure_variation_sales_periods_and_original_price(even
         assert variation.original_price == Decimal("1000.00")
         assert variation.available_from is not None
         assert variation.available_until is not None
+
+
+@pytest.mark.django_db
+def test_product_quota_limits_new_variations_without_double_counting(event):
+    with scopes_disabled():
+        _enable_manual_payment(event)
+        product = _product(event, "Booth", price="1000.00")
+        quota = ExhibitionQuota.objects.create(event=event, name="Hall booths", size=2)
+        quota.products.add(product)
+
+        place_exhibition_order(event, [product], payment_provider="manual", **CUSTOMER_DATA)
+        assert quota.count_used() == 1
+
+        large = _variation(product, "Large", price="1500.00")
+        # Also link variation directly on the same quota to confirm one booking is never counted twice.
+        quota.variations.add(large)
+        assert large.remaining_capacity() == 1
+
+        place_exhibition_order(
+            event,
+            [product],
+            variations=[large],
+            payment_provider="manual",
+            email="second@example.com",
+            name="Second",
+            organization_name="Second Org",
+        )
+        assert quota.count_used() == 2
+        assert large.remaining_capacity() == 0
+
+        with pytest.raises(ExhibitionQuotaExceeded):
+            place_exhibition_order(
+                event,
+                [product],
+                variations=[large],
+                payment_provider="manual",
+                email="third@example.com",
+                name="Third",
+                organization_name="Third Org",
+            )
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_product_list_warnings_account_for_variations(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        free_base = _product(event, "Free Base", price="0.00", includes_booth=True)
+        paid_var = _variation(free_base, "Paid Option", price="50.00")
+        covered = _variation(free_base, "Free Covered", price="0.00")
+        booth_quota = ExhibitionQuota.objects.create(event=event, name="Booths", size=5, booth_capacity=True)
+        booth_quota.variations.add(covered)
+
+        assert paid_products_lack_payment_method(event) is True
+        paid_var.price = Decimal("0.00")
+        paid_var.save(update_fields=["price"])
+        assert paid_products_lack_payment_method(event) is False
+
+        free_base.price = Decimal("100.00")
+        free_base.save(update_fields=["price"])
+        # Only $0 overrides are selectable, so no paid package is offered.
+        assert paid_products_lack_payment_method(event) is False
+
+    resp = client.get(_url(event, "products"))
+    assert resp.status_code == 200
+    assert resp.context["booth_products_without_quota"] == 1
+
+    with scopes_disabled():
+        booth_quota.variations.add(paid_var)
+
+    resp_covered = client.get(_url(event, "products"))
+    assert resp_covered.status_code == 200
+    assert resp_covered.context["booth_products_without_quota"] == 0
+
+
+@pytest.mark.django_db
+def test_organizer_order_products_form_filters_products_with_active_variations(event):
+    with scopes_disabled():
+        simple = _product(event, "Simple")
+        inactive_only = _product(event, "Inactive Variations")
+        _variation(inactive_only, "Paused", active=False)
+        active_only = _product(event, "Active Variations")
+        active_var = _variation(active_only, "Active Option", active=True)
+
+        form = ExhibitionOrderProductsForm(event=event)
+        product_pks = set(form.fields["products"].queryset.values_list("pk", flat=True))
+        variation_pks = set(form.fields["variations"].queryset.values_list("pk", flat=True))
+        assert product_pks == {simple.pk, inactive_only.pk}
+        assert variation_pks == {active_var.pk}
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkeypatch):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        _enable_manual_payment(event)
+        addon_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
+        product = _product(event, "Modular Booth")
+        active_var = _variation(product, "Standard", active=True)
+
+    stale_move = {
+        "name_0": "Modular Booth",
+        "category": str(addon_cat.pk),
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "1000.00",
+        "active": "on",
+        "variations-TOTAL_FORMS": "0",
+        "variations-INITIAL_FORMS": "0",
+        "variations-MIN_NUM_FORMS": "0",
+        "variations-MAX_NUM_FORMS": "1000",
+    }
+    stale_resp = client.post(_url(event, "products.edit", pk=product.pk), stale_move)
+    assert stale_resp.status_code == 200
+    assert "Add-on products cannot have active variations." in stale_resp.content.decode()
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.category_id is None
+
+        place_exhibition_order(event, [product], variations=[active_var], payment_provider="manual", **CUSTOMER_DATA)
+
+    monkeypatch.setattr(ExhibitionProductVariationsFormSet, "_should_delete_form", lambda self, form: True)
+    delete_payload = {
+        "name_0": "Renamed Booth",
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "1000.00",
+        "active": "on",
+        "addons-TOTAL_FORMS": "0",
+        "addons-INITIAL_FORMS": "0",
+        "addons-MIN_NUM_FORMS": "0",
+        "addons-MAX_NUM_FORMS": "1000",
+        "variations-TOTAL_FORMS": "1",
+        "variations-INITIAL_FORMS": "1",
+        "variations-MIN_NUM_FORMS": "0",
+        "variations-MAX_NUM_FORMS": "1000",
+        "variations-0-id": str(active_var.pk),
+        "variations-0-value_0": "Standard",
+        "variations-0-active": "on",
+        "variations-0-ORDER": "0",
+        "variations-0-DELETE": "on",
+    }
+    delete_resp = client.post(_url(event, "products.edit", pk=product.pk), delete_payload)
+    assert delete_resp.status_code == 200
+    assert "cannot be deleted because it has already been ordered" in delete_resp.content.decode()
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.localized_name == "Modular Booth"
+        assert ExhibitionProductVariation.objects.filter(pk=active_var.pk).exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_product_form_uses_single_form_wide_language_switcher(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        event.settings.set("locales", ["en", "de"])
+        product = _product(event, "Multilang Booth")
+        _variation(product, "Small")
+        _variation(product, "Large")
+
+    html = client.get(_url(event, "products.edit", pk=product.pk)).content.decode()
+    assert html.count("data-i18n-switcher") == 1

@@ -12,7 +12,7 @@ from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.core.validators import FileExtensionValidator
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max, OuterRef
 from django.forms import inlineformset_factory
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -2965,11 +2965,13 @@ class ExhibitionOrderProductsForm(forms.Form):
     def __init__(self, *args, event, **kwargs):
         super().__init__(*args, **kwargs)
         self.event = event
-        products = ExhibitionProduct.objects.filter(event=event).in_sales_order().prefetch_related("variations")
-        without_variations = [product for product in products if not product.has_variations]
-        self.fields["products"].queryset = ExhibitionProduct.objects.filter(
-            pk__in=[product.pk for product in without_variations]
-        ).in_sales_order()
+        has_active_variation = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        self.fields["products"].queryset = (
+            ExhibitionProduct.objects.filter(event=event)
+            .annotate(_has_active_variation=Exists(has_active_variation))
+            .filter(_has_active_variation=False)
+            .in_sales_order()
+        )
         self.fields["products"].label_from_instance = lambda product: (
             f"{product} ({money_filter(product.price, event.currency)})"
         )

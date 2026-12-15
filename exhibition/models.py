@@ -1735,7 +1735,10 @@ class ExhibitionProductVariation(models.Model):
 
     def remaining_capacity(self):
         """How many more of this variation can be sold, or None when nothing limits it."""
-        remaining = [quota.remaining for quota in self.quotas.with_usage() if quota.size is not None]
+        quotas = (
+            ExhibitionQuota.objects.filter(Q(variations=self) | Q(products=self.product_id)).distinct().with_usage()
+        )
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
         return min(remaining) if remaining else None
 
     def __str__(self):
@@ -2296,7 +2299,6 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
         """Annotate ``used``: positions that still hold a place against each quota."""
         product_sold = (
             ExhibitionOrderPosition.objects.filter(
-                variation__isnull=True,
                 product__quotas=OuterRef("pk"),
                 order__status__in=RESERVING_ORDER_STATUSES,
             )
@@ -2305,11 +2307,13 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .annotate(count=Count("pk"))
             .values("count")
         )
+        # Exclude positions already covered by quota.products so a position matching both links counts once.
         variation_sold = (
             ExhibitionOrderPosition.objects.filter(
                 variation__quotas=OuterRef("pk"),
                 order__status__in=RESERVING_ORDER_STATUSES,
             )
+            .exclude(product__quotas=OuterRef("pk"))
             .order_by()
             .values("variation__quotas")
             .annotate(count=Count("pk"))
@@ -2365,18 +2369,22 @@ class ExhibitionQuota(LoggedModel):
         ordering = ("name", "id")
 
     def positions_against_quota(self):
-        """Positions that consume a place in this quota (ticket-style product vs variation rules)."""
-        return ExhibitionOrderPosition.objects.filter(
-            order__status__in=RESERVING_ORDER_STATUSES,
-        ).filter(Q(variation__isnull=True, product__in=self.products.all()) | Q(variation__in=self.variations.all()))
+        """Positions that consume a place in this quota."""
+        return (
+            ExhibitionOrderPosition.objects.filter(
+                order__status__in=RESERVING_ORDER_STATUSES,
+            )
+            .filter(Q(product__in=self.products.all()) | Q(variation__in=self.variations.all()))
+            .distinct()
+        )
 
     def count_used(self):
         return self.positions_against_quota().count()
 
     def matches_item(self, product, variation=None):
         """Whether a product/variation selection consumes a place in this quota."""
-        if variation is not None:
-            return self.variations.filter(pk=variation.pk).exists()
+        if variation is not None and self.variations.filter(pk=variation.pk).exists():
+            return True
         return self.products.filter(pk=product.pk).exists()
 
     @property
@@ -2429,13 +2437,10 @@ def reserve_quota_capacity(items):
         needed = 0
         names = []
         for product, variation in normalized:
-            if variation is not None:
-                if variation.pk in quota_variation_ids:
-                    needed += 1
-                    names.append(f"{product} – {variation}")
-            elif product.pk in quota_product_ids:
+            matches = product.pk in quota_product_ids or (variation is not None and variation.pk in quota_variation_ids)
+            if matches:
                 needed += 1
-                names.append(str(product))
+                names.append(f"{product} – {variation}" if variation is not None else str(product))
         if needed and quota.count_used() + needed > quota.size:
             raise ExhibitionQuotaExceeded(f"{', '.join(names)} is sold out.")
 

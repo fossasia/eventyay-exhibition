@@ -82,7 +82,6 @@
                                         </div>
                                         <div class="panel-body form-horizontal">
                                             {% bootstrap_form_errors f %}
-                                            {% include 'exhibitors/_i18n_language_switcher.html' %}
                                             {% bootstrap_field f.value layout="control" %}
                                             {% bootstrap_field f.active layout="control" %}
                                             {% bootstrap_field f.price addon_after=request.event.currency layout="control" %}

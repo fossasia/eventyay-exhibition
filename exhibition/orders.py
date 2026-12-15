@@ -3,6 +3,8 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Exists, F, OuterRef
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from eventyay.base.templatetags.money import money_filter
@@ -44,10 +46,22 @@ def payment_method_names(event):
 
 
 def paid_products_lack_payment_method(event):
-    """Whether active products with a price are on offer while no usable payment method is enabled."""
-    return ExhibitionProduct.objects.filter(
-        event=event, active=True, price__gt=0
-    ).exists() and not usable_payment_providers(event)
+    """Whether selectable active products or variations cost money while no payment method is enabled."""
+    if usable_payment_providers(event):
+        return False
+    has_active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+    if (
+        ExhibitionProduct.objects.filter(event=event, active=True, price__gt=0)
+        .filter(~Exists(has_active_variations))
+        .exists()
+    ):
+        return True
+    return (
+        ExhibitionProductVariation.objects.filter(product__event=event, product__active=True, active=True)
+        .annotate(effective_price=Coalesce("price", F("product__price")))
+        .filter(effective_price__gt=0)
+        .exists()
+    )
 
 
 def payment_instructions(exhibition_order):
