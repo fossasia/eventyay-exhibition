@@ -179,6 +179,8 @@ def place_exhibition_order(
             raise ExhibitionOrderError(f"{product} is not on sale.")
         if variation is not None and variation.product_id != product.pk:
             raise ExhibitionOrderError("Variation does not belong to the selected product.")
+        if variation is not None and check_availability and not variation.is_available(now):
+            raise ExhibitionOrderError(f"{product} – {variation} is not on sale.")
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):

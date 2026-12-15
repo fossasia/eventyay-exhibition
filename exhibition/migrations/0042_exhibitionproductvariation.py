@@ -14,6 +14,20 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.AddField(
+            model_name="exhibitionproduct",
+            name="start_next_variation_on_sellout",
+            field=models.BooleanField(
+                db_default=False,
+                default=False,
+                help_text=(
+                    "If this is checked and variations have sales periods, the next variation "
+                    "(by position) goes on sale immediately when the previous one is sold out, "
+                    'even before its "Available from" date.'
+                ),
+                verbose_name="Start the next variation as soon as the current one sells out",
+            ),
+        ),
         migrations.CreateModel(
             name="ExhibitionProductVariation",
             fields=[
@@ -40,6 +54,43 @@ class Migration(migrations.Migration):
                         null=True,
                         validators=[django.core.validators.MinValueValidator(Decimal("0.00"))],
                         verbose_name="Price",
+                    ),
+                ),
+                (
+                    "original_price",
+                    models.DecimalField(
+                        blank=True,
+                        decimal_places=2,
+                        help_text=(
+                            "If set, this will be displayed next to the current price to show that the current "
+                            "price is a discounted one. This is just a cosmetic setting and will not actually "
+                            "impact pricing."
+                        ),
+                        max_digits=13,
+                        null=True,
+                        validators=[django.core.validators.MinValueValidator(Decimal("0.00"))],
+                        verbose_name="Original price",
+                    ),
+                ),
+                (
+                    "available_from",
+                    models.DateTimeField(
+                        blank=True,
+                        help_text="When this variation goes on sale. Leave empty to use the product's sales start.",
+                        null=True,
+                        verbose_name="Available from",
+                    ),
+                ),
+                (
+                    "available_until",
+                    models.DateTimeField(
+                        blank=True,
+                        help_text=(
+                            "After this time the variation can no longer be bought. "
+                            "Leave empty to use the product's sales end."
+                        ),
+                        null=True,
+                        verbose_name="Available until",
                     ),
                 ),
                 (

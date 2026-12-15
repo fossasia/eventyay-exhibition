@@ -31,7 +31,10 @@ product has:
 - **Buying this product requires approval**, when only selected buyers should
   receive the package;
 - optional **Variations**, such as booth sizes or package tiers, each with its
-  own name, optional price override, and active flag.
+  own name, optional price override, optional **Original price** (shown struck
+  through beside a lower current price), optional **Available from** /
+  **Available until** sales window, and active flag, plus a product-level
+  option to start the next variation as soon as the previous one sells out.
 
 Exhibition products always include a booth. Sponsorship products include a
 booth by default, because most sponsorship packages come with a stand. Turn
@@ -51,7 +54,12 @@ public page. The variation price is used when set; otherwise the product price
 applies. Quotas can include specific variations as well as whole products
 without variations: a sale of a variation counts against quotas that list that
 variation, and a sale of a product without variations counts against quotas
-that list that product.
+that list that product. Ended variations are hidden on the public page, upcoming
+variations show their start date without a selection control, and active
+variations with an end date display an **On sale until** badge. When
+**Show variations of a product expanded by default** is off in event settings,
+the collapsed product header displays the price range across current active and
+sold-out variations.
 
 What a paid order turns the buyer into:
 

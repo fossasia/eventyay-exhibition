@@ -51,6 +51,9 @@
                                 to use the product price.
                             {% endblocktrans %}
                         </p>
+                        {% if form.start_next_variation_on_sellout %}
+                            {% bootstrap_field form.start_next_variation_on_sellout layout="control" %}
+                        {% endif %}
                         <div class="formset" data-formset data-formset-prefix="{{ variations_formset.prefix }}">
                             {{ variations_formset.management_form }}
                             {% bootstrap_formset_errors variations_formset %}
@@ -81,9 +84,12 @@
                                             {% bootstrap_form_errors f %}
                                             {% include 'exhibitors/_i18n_language_switcher.html' %}
                                             {% bootstrap_field f.value layout="control" %}
-                                            {% bootstrap_field f.description layout="control" %}
-                                            {% bootstrap_field f.price addon_after=request.event.currency layout="control" %}
                                             {% bootstrap_field f.active layout="control" %}
+                                            {% bootstrap_field f.price addon_after=request.event.currency layout="control" %}
+                                            {% bootstrap_field f.original_price addon_after=request.event.currency layout="control" %}
+                                            {% bootstrap_field f.available_from layout="control" %}
+                                            {% bootstrap_field f.available_until layout="control" %}
+                                            {% bootstrap_field f.description layout="control" %}
                                         </div>
                                     </div>
                                 {% endfor %}
@@ -113,9 +119,12 @@
                                         </div>
                                         <div class="panel-body form-horizontal">
                                             {% bootstrap_field variations_formset.empty_form.value layout="control" %}
-                                            {% bootstrap_field variations_formset.empty_form.description layout="control" %}
-                                            {% bootstrap_field variations_formset.empty_form.price addon_after=request.event.currency layout="control" %}
                                             {% bootstrap_field variations_formset.empty_form.active layout="control" %}
+                                            {% bootstrap_field variations_formset.empty_form.price addon_after=request.event.currency layout="control" %}
+                                            {% bootstrap_field variations_formset.empty_form.original_price addon_after=request.event.currency layout="control" %}
+                                            {% bootstrap_field variations_formset.empty_form.available_from layout="control" %}
+                                            {% bootstrap_field variations_formset.empty_form.available_until layout="control" %}
+                                            {% bootstrap_field variations_formset.empty_form.description layout="control" %}
                                         </div>
                                     </div>
                                 {% endescapescript %}

@@ -1,11 +1,16 @@
 import re
+from datetime import timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
+from bs4 import BeautifulSoup
 from django.test import Client, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
+from eventyay.helpers.daterange import format_variation_sales_date
 
 from exhibition.models import (
     ExhibitionOrderStatus,
@@ -306,3 +311,289 @@ def test_addon_products_cannot_have_active_variations(event):
     with scopes_disabled():
         regular_cat.refresh_from_db()
         assert regular_cat.is_addon is False
+
+
+def _variation_article(soup, name):
+    for article in soup.select("article.variation-compact"):
+        heading = article.select_one("h5")
+        if heading and heading.get_text(strip=True) == name:
+            return article
+    return None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("expanded", [False, True])
+def test_variation_sales_periods_matrix_and_badges(event, expanded):
+    tz_name = "Europe/Berlin"
+    tz = ZoneInfo(tz_name)
+    now_dt = timezone.now()
+    past_until = (now_dt.astimezone(tz) - timedelta(days=7)).replace(hour=23, minute=59, second=0, microsecond=0)
+    future_until_midnight = (now_dt.astimezone(tz) + timedelta(days=40)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    future_from = (now_dt.astimezone(tz) + timedelta(days=50)).replace(hour=9, minute=30, second=0, microsecond=0)
+    future_until_later = future_from + timedelta(days=12)
+
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        event.settings.set("timezone", tz_name)
+        event.settings.set("show_variations_expanded", expanded)
+        event.settings.set("show_quota_left", True)
+
+        product = _product(
+            event,
+            "Sales period demo",
+            price="20.00",
+            start_next_variation_on_sellout=True,
+        )
+        open_quota = ExhibitionQuota.objects.create(event=event, name="Available variations", size=100)
+        sold_out_quota = ExhibitionQuota.objects.create(event=event, name="Early bird quota", size=0)
+
+        active_var = _variation(product, "On sale", price="20.00", position=0)
+        until_midnight_var = _variation(
+            product,
+            "On sale until midnight",
+            price="22.00",
+            original_price=Decimal("30.00"),
+            available_until=future_until_midnight,
+            position=1,
+        )
+        ended_var = _variation(
+            product,
+            "Ended phase",
+            price="10.00",
+            available_until=past_until,
+            position=2,
+        )
+        upcoming_var = _variation(
+            product,
+            "Upcoming phase",
+            price="26.00",
+            original_price=Decimal("35.00"),
+            description={"en": "Hidden while upcoming"},
+            available_from=future_from,
+            available_until=future_until_later,
+            position=3,
+        )
+        early_bird_sold_out = _variation(
+            product,
+            "Early Bird (sold out)",
+            price="15.00",
+            description={"en": "Sold out so next opens early."},
+            position=4,
+        )
+        opened_by_sellout = _variation(
+            product,
+            "Regular (early by sellout)",
+            price="30.00",
+            original_price=Decimal("40.00"),
+            description={"en": "Opened early after sellout."},
+            available_from=future_from,
+            available_until=future_until_midnight,
+            position=5,
+        )
+        open_quota.variations.add(active_var, until_midnight_var, ended_var, upcoming_var, opened_by_sellout)
+        sold_out_quota.variations.add(early_bird_sold_out)
+
+        ended_only_product = _product(event, "Ended package", price="99.00")
+        _variation(ended_only_product, "Past", available_until=past_until)
+
+        visible_dates = [future_until_midnight, future_from, future_until_later]
+        phase_years = {now_dt.astimezone(tz).year}
+        for dt in visible_dates:
+            local_dt = dt.astimezone(tz)
+            if local_dt.hour == 0 and local_dt.minute == 0 and dt == future_until_midnight:
+                phase_years.add((local_dt.date() - timedelta(days=1)).year)
+            else:
+                phase_years.add(local_dt.year)
+        include_year = len(phase_years) > 1
+        expected_until = format_variation_sales_date(future_until_midnight, tz, until=True, include_year=include_year)
+        expected_from = format_variation_sales_date(future_from, tz, until=False, include_year=include_year)
+
+    html = Client().get(_url(event, "public_call")).content.decode()
+    soup = BeautifulSoup(html, "html.parser")
+
+    assert soup.select_one(f"#exhibition-product-{ended_only_product.pk}") is None
+    assert _variation_article(soup, "Ended phase") is None
+
+    product_el = soup.select_one(f"#exhibition-product-{product.pk}")
+    assert product_el is not None
+    assert product_el.name == ("div" if expanded else "details")
+    if not expanded:
+        headline_price = " ".join(product_el.select_one("summary .price").stripped_strings)
+        assert "15.00" in headline_price
+        assert "30.00" in headline_price
+        assert "26.00" not in headline_price
+
+    until_row = _variation_article(soup, "On sale until midnight")
+    assert until_row is not None
+    assert "variation-active" in until_row.get("class", [])
+    badge = until_row.select_one(".variation-sales-date--active")
+    assert badge is not None
+    assert f"On sale until {expected_until}" in " ".join(badge.stripped_strings)
+    assert "100 currently available" in until_row.get_text()
+    assert until_row.select_one(".variation-price-inline del") is not None
+    assert "30.00" in until_row.select_one(".variation-price-inline del").get_text()
+    assert "22.00" in until_row.select_one(".variation-price-inline ins").get_text()
+    assert until_row.select_one(f'input[name="variation"][value="{until_midnight_var.pk}"]') is not None
+
+    upcoming_row = _variation_article(soup, "Upcoming phase")
+    assert upcoming_row is not None
+    assert "variation-upcoming" in upcoming_row.get("class", [])
+    upcoming_label = " ".join(upcoming_row.select_one(".variation-sales-date").stripped_strings)
+    assert upcoming_label == f"From {expected_from}"
+    assert "On sale until" not in upcoming_label
+    assert "Hidden while upcoming" not in upcoming_row.get_text()
+    assert "currently available" not in upcoming_row.get_text()
+    assert upcoming_row.select_one(".variation-price-inline del") is None
+    assert upcoming_row.select_one(".availability-box") is None
+
+    sold_out_row = _variation_article(soup, "Early Bird (sold out)")
+    assert sold_out_row is not None
+    assert "variation-sold-out" in sold_out_row.get("class", [])
+    assert "SOLD OUT" in sold_out_row.get_text()
+
+    early_open_row = _variation_article(soup, "Regular (early by sellout)")
+    assert early_open_row is not None
+    assert "variation-active" in early_open_row.get("class", [])
+    early_badge = early_open_row.select_one(".variation-sales-date--active")
+    assert early_badge is not None
+    assert f"On sale until {expected_until}" in " ".join(early_badge.stripped_strings)
+    assert early_open_row.select_one(f'input[name="variation"][value="{opened_by_sellout.pk}"]') is not None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_variation_sales_period_enforcement_and_sellout_auto_open(event):
+    client = Client()
+    now_dt = timezone.now()
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        _enable_manual_payment(event)
+        product = _product(
+            event,
+            "Phased Booth",
+            price="1000.00",
+            start_next_variation_on_sellout=True,
+        )
+        early = _variation(product, "Early", price="800.00", position=0)
+        regular = _variation(
+            product,
+            "Regular",
+            price="1200.00",
+            available_from=now_dt + timedelta(days=10),
+            position=1,
+        )
+        ended = _variation(
+            product,
+            "Ended",
+            price="700.00",
+            available_until=now_dt - timedelta(days=1),
+            position=2,
+        )
+        q_early = ExhibitionQuota.objects.create(event=event, name="Early quota", size=1)
+        q_early.variations.add(early)
+
+    assert client.post(_url(event, "shop"), {"variation": str(ended.pk)}).status_code == 302
+    assert checkout_session_key(event) not in client.session
+
+    assert client.post(_url(event, "shop"), {"variation": str(regular.pk)}).status_code == 302
+    assert checkout_session_key(event) not in client.session
+
+    with scopes_disabled():
+        with pytest.raises(ExhibitionOrderError):
+            place_exhibition_order(event, [product], variations=[regular], payment_provider="manual", **CUSTOMER_DATA)
+        with pytest.raises(ExhibitionOrderError):
+            place_exhibition_order(event, [product], variations=[ended], payment_provider="manual", **CUSTOMER_DATA)
+        org_order = place_exhibition_order(
+            event,
+            [product],
+            variations=[regular],
+            check_availability=False,
+            paid=True,
+            **CUSTOMER_DATA,
+        )
+        assert org_order.positions.get().variation_id == regular.pk
+
+        # Selling out Early automatically opens Regular early via start_next_variation_on_sellout.
+        place_exhibition_order(
+            event,
+            [product],
+            variations=[early],
+            payment_provider="manual",
+            email="early@example.com",
+            name="Early Buyer",
+            organization_name="Early Org",
+        )
+        assert early.remaining_capacity() == 0
+        assert regular.is_available() is True
+
+    resp = client.post(_url(event, "shop"), {"variation": str(regular.pk)})
+    assert resp.status_code == 302
+    assert client.session[checkout_session_key(event)]["variations"] == [regular.pk]
+
+    # Moving Regular's until date into the past mid-checkout blocks progression.
+    with scopes_disabled():
+        regular.available_until = timezone.now() - timedelta(minutes=5)
+        regular.save(update_fields=["available_until"])
+
+    details_resp = client.get(_url(event, "shop.checkout.details"))
+    assert details_resp.status_code == 302
+    assert details_resp.url == _url(event, "public_call") + "#exhibition-packages"
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_organizer_can_configure_variation_sales_periods_and_original_price(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, "Phased Booth")
+
+    base_data = {
+        "name_0": "Phased Booth",
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "1000.00",
+        "active": "on",
+        "start_next_variation_on_sellout": "on",
+        "addons-TOTAL_FORMS": "0",
+        "addons-INITIAL_FORMS": "0",
+        "addons-MIN_NUM_FORMS": "0",
+        "addons-MAX_NUM_FORMS": "1000",
+        "variations-TOTAL_FORMS": "1",
+        "variations-INITIAL_FORMS": "0",
+        "variations-MIN_NUM_FORMS": "0",
+        "variations-MAX_NUM_FORMS": "1000",
+        "variations-0-value_0": "Early Bird",
+        "variations-0-price": "850.00",
+        "variations-0-original_price": "1000.00",
+        "variations-0-available_from_0": "2027-02-01",
+        "variations-0-available_from_1": "09:00",
+        "variations-0-available_until_0": "2027-02-15",
+        "variations-0-available_until_1": "00:00",
+        "variations-0-active": "on",
+        "variations-0-ORDER": "0",
+    }
+
+    bad_dates = {**base_data, "variations-0-available_until_0": "2027-01-15"}
+    bad_dates_resp = client.post(_url(event, "products.edit", pk=product.pk), bad_dates)
+    assert bad_dates_resp.status_code == 200
+    assert "The end of the sales period must be after its start." in bad_dates_resp.content.decode()
+
+    bad_orig = {**base_data, "variations-0-original_price": "-10.00"}
+    bad_orig_resp = client.post(_url(event, "products.edit", pk=product.pk), bad_orig)
+    assert bad_orig_resp.status_code == 200
+    assert "The price must not be negative." in bad_orig_resp.content.decode()
+
+    ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
+    assert ok_resp.status_code == 302
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.start_next_variation_on_sellout is True
+        variation = product.variations.get()
+        assert variation.original_price == Decimal("1000.00")
+        assert variation.available_from is not None
+        assert variation.available_until is not None

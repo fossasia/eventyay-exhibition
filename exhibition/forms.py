@@ -2740,7 +2740,23 @@ class ExhibitionProductVariationForm(I18nModelForm):
     class Meta:
         model = ExhibitionProductVariation
         localized_fields = "__all__"
-        fields = ["value", "active", "price", "description"]
+        fields = [
+            "value",
+            "active",
+            "price",
+            "original_price",
+            "available_from",
+            "available_until",
+            "description",
+        ]
+        field_classes = {
+            "available_from": SplitDateTimeField,
+            "available_until": SplitDateTimeField,
+        }
+        widgets = {
+            "available_from": SplitDateTimePickerWidget(),
+            "available_until": SplitDateTimePickerWidget(),
+        }
 
     def __init__(self, *args, event=None, **kwargs):
         if event is not None:
@@ -2748,13 +2764,34 @@ class ExhibitionProductVariationForm(I18nModelForm):
         super().__init__(*args, **kwargs)
         if self.event:
             change_decimal_field(self.fields["price"], self.event.currency)
+            change_decimal_field(self.fields["original_price"], self.event.currency)
+            self.fields["available_until"].help_text = _(
+                "After this time the variation can no longer be bought. Event time zone (%(tz)s)."
+            ) % {"tz": self.event.settings.timezone}
         self.fields["price"].required = False
+        self.fields["original_price"].required = False
+        self.fields["available_from"].required = False
+        self.fields["available_until"].required = False
 
     def clean_price(self):
         price = self.cleaned_data.get("price")
         if price is not None and price < 0:
             raise ValidationError(_("The price must not be negative."))
         return price
+
+    def clean_original_price(self):
+        original_price = self.cleaned_data.get("original_price")
+        if original_price is not None and original_price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return original_price
+
+    def clean(self):
+        cleaned_data = super().clean()
+        available_from = cleaned_data.get("available_from")
+        available_until = cleaned_data.get("available_until")
+        if available_from and available_until and available_until < available_from:
+            self.add_error("available_until", _("The end of the sales period must be after its start."))
+        return cleaned_data
 
 
 class ExhibitionProductAddOnsFormSet(I18nFormSet):
@@ -2839,6 +2876,7 @@ class ExhibitionProductForm(I18nModelForm):
             "available_from",
             "available_until",
             "require_approval",
+            "start_next_variation_on_sellout",
         ]
         field_classes = {
             "available_from": SplitDateTimeField,

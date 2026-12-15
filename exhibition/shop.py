@@ -1,6 +1,8 @@
 import uuid
 from collections import defaultdict
+from datetime import timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.contrib import messages
 from django.core.files.storage import default_storage
@@ -9,12 +11,14 @@ from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.datastructures import MultiValueDict
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.views import View
 from django.views.generic import TemplateView
 from eventyay.control.forms import ExtFileField
+from eventyay.helpers.daterange import format_variation_sales_date
 
 from .forms import ExhibitionOrderForm
 from .invoice import invoice_response
@@ -35,32 +39,83 @@ def checkout_session_key(event):
 
 
 def shop_products(event):
-    """The exhibition products on sale now, in sales order, each told whether its quotas are sold out."""
+    """The exhibition products on sale now, in sales order, with sales-window state and quota capacity."""
+    now_dt = timezone.now()
+    event_tz = ZoneInfo(event.settings.timezone or event.timezone or "UTC")
+    current_year = now_dt.astimezone(event_tz).year
     products = list(
         ExhibitionProduct.objects.filter(event=event)
-        .available()
+        .available(now_dt)
         .exclude(category__is_addon=True)
         .in_sales_order()
         .select_related("category")
         .prefetch_related("variations")
     )
+    visible_products = []
     for product in products:
-        variations = list(product.active_variations())
-        product.shop_variations = variations
-        if variations:
+        all_active = [variation for variation in product.variations.all() if variation.active]
+        if all_active:
+            # Keep ended rows in product.variations for previous-sellout lookups, while hiding them from buyers.
+            variations = [
+                variation
+                for variation in all_active
+                if not variation.available_until or variation.available_until >= now_dt
+            ]
+            if not variations:
+                continue
+
+            phase_years = {current_year}
+            for variation in variations:
+                if variation.available_from:
+                    phase_years.add(variation.available_from.astimezone(event_tz).year)
+                if variation.available_until:
+                    local_until = variation.available_until.astimezone(event_tz)
+                    if local_until.hour == 0 and local_until.minute == 0:
+                        phase_years.add((local_until.date() - timedelta(days=1)).year)
+                    else:
+                        phase_years.add(local_until.year)
+            include_year = len(phase_years) > 1
+
             for variation in variations:
                 variation.product = product
                 variation.remaining = variation.remaining_capacity()
                 variation.sold_out = variation.remaining == 0
-            prices = [variation.display_price for variation in variations]
+                if variation.available_from and variation.available_from > now_dt:
+                    variation.sales_state = "active" if variation._opened_early_by_sellout() else "upcoming"
+                else:
+                    variation.sales_state = "active"
+                if variation.sales_state == "active" and variation.sold_out:
+                    variation.sales_state = "sold_out"
+
+                if variation.sales_state == "active" and variation.available_until:
+                    variation.sales_date_display = format_variation_sales_date(
+                        variation.available_until, event_tz, until=True, include_year=include_year
+                    )
+                elif variation.sales_state == "upcoming" and variation.available_from:
+                    variation.sales_date_display = format_variation_sales_date(
+                        variation.available_from, event_tz, until=False, include_year=include_year
+                    )
+                else:
+                    variation.sales_date_display = None
+
+                variation.show_original_price = (
+                    variation.original_price is not None and variation.original_price > variation.display_price
+                )
+
+            # Headline range uses current phases (including sold out) and excludes upcoming unless nothing else exists.
+            price_vars = [variation for variation in variations if variation.sales_state != "upcoming"] or variations
+            prices = [variation.display_price for variation in price_vars]
+            product.shop_variations = variations
             product.min_price = min(prices)
             product.max_price = max(prices)
             product.sold_out = all(variation.sold_out for variation in variations)
             product.remaining = None
         else:
+            product.shop_variations = []
             product.remaining = product.remaining_capacity()
             product.sold_out = product.remaining == 0
-    return products
+        visible_products.append(product)
+    return visible_products
 
 
 def group_by_category(products):
@@ -138,7 +193,13 @@ class ShopIndexView(View):
                 messages.error(request, _("One of the selected products is no longer on sale."))
                 return redirect(packages_url(request.event))
             product, variation = item
-            if variation.sold_out:
+            if variation.sales_state == "upcoming":
+                messages.error(
+                    request,
+                    _("{products} is not yet on sale.").format(products=f"{product} – {variation}"),
+                )
+                return redirect(packages_url(request.event))
+            if variation.sold_out or variation.sales_state != "active":
                 messages.error(
                     request,
                     _("{products} is sold out.").format(products=f"{product} – {variation}"),
@@ -218,7 +279,7 @@ class ShopCheckoutMixin:
             variation.pk: variation
             for variation in ExhibitionProductVariation.objects.filter(
                 product__event=self.request.event, pk__in=variation_pks, active=True
-            )
+            ).select_related("product")
         }
         resolved = []
         for product, variation_id in zip(self.products, variation_ids, strict=False):
@@ -366,15 +427,16 @@ class ShopCheckoutMixin:
         if None in self.products:
             messages.error(request, _("One of the selected products is no longer on sale."))
             return redirect(packages_url(request.event))
+        now_dt = timezone.now()
         for product, variation_id, variation in zip(
             self.products, self._recorded_variation_ids, self.variations, strict=False
         ):
             if not product:
                 continue
-            if variation_id is not None and (variation is None or not variation.active):
+            if variation_id is not None and (variation is None or not variation.is_available(now_dt)):
                 messages.error(request, _("One of the selected product variations is no longer available."))
                 return redirect(packages_url(request.event))
-            if product.has_variations and (variation is None or not variation.active):
+            if product.has_variations and (variation is None or not variation.is_available(now_dt)):
                 messages.error(
                     request,
                     _("Please choose a variation for {product}.").format(product=product),

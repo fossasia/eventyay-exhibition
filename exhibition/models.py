@@ -1548,6 +1548,16 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    start_next_variation_on_sellout = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Start the next variation as soon as the current one sells out"),
+        help_text=_(
+            "If this is checked and variations have sales periods, the next variation "
+            "(by position) goes on sale immediately when the previous one is sold out, "
+            'even before its "Available from" date.'
+        ),
+    )
 
     class Meta:
         verbose_name = _("Exhibition product")
@@ -1642,6 +1652,32 @@ class ExhibitionProductVariation(models.Model):
         help_text=_("Leave empty to use the product's price."),
         validators=[MinValueValidator(Decimal("0.00"))],
     )
+    original_price = models.DecimalField(
+        verbose_name=_("Original price"),
+        blank=True,
+        null=True,
+        max_digits=13,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+        help_text=_(
+            "If set, this will be displayed next to the current price to show that the current price is a "
+            "discounted one. This is just a cosmetic setting and will not actually impact pricing."
+        ),
+    )
+    available_from = models.DateTimeField(
+        verbose_name=_("Available from"),
+        null=True,
+        blank=True,
+        help_text=_("When this variation goes on sale. Leave empty to use the product's sales start."),
+    )
+    available_until = models.DateTimeField(
+        verbose_name=_("Available until"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "After this time the variation can no longer be bought. Leave empty to use the product's sales end."
+        ),
+    )
 
     class Meta:
         verbose_name = _("Exhibition product variation")
@@ -1655,6 +1691,47 @@ class ExhibitionProductVariation(models.Model):
     @property
     def display_price(self):
         return self.price if self.price is not None else self.product.price
+
+    def _previous_active_variation(self):
+        """Return the previous active variation of the same product by position, if any."""
+        siblings = getattr(self.product, "_prefetched_objects_cache", {}).get("variations")
+        if siblings is not None:
+            previous = None
+            for variation in sorted(siblings, key=lambda v: (v.position, v.pk or 0)):
+                if variation.pk == self.pk:
+                    return previous
+                if variation.active:
+                    previous = variation
+            return None
+        return (
+            self.product.variations.filter(active=True)
+            .filter(Q(position__lt=self.position) | Q(position=self.position, pk__lt=self.pk))
+            .order_by("-position", "-pk")
+            .first()
+        )
+
+    def _opened_early_by_sellout(self):
+        if not self.product.start_next_variation_on_sellout:
+            return False
+        previous = self._previous_active_variation()
+        if previous is None:
+            return False
+        return previous.remaining_capacity() == 0
+
+    def is_available_by_time(self, now_dt=None):
+        """Whether this variation is inside its sales period (or opened early on previous sellout)."""
+        now_dt = now_dt or timezone.now()
+        if self.available_until and self.available_until < now_dt:
+            return False
+        if self.available_from and self.available_from > now_dt:
+            return self._opened_early_by_sellout()
+        return True
+
+    def is_available(self, now_dt=None):
+        """Whether this variation is active and currently open for sale."""
+        if not self.active:
+            return False
+        return self.is_available_by_time(now_dt)
 
     def remaining_capacity(self):
         """How many more of this variation can be sold, or None when nothing limits it."""
