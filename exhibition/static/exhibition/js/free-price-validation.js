@@ -17,12 +17,14 @@ const validatePriceInput = (input) => {
     const value = Number(raw)
 
     let message = ''
-    if (input.validity.badInput || raw === '' || !Number.isFinite(value)) {
-        message = input.dataset.invalidError || ''
-    } else if (minVal !== null && Number.isFinite(minVal) && value < minVal) {
-        message = input.dataset.minError || ''
-    } else if (maxVal !== null && Number.isFinite(maxVal) && value > maxVal) {
-        message = input.dataset.maxError || ''
+    if (!input.disabled) {
+        if (input.validity.badInput || raw === '' || !Number.isFinite(value)) {
+            message = input.dataset.invalidError || ''
+        } else if (minVal !== null && Number.isFinite(minVal) && value < minVal) {
+            message = input.dataset.minError || ''
+        } else if (maxVal !== null && Number.isFinite(maxVal) && value > maxVal) {
+            message = input.dataset.maxError || ''
+        }
     }
 
     if (message) {
@@ -45,6 +47,9 @@ if (packagesForm) {
 
     const priceInputs = packagesForm.querySelectorAll('.input-product-price')
     for (const input of priceInputs) {
+        if (input.disabled) {
+            continue
+        }
         validatePriceInput(input)
         input.addEventListener('input', () => validatePriceInput(input))
         input.addEventListener('change', () => validatePriceInput(input))
@@ -60,7 +65,7 @@ if (packagesForm) {
         for (const row of rows) {
             const checkbox = row.querySelector('input[type="checkbox"][name="product"]')
             const input = row.querySelector('.input-product-price')
-            if (!input || (checkbox && !checkbox.checked)) {
+            if (!input || input.disabled || !checkbox || !checkbox.checked) {
                 continue
             }
             if (!validatePriceInput(input) && !firstInvalid) {
