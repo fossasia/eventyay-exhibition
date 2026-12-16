@@ -857,9 +857,9 @@ def organizations_with_unused_vouchers(event, organization_type="", sponsor_grou
     )
 
 
-def compose_role(state, organization_type="", sponsor_group=None):
+def compose_role(states, organization_type="", sponsor_group=None):
     """Queue role for composed emails that are checked again when sent, carrying the filters they were sent with."""
-    if state != VOUCHERS_NOT_ALL_USED:
+    if VOUCHERS_NOT_ALL_USED not in (states or ()):
         return ""
     group_pk = getattr(sponsor_group, "pk", sponsor_group) or ""
     return f"{VOUCHERS_NOT_ALL_USED}:{organization_type or ''}:{group_pk}"
@@ -889,7 +889,7 @@ def still_in_compose_group(queued):
     return any((organization.recipient_email or "").strip().lower() == to_email for organization in candidates)
 
 
-def resolve_compose_recipients(event, *, organizations=(), state="", organization_type="", sponsor_group=None):
+def resolve_compose_recipients(event, *, organizations=(), states=(), organization_type="", sponsor_group=None):
     """Applications and profiles a composed email goes to: the chosen organizations, else everyone matching the filters.
 
     ``organizations`` holds the compose form's choice values, ``request-<pk>`` and ``profile-<pk>``.
@@ -904,14 +904,22 @@ def resolve_compose_recipients(event, *, organizations=(), state="", organizatio
         exhibition_requests = compose_recipients(event).filter(pk__in=chosen(REQUEST_CHOICE_PREFIX))
         profiles = organizer_created_profiles(event).filter(pk__in=chosen(PROFILE_CHOICE_PREFIX))
         return exhibition_requests, profiles
-    if state == VOUCHERS_NOT_ALL_USED:
+    request_states = [state for state in states or () if state != VOUCHERS_NOT_ALL_USED]
+    if len(request_states) != len(states or ()):
         profiles = organizations_with_unused_vouchers(
             event, organization_type=organization_type, sponsor_group=sponsor_group
         ).prefetch_related("source_requests__user")
-        return compose_recipients(event).none(), profiles
+        exhibition_requests = (
+            compose_recipients(
+                event, states=request_states, organization_type=organization_type, sponsor_group=sponsor_group
+            )
+            if request_states
+            else compose_recipients(event).none()
+        )
+        return exhibition_requests, profiles
     exhibition_requests = compose_recipients(
         event,
-        states=[state] if state else None,
+        states=states,
         organization_type=organization_type,
         sponsor_group=sponsor_group,
     )
@@ -990,7 +998,7 @@ def queue_compose_emails(
         queued = ExhibitionEmailQueue.objects.create(
             event=event,
             batch=batch,
-            role=role,
+            role=role if "exhibitor" in link else "",
             to_email=to_email,
             subject=_render(subject, context, locale),
             body=_render(body, context, locale),
