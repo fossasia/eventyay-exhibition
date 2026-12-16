@@ -80,12 +80,11 @@ def public_exhibitors_queryset(event, *, include_unpublished=False) -> QuerySet[
     from .models import ExhibitorInfo
 
     has_logo = Q(logo__isnull=False) & ~Q(logo="")
-    has_banner = Q(banner__isnull=False) & ~Q(banner="")
     queryset = ExhibitorInfo.objects.filter(event=event, is_exhibitor=True, active=True)
     if not include_unpublished:
         queryset = queryset.filter(published=True)
     return (
-        queryset.filter(has_logo, has_banner)
+        queryset.filter(has_logo)
         .prefetch_related("social_links", "extra_links")
         .order_by("exhibitor_position", "name", "pk")
     )
