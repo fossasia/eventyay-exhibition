@@ -18,7 +18,7 @@ def states_to_state(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0040_exhibitionproduct_require_approval"),
+        ("exhibition", "0041_banner_field_optional"),
     ]
 
     operations = [
