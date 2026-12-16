@@ -9,6 +9,13 @@
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-call.css' %}">
 {% endblock %}
 
+{% block scripts %}
+    {{ block.super }}
+    {% if products_by_category %}
+        <script type="module" src="{% static 'exhibition/js/free-price-validation.js' %}"></script>
+    {% endif %}
+{% endblock %}
+
 {% block call_content %}
     {% if show_call %}
         {% trans "Call for Exhibitors" as default_headline %}

@@ -56,13 +56,19 @@
                                    id="price-exhibition-product-{{ product.pk }}"
                                    {% if product.sold_out %}disabled{% endif %}
                                    min="{{ product.effective_min_price|money_numberfield:event.currency }}"
-                                   {% if product.free_price_max is not None %}max="{{ product.free_price_max|money_numberfield:event.currency }}"{% endif %}
+                                   data-min-error="{% blocktrans trimmed with min=product.effective_min_price|money:event.currency %}Please enter at least {{ min }}.{% endblocktrans %}"
+                                   {% if product.free_price_max is not None %}
+                                       max="{{ product.free_price_max|money_numberfield:event.currency }}"
+                                       data-max-error="{% blocktrans trimmed with max=product.free_price_max|money:event.currency %}Please enter at most {{ max }}.{% endblocktrans %}"
+                                   {% endif %}
+                                   data-invalid-error="{% trans 'Please enter a valid amount.' %}"
+                                   aria-describedby="price-range-exhibition-product-{{ product.pk }} price-error-exhibition-product-{{ product.pk }}"
                                    name="price_{{ product.pk }}"
                                    title="{% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}"
                                    step="any"
                                    value="{{ product.initial_price|default_if_none:product.effective_min_price|money_numberfield:event.currency }}">
                         </div>
-                        <small class="text-muted">
+                        <small id="price-range-exhibition-product-{{ product.pk }}" class="text-muted">
                             {% if product.free_price_max is not None %}
                                 {% blocktrans trimmed with min=product.effective_min_price|money:event.currency max=product.free_price_max|money:event.currency %}
                                     ({{ min }} – {{ max }})
@@ -73,6 +79,11 @@
                                 {% endblocktrans %}
                             {% endif %}
                         </small>
+                        <div id="price-error-exhibition-product-{{ product.pk }}"
+                             class="help-block text-danger free-price-error"
+                             role="alert"
+                             aria-live="polite"
+                             hidden></div>
                     {% elif product.price %}
                         {{ product.price|money:event.currency }}
                     {% else %}

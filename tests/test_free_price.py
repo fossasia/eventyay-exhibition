@@ -196,6 +196,8 @@ def test_public_checkout_free_price_validation_order_and_emails(event, django_ca
     assert f'name="price_{product.pk}"' in call_html
     assert 'min="60.00"' in call_html
     assert 'max="200.00"' in call_html
+    assert f'id="price-error-exhibition-product-{product.pk}"' in call_html
+    assert "free-price-validation.js" in call_html
 
     for bad_val in ("59.99", "200.01", "-10", "not-a-number"):
         bad_resp = client.post(
