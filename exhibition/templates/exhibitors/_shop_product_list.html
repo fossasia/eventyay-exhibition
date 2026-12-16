@@ -46,7 +46,34 @@
                     </div>
                 </div>
                 <div class="col-md-2 col-xs-6 price">
-                    {% if product.price %}
+                    {% if product.free_price %}
+                        <div class="input-group input-group-price">
+                            <label class="sr-only" for="price-exhibition-product-{{ product.pk }}">
+                                {% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}
+                            </label>
+                            <span class="input-group-addon">{{ event.currency }}</span>
+                            <input type="number" class="form-control input-product-price" placeholder="0"
+                                   id="price-exhibition-product-{{ product.pk }}"
+                                   {% if product.sold_out %}disabled{% endif %}
+                                   min="{{ product.effective_min_price|money_numberfield:event.currency }}"
+                                   {% if product.free_price_max is not None %}max="{{ product.free_price_max|money_numberfield:event.currency }}"{% endif %}
+                                   name="price_{{ product.pk }}"
+                                   title="{% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}"
+                                   step="any"
+                                   value="{{ product.initial_price|default_if_none:product.effective_min_price|money_numberfield:event.currency }}">
+                        </div>
+                        <small class="text-muted">
+                            {% if product.free_price_max is not None %}
+                                {% blocktrans trimmed with min=product.effective_min_price|money:event.currency max=product.free_price_max|money:event.currency %}
+                                    ({{ min }} – {{ max }})
+                                {% endblocktrans %}
+                            {% else %}
+                                {% blocktrans trimmed with min=product.effective_min_price|money:event.currency %}
+                                    (min. {{ min }})
+                                {% endblocktrans %}
+                            {% endif %}
+                        </small>
+                    {% elif product.price %}
                         {{ product.price|money:event.currency }}
                     {% else %}
                         {% trans "FREE" context "price" %}

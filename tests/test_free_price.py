@@ -1,0 +1,306 @@
+from decimal import Decimal
+
+import pytest
+from django.core import mail
+from django.test import Client, override_settings
+from django.urls import reverse
+from django_scopes import scopes_disabled
+from eventyay.base.models.auth import User
+
+from exhibition.models import (
+    ExhibitionOrder,
+    ExhibitionProduct,
+    ExhibitionProductAddOn,
+    ExhibitionProductCategory,
+)
+from exhibition.orders import (
+    ExhibitionOrderError,
+    paid_products_lack_payment_method,
+    place_exhibition_order,
+)
+from exhibition.shop import checkout_session_key
+
+CUSTOMER_DATA = {
+    "organization_name": "Acme Inc",
+    "name": "Ada Lovelace",
+    "email": "ada@example.com",
+}
+
+
+def _product(event, name="Supporter Booth", price="50.00", **kwargs):
+    return ExhibitionProduct.objects.create(event=event, name={"en": name}, price=Decimal(price), **kwargs)
+
+
+def _enable_plugin(event, *, manual_payment=True):
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        if manual_payment:
+            event.settings.set("payment_manual__enabled", True)
+
+
+def _organizer_client(event):
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        user = User.objects.create_user(
+            email="organizer@example.com", password="secret", fullname="Organizer", locale="en"
+        )
+        team = event.organizer.teams.create(name="Organizers", all_events=True, can_change_event_settings=True)
+        team.members.add(user)
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+def _url(event, name, **kwargs):
+    return reverse(
+        f"plugins:exhibition:{name}",
+        kwargs={"organizer": event.organizer.slug, "event": event.slug, **kwargs},
+    )
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_organizer_can_enable_free_price_and_validate_bounds(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, price="100.00")
+
+    base_data = {
+        "name_0": "Supporter Booth",
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "100.00",
+        "free_price": "on",
+        "free_price_min": "120.00",
+        "free_price_max": "250.00",
+        "active": "on",
+    }
+
+    bad_max_below_price = {**base_data, "free_price_min": "", "free_price_max": "80.00"}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), bad_max_below_price)
+    assert resp.status_code == 200
+    assert "Maximum price must be greater than or equal to the effective minimum" in resp.content.decode()
+
+    bad_max_below_min = {**base_data, "free_price_min": "150.00", "free_price_max": "130.00"}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), bad_max_below_min)
+    assert resp.status_code == 200
+    assert "Maximum price must be greater than or equal to the effective minimum" in resp.content.decode()
+
+    negative_min = {**base_data, "free_price_min": "-5.00"}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), negative_min)
+    assert resp.status_code == 200
+    assert "The minimum price must not be negative." in resp.content.decode()
+
+    ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
+    assert ok_resp.status_code == 302
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.free_price is True
+        assert product.free_price_min == Decimal("120.00")
+        assert product.free_price_max == Decimal("250.00")
+        assert product.effective_min_price == Decimal("120.00")
+
+    # Turning free_price off clears stored min/max bounds.
+    disable_data = {**base_data}
+    disable_data.pop("free_price")
+    disable_resp = client.post(_url(event, "products.edit", pk=product.pk), disable_data)
+    assert disable_resp.status_code == 302
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.free_price is False
+        assert product.free_price_min is None
+        assert product.free_price_max is None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_addon_products_cannot_use_free_price_input(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        addon_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
+        regular_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Packages"}, is_addon=False)
+        addon_prod = _product(event, "Extra Badge", price="20.00", category=addon_cat)
+        _product(event, "Sponsor Tier", price="100.00", category=regular_cat, free_price=True)
+
+    enable_resp = client.post(
+        _url(event, "products.edit", pk=addon_prod.pk),
+        {
+            "name_0": "Extra Badge",
+            "category": str(addon_cat.pk),
+            "purpose": "sponsorship",
+            "price": "20.00",
+            "free_price": "on",
+            "active": "on",
+        },
+    )
+    assert enable_resp.status_code == 200
+    assert "Add-on products cannot use free price input." in enable_resp.content.decode()
+    with scopes_disabled():
+        addon_prod.refresh_from_db()
+        assert addon_prod.free_price is False
+
+    cat_resp = client.post(
+        _url(event, "products.categories.edit", pk=regular_cat.pk),
+        {"name_0": "Packages", "is_addon": "on"},
+    )
+    assert cat_resp.status_code == 200
+    assert "Categories containing products with free price input cannot be marked as add-on categories." in (
+        cat_resp.content.decode()
+    )
+    with scopes_disabled():
+        regular_cat.refresh_from_db()
+        assert regular_cat.is_addon is False
+
+        # Even if set on DB, add-on checkout uses fixed price and never applies custom free-price amounts.
+        addon_prod.free_price = True
+        addon_prod.save(update_fields=["free_price"])
+        base = _product(event, "Main Stand", price="200.00")
+        rule = ExhibitionProductAddOn.objects.create(
+            base_product=base, addon_category=addon_cat, min_count=0, max_count=1
+        )
+        _enable_plugin(event)
+
+    shop_client = Client()
+    shop_client.post(_url(event, "shop"), {"product": str(base.pk)})
+    addon_resp = shop_client.post(
+        _url(event, "shop.checkout.addons"),
+        {f"addon_0_{rule.pk}": str(addon_prod.pk), f"price_{addon_prod.pk}": "99.00"},
+    )
+    assert addon_resp.status_code == 302
+    assert shop_client.session[checkout_session_key(event)]["addons"] == [
+        {"base_index": 0, "product_id": addon_prod.pk, "price": "20.00", "rule_id": rule.pk}
+    ]
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_public_checkout_free_price_validation_order_and_emails(event, django_capture_on_commit_callbacks):
+    _enable_plugin(event, manual_payment=False)
+    with scopes_disabled():
+        product = _product(
+            event,
+            "Pay What You Want",
+            price="50.00",
+            free_price=True,
+            free_price_min=Decimal("60.00"),
+            free_price_max=Decimal("200.00"),
+        )
+        assert paid_products_lack_payment_method(event) is True
+        event.settings.set("payment_manual__enabled", True)
+        fixed = _product(event, "Fixed Booth", price="300.00", free_price=False)
+
+    client = Client()
+    call_html = client.get(_url(event, "public_call")).content.decode()
+    assert f'name="price_{product.pk}"' in call_html
+    assert 'min="60.00"' in call_html
+    assert 'max="200.00"' in call_html
+
+    for bad_val in ("59.99", "200.01", "-10", "not-a-number"):
+        bad_resp = client.post(
+            _url(event, "shop"),
+            {"product": str(product.pk), f"price_{product.pk}": bad_val},
+        )
+        assert bad_resp.status_code == 302
+        assert bad_resp.url.endswith("#exhibition-packages")
+        assert checkout_session_key(event) not in client.session
+
+    # Tampered price on a fixed-price product is ignored.
+    fixed_resp = client.post(
+        _url(event, "shop"),
+        {"product": str(fixed.pk), f"price_{fixed.pk}": "1.00"},
+    )
+    assert fixed_resp.status_code == 302
+    assert client.session[checkout_session_key(event)]["prices"] == ["300.00"]
+
+    mail.outbox.clear()
+    ok_resp = client.post(
+        _url(event, "shop"),
+        {"product": str(product.pk), f"price_{product.pk}": "125.50"},
+    )
+    assert ok_resp.status_code == 302
+    assert client.session[checkout_session_key(event)]["prices"] == ["125.50"]
+
+    details_resp = client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
+    assert details_resp.status_code == 302
+    assert details_resp.url == _url(event, "shop.checkout.payment")
+
+    confirm_page = client.post(_url(event, "shop.checkout.payment"), {"payment": "manual"})
+    assert confirm_page.status_code == 302
+    confirm_html = client.get(_url(event, "shop.checkout.confirm")).content.decode()
+    assert "125.50" in confirm_html
+
+    with django_capture_on_commit_callbacks(execute=True):
+        place_resp = client.post(_url(event, "shop.checkout.confirm"))
+    assert place_resp.status_code == 302
+
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.total == Decimal("125.50")
+        assert order.positions.get().price == Decimal("125.50")
+
+    order_html = client.get(place_resp.url).content.decode()
+    assert "125.50" in order_html
+    assert len(mail.outbox) == 1
+    assert "125.50" in mail.outbox[0].body
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_free_price_zero_min_and_mid_checkout_bound_change(event):
+    _enable_plugin(event, manual_payment=True)
+    with scopes_disabled():
+        donation = _product(event, "Optional Donation", price="0.00", free_price=True)
+
+    client = Client()
+    assert (
+        client.post(_url(event, "shop"), {"product": str(donation.pk), f"price_{donation.pk}": "0.00"}).status_code
+        == 302
+    )
+    details = client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
+    # 0.00 order skips payment directly to confirmation.
+    assert details.url == _url(event, "shop.checkout.confirm")
+
+    # Organizer raises minimum above the cart's 0.00 mid-checkout.
+    with scopes_disabled():
+        donation.free_price_min = Decimal("25.00")
+        donation.save(update_fields=["free_price_min"])
+
+    confirm_resp = client.get(_url(event, "shop.checkout.confirm"))
+    assert confirm_resp.status_code == 302
+    assert confirm_resp.url.endswith("#exhibition-packages")
+
+
+@pytest.mark.django_db
+def test_place_exhibition_order_rejects_out_of_bounds_free_price(event):
+    _enable_plugin(event, manual_payment=True)
+    with scopes_disabled():
+        product = _product(
+            event,
+            "Bounded Package",
+            price="100.00",
+            free_price=True,
+            free_price_min=Decimal("120.00"),
+            free_price_max=Decimal("200.00"),
+        )
+        for invalid_price in (Decimal("119.99"), Decimal("200.01"), Decimal("NaN"), Decimal("200000000")):
+            with pytest.raises(ExhibitionOrderError):
+                place_exhibition_order(
+                    event,
+                    [product],
+                    prices=[invalid_price],
+                    payment_provider="manual",
+                    **CUSTOMER_DATA,
+                )
+        assert not ExhibitionOrder.objects.filter(event=event).exists()
+
+        order = place_exhibition_order(
+            event,
+            [product],
+            prices=[Decimal("175.00")],
+            payment_provider="manual",
+            **CUSTOMER_DATA,
+        )
+        assert order.total == Decimal("175.00")
+        assert order.positions.get().price == Decimal("175.00")

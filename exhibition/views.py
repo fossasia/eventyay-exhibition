@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
@@ -986,7 +987,19 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
         context["products_by_category"] = group_by_category(self.packages)
-        context["selected"] = {str(pk) for pk in cart.get("products", [])}
+        cart_products = list(cart.get("products") or [])
+        cart_prices = list(cart.get("prices") or [])
+        selected_prices = {}
+        for pk, raw_price in zip(cart_products, cart_prices, strict=False):
+            if raw_price in (None, ""):
+                continue
+            try:
+                selected_prices[pk] = Decimal(str(raw_price))
+            except (InvalidOperation, ValueError):
+                continue
+        for product in self.packages:
+            product.initial_price = selected_prices.get(product.pk, product.effective_min_price)
+        context["selected"] = {str(pk) for pk in cart_products}
         if self.request.user.is_authenticated:
             context["user_requests"] = ExhibitionRequest.objects.filter(
                 event=self.request.event,
@@ -2083,6 +2096,16 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         ctx["addons_formset"] = self.addons_formset
         return ctx
 
+    def _lock_and_check_addon_free_price(self, form):
+        category = form.cleaned_data.get("category")
+        if not (category and form.cleaned_data.get("free_price")):
+            return True
+        locked_category = ExhibitionProductCategory.objects.select_for_update().filter(pk=category.pk).first()
+        if locked_category and locked_category.is_addon:
+            form.add_error("free_price", _("Add-on products cannot use free price input."))
+            return False
+        return True
+
     def is_valid(self, form):
         if not form.is_valid():
             return False
@@ -2188,14 +2211,20 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
 
     def form_valid(self, form):
         form.instance.event = self.request.event
+        blocked = False
         with transaction.atomic():
-            response = super().form_valid(form)
-            self.save_addons()
-            self.object.log_action(
-                LOG_PRODUCT_ADDED,
-                data={"name": self.object.localized_name},
-                user=self.request.user,
-            )
+            if not self._lock_and_check_addon_free_price(form):
+                blocked = True
+            else:
+                response = super().form_valid(form)
+                self.save_addons()
+                self.object.log_action(
+                    LOG_PRODUCT_ADDED,
+                    data={"name": self.object.localized_name},
+                    user=self.request.user,
+                )
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 
@@ -2209,15 +2238,21 @@ class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
         return self.form_invalid(form)
 
     def form_valid(self, form):
+        blocked = False
         with transaction.atomic():
-            response = super().form_valid(form)
-            self.save_addons()
-            if form.has_changed():
-                self.object.log_action(
-                    LOG_PRODUCT_CHANGED,
-                    data={"changed": form.changed_data},
-                    user=self.request.user,
-                )
+            if not self._lock_and_check_addon_free_price(form):
+                blocked = True
+            else:
+                response = super().form_valid(form)
+                self.save_addons()
+                if form.has_changed():
+                    self.object.log_action(
+                        LOG_PRODUCT_CHANGED,
+                        data={"changed": form.changed_data},
+                        user=self.request.user,
+                    )
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 
@@ -2292,14 +2327,28 @@ class ExhibitionProductCategoryCreateView(ExhibitionProductCategoryFormMixin, Cr
 
 class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, UpdateView):
     def form_valid(self, form):
+        blocked = False
         with transaction.atomic():
-            response = super().form_valid(form)
-            if form.has_changed():
-                self.object.log_action(
-                    LOG_PRODUCT_CATEGORY_CHANGED,
-                    data={"changed": form.changed_data},
-                    user=self.request.user,
+            locked = ExhibitionProductCategory.objects.select_for_update().get(pk=self.object.pk)
+            if (
+                form.cleaned_data.get("is_addon")
+                and ExhibitionProduct.objects.filter(category=locked, free_price=True).exists()
+            ):
+                blocked = True
+                form.add_error(
+                    "is_addon",
+                    _("Categories containing products with free price input cannot be marked as add-on categories."),
                 )
+            else:
+                response = super().form_valid(form)
+                if form.has_changed():
+                    self.object.log_action(
+                        LOG_PRODUCT_CATEGORY_CHANGED,
+                        data={"changed": form.changed_data},
+                        user=self.request.user,
+                    )
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 

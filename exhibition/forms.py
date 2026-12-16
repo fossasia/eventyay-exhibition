@@ -2687,6 +2687,19 @@ class ExhibitionProductCategoryForm(I18nModelForm):
         localized_fields = "__all__"
         fields = ["name", "internal_name", "description", "is_addon"]
 
+    def clean(self):
+        cleaned = super().clean()
+        if (
+            self.instance.pk
+            and cleaned.get("is_addon")
+            and ExhibitionProduct.objects.filter(category=self.instance, free_price=True).exists()
+        ):
+            self.add_error(
+                "is_addon",
+                _("Categories containing products with free price input cannot be marked as add-on categories."),
+            )
+        return cleaned
+
 
 class ExhibitionProductAddOnsFormSet(I18nFormSet):
     title = _("Add-ons")
@@ -2753,6 +2766,55 @@ class ExhibitionProductAddOnForm(I18nModelForm):
         return cleaned
 
 
+def effective_free_price_min(price, free_price_min):
+    """Match checkout pricing: minimum is the higher of product price and configured minimum."""
+    if price is None and free_price_min is None:
+        return None
+    if free_price_min is None:
+        return price
+    if price is None:
+        return free_price_min
+    return max(price, free_price_min)
+
+
+def clean_free_price_bounds(cleaned_data, form=None):
+    """Clear or validate free-price min/max; effective minimum matches checkout pricing."""
+    if not cleaned_data.get("free_price"):
+        cleaned_data["free_price_min"] = None
+        cleaned_data["free_price_max"] = None
+        return
+
+    free_price_min = cleaned_data.get("free_price_min")
+    if free_price_min is not None and free_price_min < 0:
+        msg = _("The minimum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_min", msg)
+        else:
+            raise ValidationError({"free_price_min": msg})
+
+    free_price_max = cleaned_data.get("free_price_max")
+    if free_price_max is not None and free_price_max < 0:
+        msg = _("The maximum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            raise ValidationError({"free_price_max": msg})
+
+    effective_min = effective_free_price_min(
+        cleaned_data.get("price"),
+        cleaned_data.get("free_price_min"),
+    )
+    if effective_min is not None and free_price_max is not None and effective_min > free_price_max:
+        msg = _(
+            "Maximum price must be greater than or equal to the effective minimum "
+            "(the higher of the product price and the minimum price, if set)."
+        )
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            raise ValidationError({"free_price_max": msg})
+
+
 class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
 
@@ -2766,6 +2828,9 @@ class ExhibitionProductForm(I18nModelForm):
             "purpose",
             "includes_booth",
             "price",
+            "free_price",
+            "free_price_min",
+            "free_price_max",
             "active",
             "available_from",
             "available_until",
@@ -2785,6 +2850,8 @@ class ExhibitionProductForm(I18nModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         change_decimal_field(self.fields["price"], self.event.currency)
+        change_decimal_field(self.fields["free_price_min"], self.event.currency)
+        change_decimal_field(self.fields["free_price_max"], self.event.currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -2796,6 +2863,10 @@ class ExhibitionProductForm(I18nModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        category = cleaned_data.get("category")
+        if cleaned_data.get("free_price") and category and category.is_addon:
+            self.add_error("free_price", _("Add-on products cannot use free price input."))
+        clean_free_price_bounds(cleaned_data, form=self)
         available_from = cleaned_data.get("available_from")
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:

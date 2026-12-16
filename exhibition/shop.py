@@ -112,9 +112,21 @@ class ShopIndexView(View):
                 _("{products} is sold out.").format(products=", ".join(str(product) for product in sold_out)),
             )
             return redirect(packages_url(request.event))
+        chosen_prices = []
+        for product in chosen:
+            if product.free_price:
+                raw_price = request.POST.get(f"price_{product.pk}", "")
+                try:
+                    chosen_prices.append(product.resolve_custom_price(raw_price, validate_bounds=True))
+                except ExhibitionOrderError as exc:
+                    messages.error(request, str(exc))
+                    return redirect(packages_url(request.event))
+            else:
+                chosen_prices.append(product.price)
         key = checkout_session_key(request.event)
         cart = request.session.get(key, {})
         cart["products"] = [product.pk for product in chosen]
+        cart["prices"] = [str(unit_price) for unit_price in chosen_prices]
         cart.pop("addons", None)
         request.session[key] = cart
         if any(p.addons.exists() for p in chosen):
@@ -239,16 +251,46 @@ class ShopCheckoutMixin:
         return [p for p in self.products if p] + [prod for _, prod, _ in self.addon_items]
 
     @cached_property
+    def _resolved_prices(self):
+        """Resolve selected product unit prices from the session cart against current bounds."""
+        raw_prices = list(self.cart.get("prices") or [])
+        if len(raw_prices) < len(self.products):
+            raw_prices.extend([None] * (len(self.products) - len(raw_prices)))
+        resolved = []
+        for product, raw_price in zip(self.products, raw_prices, strict=False):
+            if not product:
+                resolved.append(Decimal("0.00"))
+                continue
+            if product.free_price:
+                try:
+                    resolved.append(product.resolve_custom_price(raw_price, validate_bounds=True))
+                except ExhibitionOrderError as exc:
+                    return [], str(exc)
+            else:
+                resolved.append(product.price)
+        return resolved, None
+
+    @cached_property
+    def item_prices(self):
+        prices, error = self._resolved_prices
+        return [] if error else prices
+
+    @property
+    def price_resolve_error(self):
+        return self._resolved_prices[1]
+
+    @cached_property
     def summary_entries(self):
         addons_by_base = defaultdict(list)
         for base_idx, prod, price in self.addon_items:
             addons_by_base[base_idx].append({"product": prod, "price": price})
         entries = []
-        for idx, base_prod in enumerate(self.products):
+        for idx, (base_prod, unit_price) in enumerate(zip(self.products, self.item_prices, strict=False)):
             if base_prod:
                 entries.append(
                     {
                         "product": base_prod,
+                        "price": unit_price,
                         "addons": addons_by_base.get(idx, []),
                     }
                 )
@@ -256,7 +298,7 @@ class ShopCheckoutMixin:
 
     @cached_property
     def total(self):
-        base_total = sum((product.price for product in self.products if product), Decimal("0.00"))
+        base_total = sum(self.item_prices, Decimal("0.00"))
         addons_total = sum((price for _, _, price in self.addon_items), Decimal("0.00"))
         return base_total + addons_total
 
@@ -270,6 +312,9 @@ class ShopCheckoutMixin:
             return redirect(packages_url(request.event))
         if None in self.products:
             messages.error(request, _("One of the selected products is no longer on sale."))
+            return redirect(packages_url(request.event))
+        if self.price_resolve_error:
+            messages.error(request, self.price_resolve_error)
             return redirect(packages_url(request.event))
         return self.check_step() or super().dispatch(request, *args, **kwargs)
 
@@ -654,6 +699,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
             order = place_exhibition_order(
                 request.event,
                 self.products,
+                prices=self.item_prices,
                 addons=self.addon_items,
                 **form.order_details(),
                 order_form=form,

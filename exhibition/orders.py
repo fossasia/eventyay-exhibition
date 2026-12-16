@@ -1,10 +1,12 @@
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from eventyay.base.decimal import round_decimal
 from eventyay.base.templatetags.money import money_filter
 from i18nfield.strings import LazyI18nString
 
@@ -43,9 +45,9 @@ def payment_method_names(event):
 
 
 def paid_products_lack_payment_method(event):
-    """Whether active products with a price are on offer while no usable payment method is enabled."""
-    return ExhibitionProduct.objects.filter(
-        event=event, active=True, price__gt=0
+    """Whether active products with a price or open free price are on offer while no payment method is enabled."""
+    return ExhibitionProduct.objects.filter(event=event, active=True).filter(
+        Q(price__gt=0) | (Q(free_price=True) & (Q(free_price_max__isnull=True) | Q(free_price_max__gt=0)))
     ).exists() and not usable_payment_providers(event)
 
 
@@ -122,6 +124,7 @@ def place_exhibition_order(
     event,
     products,
     *,
+    prices=None,
     addons=None,
     name,
     email,
@@ -144,12 +147,35 @@ def place_exhibition_order(
     if order_form is not None and not order_form.is_valid():
         raise ExhibitionOrderError("The order form has errors.")
 
+    if prices is None:
+        prices = [None] * len(products)
+    else:
+        prices = list(prices)
+    if len(prices) != len(products):
+        raise ExhibitionOrderError("Each product needs a matching price.")
+
     addon_list = list(addons or [])
 
     now = timezone.now()
-    for product in products:
+    resolved_prices = []
+    for product, custom_price in zip(products, prices, strict=True):
         if product.event_id != event.pk or (check_availability and not product.is_available(now)):
             raise ExhibitionOrderError(f"{product} is not on sale.")
+        if check_availability:
+            resolved_prices.append(product.resolve_custom_price(custom_price, validate_bounds=True))
+        elif custom_price is not None and custom_price != "":
+            if not isinstance(custom_price, Decimal):
+                try:
+                    parsed_price = Decimal(str(custom_price).replace(",", ".").strip())
+                except (InvalidOperation, ValueError) as exc:
+                    raise ExhibitionOrderError(_("Please enter a valid price.")) from exc
+            else:
+                parsed_price = custom_price
+            if not parsed_price.is_finite() or parsed_price < 0:
+                raise ExhibitionOrderError(_("Please enter a valid price."))
+            resolved_prices.append(round_decimal(parsed_price, event.currency))
+        else:
+            resolved_prices.append(product.price)
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):
@@ -159,7 +185,7 @@ def place_exhibition_order(
         addon_list = resolve_public_addon_list(products, addon_list)
 
     all_products = products + [p for _base_idx, p, _price in addon_list]
-    base_total = sum((product.price for product in products), Decimal("0.00"))
+    base_total = sum(resolved_prices, Decimal("0.00"))
     addons_total = sum((price for _base_idx, _p, price in addon_list), Decimal("0.00"))
     total = base_total + addons_total
     # Organiser-created paid orders bypass approval; public and unpaid bookings do not.
@@ -194,7 +220,10 @@ def place_exhibition_order(
             ),
         )
         base_positions = ExhibitionOrderPosition.objects.bulk_create(
-            [ExhibitionOrderPosition.for_product(order, product) for product in products]
+            [
+                ExhibitionOrderPosition.for_product(order, product, price=unit_price)
+                for product, unit_price in zip(products, resolved_prices, strict=True)
+            ]
         )
         addon_positions = []
         for a_base_idx, addon_product, price in addon_list:

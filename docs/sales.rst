@@ -21,7 +21,10 @@ Creating products
 Go to **Exhibition → Products** and click **Create a new product**. Each
 product has:
 
-- a name, a description and a price; a price of 0 makes it a free product;
+- a name, a description and a price; a price of 0 makes it a free product.
+  Standalone (non-add-on) products can also enable **Free price input** with an
+  optional **Minimum price** (falling back to the product price when higher)
+  and **Maximum price** so buyers enter what they want to pay;
 - an optional category, which groups products on the public page, for example
   "Sponsorship" and "Exhibition";
 - **Active**, and an optional **Available from** / **Available until** window.
