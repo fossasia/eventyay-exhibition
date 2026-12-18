@@ -1,5 +1,5 @@
 {% load i18n %}
-<tr {% if reorder_enabled and "can_change_event_settings" in request.eventpermset %}dragsort-id="{{ e.id }}"{% endif %}>
+<tr {% if reorder_enabled and "can_change_event_settings" in request.eventpermset %}dragsort-id="{{ e.id }}"{% endif %} draggable="false">
     {% if "can_change_event_settings" in request.eventpermset %}
         <td class="organization-select-col">
             <input type="checkbox" value="{{ e.id }}" data-organization-checkbox aria-label="{% blocktrans trimmed with name=e.name %}Select {{ name }}{% endblocktrans %}">
@@ -78,9 +78,8 @@
             {% endif %}
             <a href="{% url "plugins:exhibition:delete" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-delete btn-danger btn-sm" title="{% trans "Delete" %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
             {% if reorder_enabled %}
-                <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
-                    <i class="fa fa-arrows"></i>
-                </button>
+                {% trans "Move" as move_label %}
+                {% include "exhibitors/_drag_handle.html" with label=move_label %}
             {% endif %}
         {% endif %}
     </td>
