@@ -32,7 +32,12 @@ product has:
 - a **Product purpose**: *Sponsorship* or *Exhibition*;
 - **Includes exhibition booth**;
 - **Buying this product requires approval**, when only selected buyers should
-  receive the package.
+  receive the package;
+- optional **Variations**, such as booth sizes or package tiers, each with its
+  own name, optional price override, optional **Original price** (shown struck
+  through beside a lower current price), optional **Available from** /
+  **Available until** sales window, and active flag, plus a product-level
+  option to start the next variation as soon as the previous one sells out.
 
 Exhibition products always include a booth. Sponsorship products include a
 booth by default, because most sponsorship packages come with a stand. Turn
@@ -46,6 +51,23 @@ not confirmed automatically either. Approving a paid order starts the usual
 payment term; approving a free order confirms it immediately. Denying the
 order cancels it and emails the buyer. Orders you create yourself as an
 organiser and mark as already paid skip this approval step.
+
+When a product has active variations, buyers must pick one variation on the
+public page. The variation price is used when set; otherwise the product price
+applies. Quotas can include specific variations as well as whole products
+without variations: a sale of a variation counts against quotas that list that
+variation, and a sale of a product without variations counts against quotas
+that list that product. Ended variations are hidden on the public page, upcoming
+variations show their start date without a selection control, and active
+variations with an end date display an **On sale until** badge. When
+**Show variations of a product expanded by default** is off in event settings,
+the collapsed product header displays the price range across current active and
+sold-out variations.
+
+Products and variations that are not on any quota can be sold without limit.
+Such a variation therefore never sells out, so it never opens the next variation
+early when **Start the next variation as soon as the current one sells out** is
+on.
 
 What a paid order turns the buyer into:
 
@@ -67,7 +89,8 @@ Go to **Exhibition → Products → Quotas** and create a quota:
    for an unlimited quota.
 3. Tick **Booth capacity**. A booth capacity quota only accepts products that
    include a booth.
-4. Select every product that takes a booth from this space.
+4. Select every product without variations that takes a booth from this space,
+   and every variation of a booth product that should count against it.
 
 Pending and paid orders take up a place. When an order is cancelled or
 expires, its place is free again. Once a quota is full, its products show as
