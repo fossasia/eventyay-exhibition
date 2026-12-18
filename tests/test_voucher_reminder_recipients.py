@@ -90,7 +90,7 @@ def _use(voucher):
 
 def _group_names(event, **filters):
     exhibition_requests, profiles = mail_helpers.resolve_compose_recipients(
-        event, state=mail_helpers.VOUCHERS_NOT_ALL_USED, **filters
+        event, states=[mail_helpers.VOUCHERS_NOT_ALL_USED], **filters
     )
     assert not exhibition_requests.exists()
     return sorted(str(profile.name) for profile in profiles)
@@ -139,7 +139,7 @@ def test_option_is_offered_only_when_the_event_uses_vouchers(mail_event):
 
         def offered():
             form = ExhibitionComposeForm(event=mail_event)
-            return mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["state"].choices)
+            return mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["states"].choices)
 
         assert not offered()
         _vouchers(mail_event, _organization(mail_event, "Allocated"), 1, emailed=False)
@@ -154,7 +154,7 @@ def test_scheduled_email_is_dropped_once_all_vouchers_are_used(mail_event):
         organization = _organization(mail_event, "Acme")
         vouchers = _vouchers(mail_event, organization, 1)
         _requests, profiles = mail_helpers.resolve_compose_recipients(
-            mail_event, state=mail_helpers.VOUCHERS_NOT_ALL_USED
+            mail_event, states=[mail_helpers.VOUCHERS_NOT_ALL_USED]
         )
         (queued,) = mail_helpers.queue_compose_emails(
             mail_event,
@@ -163,7 +163,7 @@ def test_scheduled_email_is_dropped_once_all_vouchers_are_used(mail_event):
             "Please use your vouchers",
             exhibitors=profiles,
             scheduled_at=now() + timedelta(hours=1),
-            role=mail_helpers.compose_role(mail_helpers.VOUCHERS_NOT_ALL_USED),
+            role=mail_helpers.compose_role([mail_helpers.VOUCHERS_NOT_ALL_USED]),
         )
         _use(vouchers[0])
 
@@ -210,13 +210,13 @@ def test_lists_label_the_group_and_drafts_keep_it(mail_event):
             role=mail_helpers.VOUCHERS_NOT_ALL_USED,
         )
         draft = ExhibitionEmailDraft(event=mail_event)
-        draft.fill_from_form({"state": mail_helpers.VOUCHERS_NOT_ALL_USED, "subject": "Reminder"})
+        draft.fill_from_form({"states": [mail_helpers.VOUCHERS_NOT_ALL_USED], "subject": "Reminder"})
         draft.save()
         draft.refresh_from_db()
 
     (entry,) = group_email_entries(queued)
     assert str(entry["group_label"]) == "Vouchers not all used"
-    assert draft.form_initial()["state"] == mail_helpers.VOUCHERS_NOT_ALL_USED
+    assert draft.form_initial()["states"] == [mail_helpers.VOUCHERS_NOT_ALL_USED]
 
 
 def _scheduled_reminder(event, organizations, **filters):
@@ -227,7 +227,7 @@ def _scheduled_reminder(event, organizations, **filters):
         "Please use your vouchers",
         exhibitors=organizations,
         scheduled_at=now() + timedelta(hours=1),
-        role=mail_helpers.compose_role(mail_helpers.VOUCHERS_NOT_ALL_USED, **filters),
+        role=mail_helpers.compose_role([mail_helpers.VOUCHERS_NOT_ALL_USED], **filters),
     )
 
 
@@ -284,9 +284,9 @@ def test_reminder_matches_a_stored_address_with_spaces_and_capitals(mail_event):
 @pytest.mark.django_db
 def test_reopened_draft_keeps_the_group_after_vouchers_stop_being_used(mail_event):
     with scopes_disabled():
-        form = ExhibitionComposeForm(event=mail_event, initial={"state": mail_helpers.VOUCHERS_NOT_ALL_USED})
+        form = ExhibitionComposeForm(event=mail_event, initial={"states": [mail_helpers.VOUCHERS_NOT_ALL_USED]})
 
-    assert mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["state"].choices)
+    assert mail_helpers.VOUCHERS_NOT_ALL_USED in dict(form.fields["states"].choices)
 
 
 def _list_html(event, view_class, url_name):
@@ -319,7 +319,7 @@ def test_outbox_and_sent_lists_show_the_group_label(mail_event):
                 "Body",
                 exhibitors=[delivered],
                 send_now=True,
-                role=mail_helpers.compose_role(mail_helpers.VOUCHERS_NOT_ALL_USED),
+                role=mail_helpers.compose_role([mail_helpers.VOUCHERS_NOT_ALL_USED]),
             )
 
     assert "Vouchers not all used" in _list_html(mail_event, EmailOutboxListView, "email.outbox")
@@ -340,7 +340,7 @@ def test_reminder_uses_the_source_applications_placeholders_and_locale(mail_even
             approved_exhibitor=organization,
         )
         _requests, profiles = mail_helpers.resolve_compose_recipients(
-            mail_event, state=mail_helpers.VOUCHERS_NOT_ALL_USED
+            mail_event, states=[mail_helpers.VOUCHERS_NOT_ALL_USED]
         )
         (queued,) = mail_helpers.queue_compose_emails(
             mail_event, [], "Reminder", "Code {request_code}", exhibitors=profiles
@@ -390,10 +390,10 @@ def test_recipient_preview_lists_exactly_the_group(mail_event):
             event=mail_event, user=applicant, name="Applicant", state=ExhibitionRequestState.ACCEPTED
         )
 
-        group = _preview(mail_event, {"state": mail_helpers.VOUCHERS_NOT_ALL_USED})
+        group = _preview(mail_event, {"states": [mail_helpers.VOUCHERS_NOT_ALL_USED]})
         picked = _preview(
             mail_event,
-            {"state": mail_helpers.VOUCHERS_NOT_ALL_USED, "organizations": [f"profile-{outside.pk}"]},
+            {"states": [mail_helpers.VOUCHERS_NOT_ALL_USED], "organizations": [f"profile-{outside.pk}"]},
         )
 
     assert group == {"count": 1, "recipients": [{"name": "Inside", "email": "inside@example.com"}]}
@@ -416,7 +416,7 @@ def test_send_now_reports_reminders_dropped_at_send_time(mail_event):
                 "Body",
                 exhibitors=[organization],
                 send_now=True,
-                role=mail_helpers.compose_role(mail_helpers.VOUCHERS_NOT_ALL_USED),
+                role=mail_helpers.compose_role([mail_helpers.VOUCHERS_NOT_ALL_USED]),
                 dropped=dropped,
             )
 
