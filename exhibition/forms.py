@@ -84,6 +84,7 @@ from .models import (
     ExhibitionRequestExtraLink,
     ExhibitionRequestSocialLink,
     ExhibitionRequestState,
+    ExhibitionWaitingListEntry,
     ExhibitorExtraLink,
     ExhibitorGroup,
     ExhibitorInfo,
@@ -2886,6 +2887,7 @@ class ExhibitionProductForm(I18nModelForm):
             "available_from",
             "available_until",
             "require_approval",
+            "allow_waitinglist",
             "start_next_variation_on_sellout",
         ]
         field_classes = {
@@ -2939,6 +2941,34 @@ class ExhibitionProductForm(I18nModelForm):
                     ),
                 )
         return cleaned_data
+
+
+class ExhibitionWaitingListForm(forms.ModelForm):
+    class Meta:
+        model = ExhibitionWaitingListEntry
+        fields = ("name", "email")
+
+    def __init__(self, *args, **kwargs):
+        self.event = kwargs.pop("event")
+        super().__init__(*args, **kwargs)
+        self.fields["name"].required = False
+        self.fields["email"].widget.attrs["placeholder"] = _("you@example.com")
+
+    def clean(self):
+        cleaned = super().clean()
+        email = cleaned.get("email")
+        if email and self.instance.product_id:
+            try:
+                ExhibitionWaitingListEntry.clean_duplicate(email, self.instance.product, self.instance.pk)
+            except ValidationError as exc:
+                self.add_error("email", exc)
+        return cleaned
+
+
+class ExhibitionWaitingListSettingsForm(forms.ModelForm):
+    class Meta:
+        model = ExhibitorSettings
+        fields = ("waiting_list_enabled", "waiting_list_auto", "waiting_list_hours")
 
 
 class ExhibitionOrderMarkPaidForm(forms.Form):
