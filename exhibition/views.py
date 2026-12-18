@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
@@ -990,16 +991,26 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
         context["products_by_category"] = group_by_category(self.packages)
-        cart_products = list(cart.get("products", []))
+        cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])
         if len(cart_variations) < len(cart_products):
             cart_variations.extend([None] * (len(cart_products) - len(cart_variations)))
+        cart_prices = list(cart.get("prices") or [])
+        selected_prices = {}
+        for pk, raw_price in zip(cart_products, cart_prices, strict=False):
+            if raw_price in (None, ""):
+                continue
+            try:
+                selected_prices[pk] = Decimal(str(raw_price))
+            except (InvalidOperation, ValueError):
+                continue
         context["selected"] = {
             str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
         }
         selected_variations = {str(pk) for pk in cart_variations if pk}
         context["selected_variations"] = selected_variations
         for product in self.packages:
+            product.initial_price = selected_prices.get(product.pk, product.effective_min_price)
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )
@@ -2132,6 +2143,16 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         ctx["variations_formset"] = self.variations_formset
         return ctx
 
+    def _lock_and_check_addon_free_price(self, form):
+        category = form.cleaned_data.get("category")
+        if not (category and form.cleaned_data.get("free_price")):
+            return True
+        locked_category = ExhibitionProductCategory.objects.select_for_update().filter(pk=category.pk).first()
+        if locked_category and locked_category.is_addon:
+            form.add_error("free_price", _("Add-on products cannot use free price input."))
+            return False
+        return True
+
     def _remaining_active_variation_exists(self):
         product = getattr(self, "object", None)
         if "variations-TOTAL_FORMS" not in self.request.POST:
@@ -2158,6 +2179,10 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
             form.add_error("category", _("Add-on products cannot have active variations."))
             return False
         return True
+
+    def _lock_and_check_addon_rules(self, form):
+        free_price_ok = self._lock_and_check_addon_free_price(form)
+        return self._lock_and_check_addon_variations(form) and free_price_ok
 
     def is_valid(self, form):
         if not form.is_valid():
@@ -2288,7 +2313,7 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
         form.instance.event = self.request.event
         blocked = False
         with transaction.atomic():
-            if not self._lock_and_check_addon_variations(form):
+            if not self._lock_and_check_addon_rules(form):
                 blocked = True
             else:
                 response = super().form_valid(form)
@@ -2317,7 +2342,7 @@ class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
         blocked = False
         try:
             with transaction.atomic():
-                if not self._lock_and_check_addon_variations(form):
+                if not self._lock_and_check_addon_rules(form):
                     blocked = True
                 else:
                     response = super().form_valid(form)
@@ -2419,8 +2444,15 @@ class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, Upda
         blocked = False
         with transaction.atomic():
             locked = ExhibitionProductCategory.objects.select_for_update().get(pk=self.object.pk)
+            becoming_addon = form.cleaned_data.get("is_addon")
+            if becoming_addon and ExhibitionProduct.objects.filter(category=locked, free_price=True).exists():
+                blocked = True
+                form.add_error(
+                    "is_addon",
+                    _("Categories containing products with free price input cannot be marked as add-on categories."),
+                )
             if (
-                form.cleaned_data.get("is_addon")
+                becoming_addon
                 and ExhibitionProductVariation.objects.filter(product__category=locked, active=True).exists()
             ):
                 blocked = True
@@ -2428,7 +2460,7 @@ class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, Upda
                     "is_addon",
                     _("Categories containing products with active variations cannot be marked as add-on categories."),
                 )
-            else:
+            if not blocked:
                 response = super().form_valid(form)
                 if form.has_changed():
                     self.object.log_action(
