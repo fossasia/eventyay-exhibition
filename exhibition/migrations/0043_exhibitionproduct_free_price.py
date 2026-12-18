@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0041_banner_field_optional"),
+        ("exhibition", "0042_emaildraft_states"),
     ]
 
     operations = [

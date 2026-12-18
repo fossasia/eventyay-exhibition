@@ -2814,6 +2814,16 @@ def clean_free_price_bounds(cleaned_data, form=None):
         cleaned_data.get("price"),
         cleaned_data.get("free_price_min"),
     )
+    if effective_min is not None and effective_min > ExhibitionProduct.MAX_FREE_PRICE:
+        field = "free_price_min" if free_price_min is not None and free_price_min == effective_min else "price"
+        msg = _("The effective minimum price must not be above %(limit)s, the highest amount checkout accepts.") % {
+            "limit": ExhibitionProduct.MAX_FREE_PRICE
+        }
+        if form is not None:
+            form.add_error(field, msg)
+        else:
+            raise ValidationError({field: msg})
+        return
     if effective_min is not None and free_price_max is not None and effective_min > free_price_max:
         msg = _(
             "Maximum price must be greater than or equal to the effective minimum "

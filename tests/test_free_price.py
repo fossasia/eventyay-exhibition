@@ -93,6 +93,11 @@ def test_organizer_can_enable_free_price_and_validate_bounds(event):
     assert resp.status_code == 200
     assert "The minimum price must not be negative." in resp.content.decode()
 
+    min_above_checkout_limit = {**base_data, "price": "0.00", "free_price_min": "100000001.00", "free_price_max": ""}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), min_above_checkout_limit)
+    assert resp.status_code == 200
+    assert "The effective minimum price must not be above 100000000" in resp.content.decode()
+
     ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
     assert ok_resp.status_code == 302
     with scopes_disabled():
