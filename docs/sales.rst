@@ -115,7 +115,7 @@ Buyers enter their email and get a confirmation on the page. Organizers can
 list, reorder, delete, or manually send invites from the waiting-list page.
 An invite reserves capacity (like a ticket waiting-list voucher). Redeeming
 it starts checkout with that package; expired invites return capacity to the
-pool.
+pool. The waiting list is only offered for products without variations.
 
 The order form
 --------------
