@@ -12,7 +12,7 @@ from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.core.validators import FileExtensionValidator
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max, OuterRef
 from django.forms import inlineformset_factory
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -75,6 +75,7 @@ from .models import (
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
     ExhibitionProductPurpose,
+    ExhibitionProductVariation,
     ExhibitionQuestion,
     ExhibitionQuestionOption,
     ExhibitionQuestionVariant,
@@ -2697,6 +2698,111 @@ class ExhibitionProductCategoryForm(I18nModelForm):
         localized_fields = "__all__"
         fields = ["name", "internal_name", "description", "is_addon"]
 
+    def clean(self):
+        cleaned = super().clean()
+        if (
+            self.instance.pk
+            and cleaned.get("is_addon")
+            and ExhibitionProductVariation.objects.filter(product__category=self.instance, active=True).exists()
+        ):
+            self.add_error(
+                "is_addon",
+                _("Categories containing products with active variations cannot be marked as add-on categories."),
+            )
+        return cleaned
+
+
+class ExhibitionProductVariationsFormSet(I18nFormSet):
+    title = _("Variations")
+
+    def __init__(self, *args, event=None, **kwargs):
+        if event is not None:
+            kwargs["event"] = event
+        super().__init__(*args, **kwargs)
+
+    def _construct_form(self, i, **kwargs):
+        kwargs["event"] = self.event
+        return super()._construct_form(i, **kwargs)
+
+    def _should_delete_form(self, form):
+        should_delete = super()._should_delete_form(form)
+        if should_delete and form.instance.pk and form.instance.order_positions.exists():
+            form._delete_fail = True
+            return False
+        return should_delete
+
+    def clean(self):
+        super().clean()
+        for form in self.forms:
+            if getattr(form, "_delete_fail", False):
+                form.fields["DELETE"].initial = False
+                form.fields["DELETE"].disabled = True
+                raise ValidationError(
+                    _(
+                        'The variation "%(variation)s" cannot be deleted because it has already been ordered. '
+                        "Please set it as inactive instead."
+                    )
+                    % {"variation": form.instance}
+                )
+
+
+class ExhibitionProductVariationForm(I18nModelForm):
+    class Meta:
+        model = ExhibitionProductVariation
+        localized_fields = "__all__"
+        fields = [
+            "value",
+            "active",
+            "price",
+            "original_price",
+            "available_from",
+            "available_until",
+            "description",
+        ]
+        field_classes = {
+            "available_from": SplitDateTimeField,
+            "available_until": SplitDateTimeField,
+        }
+        widgets = {
+            "available_from": SplitDateTimePickerWidget(),
+            "available_until": SplitDateTimePickerWidget(),
+        }
+
+    def __init__(self, *args, event=None, **kwargs):
+        if event is not None:
+            kwargs["event"] = event
+        super().__init__(*args, **kwargs)
+        if self.event:
+            change_decimal_field(self.fields["price"], self.event.currency)
+            change_decimal_field(self.fields["original_price"], self.event.currency)
+            self.fields["available_until"].help_text = _(
+                "After this time the variation can no longer be bought. Event time zone (%(tz)s)."
+            ) % {"tz": self.event.settings.timezone}
+        self.fields["price"].required = False
+        self.fields["original_price"].required = False
+        self.fields["available_from"].required = False
+        self.fields["available_until"].required = False
+
+    def clean_price(self):
+        price = self.cleaned_data.get("price")
+        if price is not None and price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return price
+
+    def clean_original_price(self):
+        original_price = self.cleaned_data.get("original_price")
+        if original_price is not None and original_price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return original_price
+
+    def clean(self):
+        cleaned_data = super().clean()
+        available_from = cleaned_data.get("available_from")
+        available_until = cleaned_data.get("available_until")
+        if available_from and available_until and available_until < available_from:
+            self.add_error("available_until", _("The end of the sales period must be after its start."))
+        return cleaned_data
+
 
 class ExhibitionProductAddOnsFormSet(I18nFormSet):
     title = _("Add-ons")
@@ -2780,6 +2886,7 @@ class ExhibitionProductForm(I18nModelForm):
             "available_from",
             "available_until",
             "require_approval",
+            "start_next_variation_on_sellout",
         ]
         field_classes = {
             "available_from": SplitDateTimeField,
@@ -2814,12 +2921,21 @@ class ExhibitionProductForm(I18nModelForm):
             "includes_booth"
         )
         if drops_booth and self.instance.pk:
-            booth_quotas = list(self.instance.quotas.filter(booth_capacity=True))
+            booth_quotas = {
+                quota.pk: quota
+                for quota in list(self.instance.quotas.filter(booth_capacity=True))
+                + list(
+                    ExhibitionQuota.objects.filter(
+                        booth_capacity=True,
+                        variations__product=self.instance,
+                    )
+                )
+            }
             if booth_quotas:
                 self.add_error(
                     "includes_booth",
                     _("This product is on the booth capacity quota {quotas}. Remove it from there first.").format(
-                        quotas=", ".join(quota.name for quota in booth_quotas)
+                        quotas=", ".join(quota.name for quota in booth_quotas.values())
                     ),
                 )
         return cleaned_data
@@ -2846,14 +2962,47 @@ class ExhibitionOrderProductsForm(forms.Form):
         queryset=ExhibitionProduct.objects.none(),
         widget=forms.CheckboxSelectMultiple,
         label=_("Products"),
+        required=False,
+    )
+    variations = forms.ModelMultipleChoiceField(
+        queryset=ExhibitionProductVariation.objects.none(),
+        widget=forms.CheckboxSelectMultiple,
+        label=_("Variations"),
+        required=False,
+        help_text=_("For products that have variations, select the variation instead of the product."),
     )
 
     def __init__(self, *args, event, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["products"].queryset = ExhibitionProduct.objects.filter(event=event).in_sales_order()
+        self.event = event
+        has_active_variation = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        self.fields["products"].queryset = (
+            ExhibitionProduct.objects.filter(event=event)
+            .annotate(_has_active_variation=Exists(has_active_variation))
+            .filter(_has_active_variation=False)
+            .in_sales_order()
+        )
         self.fields["products"].label_from_instance = lambda product: (
             f"{product} ({money_filter(product.price, event.currency)})"
         )
+        self.fields["variations"].queryset = (
+            ExhibitionProductVariation.objects.filter(product__event=event, active=True)
+            .select_related("product")
+            .order_by("product__position", "product_id", "position", "id")
+        )
+        self.fields["variations"].label_from_instance = lambda variation: (
+            f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})"
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        products = list(cleaned.get("products") or [])
+        variations = list(cleaned.get("variations") or [])
+        if not products and not variations:
+            raise ValidationError(_("Please select at least one product or variation."))
+        cleaned["line_products"] = products + [variation.product for variation in variations]
+        cleaned["line_variations"] = [None] * len(products) + variations
+        return cleaned
 
 
 class ExhibitionOrderBookingForm(forms.Form):
@@ -2899,19 +3048,36 @@ class ExhibitionOrderBookingForm(forms.Form):
 class ExhibitionQuotaForm(I18nModelForm):
     class Meta:
         model = ExhibitionQuota
-        fields = ["name", "size", "booth_capacity", "products"]
+        fields = ["name", "size", "booth_capacity", "products", "variations"]
         widgets = {
             "products": forms.CheckboxSelectMultiple,
+            "variations": forms.CheckboxSelectMultiple,
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["products"].queryset = ExhibitionProduct.objects.filter(event=self.event).in_sales_order()
+        self.fields["variations"].queryset = (
+            ExhibitionProductVariation.objects.filter(product__event=self.event)
+            .select_related("product")
+            .order_by("product__position", "product_id", "position", "id")
+        )
+        self.fields["variations"].label_from_instance = lambda variation: f"{variation.product} – {variation}"
+        self.fields["variations"].help_text = _(
+            "For products with variations, select the variations this quota applies to. "
+            "Products without variations are selected in the products list above."
+        )
 
     def clean(self):
         cleaned_data = super().clean()
         if cleaned_data.get("booth_capacity"):
             without_booth = [product for product in cleaned_data.get("products") or [] if not product.includes_booth]
+            variation_products = [
+                variation.product
+                for variation in cleaned_data.get("variations") or []
+                if not variation.product.includes_booth
+            ]
+            without_booth = list({*without_booth, *variation_products})
             if without_booth:
                 self.add_error(
                     "products",

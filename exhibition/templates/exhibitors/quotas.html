@@ -65,9 +65,13 @@
                             <ul>
                                 {% for product in quota.products.all %}
                                     <li><a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}">{{ product }}</a></li>
-                                {% empty %}
-                                    <li class="text-muted">{% trans "No products" %}</li>
                                 {% endfor %}
+                                {% for variation in quota.variations.all %}
+                                    <li><a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=variation.product_id %}">{{ variation.product }} – {{ variation }}</a></li>
+                                {% endfor %}
+                                {% if not quota.products.all and not quota.variations.all %}
+                                    <li class="text-muted">{% trans "No products" %}</li>
+                                {% endif %}
                             </ul>
                         </td>
                         <td data-label="{% trans 'Total capacity' %}">{% if quota.size is None %}{% trans "Unlimited" %}{% else %}{{ quota.size }}{% endif %}</td>
