@@ -7,7 +7,7 @@ from allauth.account.models import EmailAddress
 from django.contrib.sessions.backends.db import SessionStore
 from django.http import Http404
 from django.test import Client, RequestFactory
-from django.urls import resolve, reverse
+from django.urls import ResolverMatch, resolve, reverse
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
 from eventyay.base.models import Order, OrderPosition, Product, Voucher
@@ -292,11 +292,17 @@ def test_my_exhibitions_empty_state_loads_the_dashboard_styles(event, settings):
 
 
 def _nav_request(url_name, user):
-    path = reverse(url_name)
+    # The optional Business plugin mounts its own routes outside eventyay_admin.
+    if url_name == "plugins:eventyay_business:settings":
+        path = "/admin/global/business/"
+        match = ResolverMatch(None, (), {}, url_name="settings", namespaces=["plugins", "eventyay_business"])
+    else:
+        path = reverse(url_name)
+        match = resolve(path)
     request = RequestFactory().get(path)
     request.user = user
     request.session = SessionStore()
-    request.resolver_match = resolve(path)
+    request.resolver_match = match
     return request
 
 
@@ -319,6 +325,7 @@ def test_my_exhibitions_is_in_the_personal_dashboard_sidebar(event, url_name):
 @pytest.mark.parametrize(
     "url_name",
     [
+        "plugins:eventyay_business:settings",
         "eventyay_admin:admin.dashboard",
         "eventyay_admin:admin.global.settings",
         "eventyay_admin:video_admin:settings",
