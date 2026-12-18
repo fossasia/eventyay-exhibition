@@ -29,6 +29,7 @@ from .models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionProductVariation,
+    ExhibitionQuotaCache,
     ExhibitionQuotaExceeded,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
@@ -51,6 +52,7 @@ def shop_products(event):
         .select_related("category")
         .prefetch_related("variations")
     )
+    quota_cache = ExhibitionQuotaCache(event)
     visible_products = []
     for product in products:
         all_active = [variation for variation in product.variations.all() if variation.active]
@@ -78,10 +80,10 @@ def shop_products(event):
 
             for variation in variations:
                 variation.product = product
-                variation.remaining = variation.remaining_capacity()
+                variation.remaining = variation.remaining_capacity(quota_cache)
                 variation.sold_out = variation.remaining == 0
                 if variation.available_from and variation.available_from > now_dt:
-                    variation.sales_state = "active" if variation._opened_early_by_sellout() else "upcoming"
+                    variation.sales_state = "active" if variation._opened_early_by_sellout(quota_cache) else "upcoming"
                 else:
                     variation.sales_state = "active"
                 if variation.sales_state == "active" and variation.sold_out:
@@ -112,7 +114,7 @@ def shop_products(event):
             product.remaining = None
         else:
             product.shop_variations = []
-            product.remaining = product.remaining_capacity()
+            product.remaining = product.remaining_capacity(quota_cache)
             product.sold_out = product.remaining == 0
         visible_products.append(product)
     return visible_products

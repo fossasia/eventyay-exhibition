@@ -1593,19 +1593,24 @@ class ExhibitionProduct(LoggedModel):
         """Whether the product is on sale, going by its active flag and its availability window."""
         return self.active and self.is_available_by_time(now_dt)
 
-    def remaining_capacity(self):
+    def remaining_capacity(self, quota_cache=None):
         """How many more can be sold going by the product's quotas, or None when nothing limits it.
 
         Products with variations are limited through each variation's quotas instead.
         """
         if self.has_variations:
             return None
+        if quota_cache is not None:
+            return quota_cache.product_remaining(self)
         remaining = [quota.remaining for quota in self.quotas.with_usage() if quota.size is not None]
         return min(remaining) if remaining else None
 
     @property
     def has_variations(self):
         """Whether buyers must pick a variation (only active ones count)."""
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("variations")
+        if prefetched is not None:
+            return any(variation.active for variation in prefetched)
         return self.active_variations().exists()
 
     def active_variations(self):
@@ -1710,13 +1715,13 @@ class ExhibitionProductVariation(models.Model):
             .first()
         )
 
-    def _opened_early_by_sellout(self):
+    def _opened_early_by_sellout(self, quota_cache=None):
         if not self.product.start_next_variation_on_sellout:
             return False
         previous = self._previous_active_variation()
         if previous is None:
             return False
-        return previous.remaining_capacity() == 0
+        return previous.remaining_capacity(quota_cache) == 0
 
     def is_available_by_time(self, now_dt=None):
         """Whether this variation is inside its sales period (or opened early on previous sellout)."""
@@ -1733,8 +1738,10 @@ class ExhibitionProductVariation(models.Model):
             return False
         return self.is_available_by_time(now_dt)
 
-    def remaining_capacity(self):
+    def remaining_capacity(self, quota_cache=None):
         """How many more of this variation can be sold, or None when nothing limits it."""
+        if quota_cache is not None:
+            return quota_cache.variation_remaining(self)
         quotas = (
             ExhibitionQuota.objects.filter(Q(variations=self) | Q(products=self.product_id)).distinct().with_usage()
         )
@@ -2397,6 +2404,36 @@ class ExhibitionQuota(LoggedModel):
 
     def __str__(self):
         return self.name
+
+
+class ExhibitionQuotaCache:
+    """Quota usage for one event, loaded once so a page can check many products and variations."""
+
+    def __init__(self, event):
+        quotas = {quota.pk: quota for quota in ExhibitionQuota.objects.filter(event=event).with_usage()}
+        self._by_product = defaultdict(list)
+        self._by_variation = defaultdict(list)
+        product_links = ExhibitionQuota.products.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, product_id in product_links.values_list("exhibitionquota_id", "exhibitionproduct_id"):
+            self._by_product[product_id].append(quotas[quota_id])
+        variation_links = ExhibitionQuota.variations.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, variation_id in variation_links.values_list(
+            "exhibitionquota_id", "exhibitionproductvariation_id"
+        ):
+            self._by_variation[variation_id].append(quotas[quota_id])
+
+    @staticmethod
+    def _remaining(quotas):
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
+        return min(remaining) if remaining else None
+
+    def product_remaining(self, product):
+        return self._remaining(self._by_product.get(product.pk, ()))
+
+    def variation_remaining(self, variation):
+        quotas = {quota.pk: quota for quota in self._by_product.get(variation.product_id, ())}
+        quotas.update((quota.pk, quota) for quota in self._by_variation.get(variation.pk, ()))
+        return self._remaining(quotas.values())
 
 
 def reserve_quota_capacity(items):

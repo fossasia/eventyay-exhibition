@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from bs4 import BeautifulSoup
+from django.db import connection
 from django.test import Client, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django_scopes import scopes_disabled
@@ -643,6 +645,66 @@ def test_product_quota_limits_new_variations_without_double_counting(event):
                 name="Third",
                 organization_name="Third Org",
             )
+
+
+def _add_phased_product(event, name):
+    product = _product(event, name, start_next_variation_on_sellout=True)
+    early = _variation(product, "Early", position=0)
+    _variation(product, "Regular", position=1, available_from=timezone.now() + timedelta(days=7))
+    quota = ExhibitionQuota.objects.create(event=event, name=f"{name} early", size=1)
+    quota.variations.add(early)
+    plain = _product(event, f"{name} plain")
+    quota.products.add(plain)
+    return early
+
+
+@pytest.mark.django_db
+def test_shop_products_query_count_does_not_grow_with_products(event):
+    with scopes_disabled():
+        _enable_manual_payment(event)
+        first_early = _add_phased_product(event, "Booth 1")
+        place_exhibition_order(
+            event, [first_early.product], variations=[first_early], payment_provider="manual", **CUSTOMER_DATA
+        )
+        shop_products(event)  # warm the event settings cache so both runs below start equal
+
+        with CaptureQueriesContext(connection) as one_product:
+            products = shop_products(event)
+        regular = products[0].shop_variations[1]
+        assert regular.sales_state == "active"
+
+        for number in range(2, 5):
+            _add_phased_product(event, f"Booth {number}")
+        with CaptureQueriesContext(connection) as four_products:
+            products = shop_products(event)
+
+    assert len(products) == 8
+    assert len(four_products.captured_queries) == len(one_product.captured_queries)
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_organizer_lists_show_variations(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, "Booth", price="1234.00")
+        large = _variation(product, "Large")
+        _product(event, "Plain Booth", price="555.00")
+        quota = ExhibitionQuota.objects.create(event=event, name="Large booths", size=3)
+        quota.variations.add(large)
+
+    quota_page = client.get(_url(event, "products.quotas")).content.decode()
+    assert "Booth – Large" in quota_page
+    assert "No products" not in quota_page
+
+    product_rows = {
+        row.find("a").get_text(strip=True): row.get_text(" ", strip=True)
+        for row in BeautifulSoup(client.get(_url(event, "products")).content, "html.parser").select("tbody tr")
+        if row.find("a")
+    }
+    assert "Product with variations" in product_rows["Booth"]
+    assert not re.search(r"1,?234", product_rows["Booth"])
+    assert "555.00" in product_rows["Plain Booth"]
 
 
 @pytest.mark.django_db

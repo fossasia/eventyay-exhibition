@@ -61,6 +61,11 @@ variations with an end date display an **On sale until** badge. When
 the collapsed product header displays the price range across current active and
 sold-out variations.
 
+Products and variations that are not on any quota can be sold without limit.
+Such a variation therefore never sells out, so it never opens the next variation
+early when **Start the next variation as soon as the current one sells out** is
+on.
+
 What a paid order turns the buyer into:
 
 ============================  ===========  ================

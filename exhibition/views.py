@@ -8,7 +8,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Exists, Max, Min, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q
 from django.db.models.deletion import RestrictedError
 from django.forms.models import inlineformset_factory
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse, QueryDict
@@ -2033,6 +2033,10 @@ class ExhibitionProductListView(ExhibitionProductMixin, ClampedPaginationMixin, 
     template_name = "exhibitors/products.html"
     context_object_name = "products"
 
+    def get_queryset(self):
+        active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        return super().get_queryset().annotate(has_active_variations=Exists(active_variations))
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["reorder_enabled"] = not context["is_paginated"]
@@ -2493,7 +2497,20 @@ class ExhibitionQuotaListView(ExhibitionQuotaMixin, ListView):
             super()
             .get_queryset()
             .with_usage()
-            .prefetch_related(Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()))
+            .prefetch_related(
+                Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()),
+                Prefetch(
+                    "variations",
+                    queryset=ExhibitionProductVariation.objects.select_related("product").order_by(
+                        F("product__category__position").asc(nulls_last=True),
+                        "product__category_id",
+                        "product__position",
+                        "product_id",
+                        "position",
+                        "id",
+                    ),
+                ),
+            )
         )
 
 
