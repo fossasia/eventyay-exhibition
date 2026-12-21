@@ -31,6 +31,7 @@ from exhibition.models import (
     ExhibitorSettings,
     ExhibitorVoucher,
 )
+from exhibition.signals import exhibition_nav_global
 from exhibition.utils import (
     build_voucher_redemption_csv,
     exhibitor_login_email,
@@ -337,7 +338,10 @@ def test_my_exhibitions_stays_out_of_the_admin_sidebar(event, url_name):
         _exhibitor, user = _accepted(event)
         user.is_staff = True
         user.save(update_fields=["is_staff"])
-        labels = _labels(get_admin_navigation(_nav_request(url_name, user)))
+        request = _nav_request(url_name, user)
+        # Older core versions merge every nav_global response into the Admin sidebar.
+        assert exhibition_nav_global(sender=request, request=request) == []
+        labels = _labels(get_admin_navigation(request))
 
     assert "Message center" in labels
     assert "My exhibitions" not in labels
