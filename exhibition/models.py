@@ -2,10 +2,11 @@ import os
 import secrets
 import string
 from collections import defaultdict
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator, MaxValueValidator
+from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import Count, F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
@@ -1547,6 +1548,16 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    start_next_variation_on_sellout = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Start the next variation as soon as the current one sells out"),
+        help_text=_(
+            "If this is checked and variations have sales periods, the next variation "
+            "(by position) goes on sale immediately when the previous one is sold out, "
+            'even before its "Available from" date.'
+        ),
+    )
 
     class Meta:
         verbose_name = _("Exhibition product")
@@ -1582,10 +1593,28 @@ class ExhibitionProduct(LoggedModel):
         """Whether the product is on sale, going by its active flag and its availability window."""
         return self.active and self.is_available_by_time(now_dt)
 
-    def remaining_capacity(self):
-        """How many more can be sold going by the product's quotas, or None when nothing limits it."""
+    def remaining_capacity(self, quota_cache=None):
+        """How many more can be sold going by the product's quotas, or None when nothing limits it.
+
+        Products with variations are limited through each variation's quotas instead.
+        """
+        if self.has_variations:
+            return None
+        if quota_cache is not None:
+            return quota_cache.product_remaining(self)
         remaining = [quota.remaining for quota in self.quotas.with_usage() if quota.size is not None]
         return min(remaining) if remaining else None
+
+    @property
+    def has_variations(self):
+        """Whether buyers must pick a variation (only active ones count)."""
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("variations")
+        if prefetched is not None:
+            return any(variation.active for variation in prefetched)
+        return self.active_variations().exists()
+
+    def active_variations(self):
+        return self.variations.filter(active=True)
 
     def save(self, *args, **kwargs):
         """Saving settles the booth rule, so no caller can store another answer."""
@@ -1600,6 +1629,127 @@ class ExhibitionProduct(LoggedModel):
 
     def __str__(self):
         return self.localized_name or str(self.name)
+
+
+class ExhibitionProductVariation(models.Model):
+    """A named option under an exhibition product, such as booth size or package tier."""
+
+    product = models.ForeignKey(
+        ExhibitionProduct,
+        on_delete=models.CASCADE,
+        related_name="variations",
+    )
+    value = I18nCharField(max_length=255, verbose_name=_("Variation name"))
+    description = I18nTextField(
+        verbose_name=_("Description"),
+        help_text=_("This is shown below the variation name in lists."),
+        null=True,
+        blank=True,
+    )
+    active = models.BooleanField(default=True, verbose_name=_("Active"))
+    position = models.PositiveIntegerField(default=0, verbose_name=_("Position"))
+    price = models.DecimalField(
+        decimal_places=2,
+        max_digits=13,
+        null=True,
+        blank=True,
+        verbose_name=_("Price"),
+        help_text=_("Leave empty to use the product's price."),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    original_price = models.DecimalField(
+        verbose_name=_("Original price"),
+        blank=True,
+        null=True,
+        max_digits=13,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+        help_text=_(
+            "If set, this will be displayed next to the current price to show that the current price is a "
+            "discounted one. This is just a cosmetic setting and will not actually impact pricing."
+        ),
+    )
+    available_from = models.DateTimeField(
+        verbose_name=_("Available from"),
+        null=True,
+        blank=True,
+        help_text=_("When this variation goes on sale. Leave empty to use the product's sales start."),
+    )
+    available_until = models.DateTimeField(
+        verbose_name=_("Available until"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "After this time the variation can no longer be bought. Leave empty to use the product's sales end."
+        ),
+    )
+
+    class Meta:
+        verbose_name = _("Exhibition product variation")
+        verbose_name_plural = _("Exhibition product variations")
+        ordering = ("position", "id")
+
+    @property
+    def localized_name(self):
+        return localize_event_text(self.value) or ""
+
+    @property
+    def display_price(self):
+        return self.price if self.price is not None else self.product.price
+
+    def _previous_active_variation(self):
+        """Return the previous active variation of the same product by position, if any."""
+        siblings = getattr(self.product, "_prefetched_objects_cache", {}).get("variations")
+        if siblings is not None:
+            previous = None
+            for variation in sorted(siblings, key=lambda v: (v.position, v.pk or 0)):
+                if variation.pk == self.pk:
+                    return previous
+                if variation.active:
+                    previous = variation
+            return None
+        return (
+            self.product.variations.filter(active=True)
+            .filter(Q(position__lt=self.position) | Q(position=self.position, pk__lt=self.pk))
+            .order_by("-position", "-pk")
+            .first()
+        )
+
+    def _opened_early_by_sellout(self, quota_cache=None):
+        if not self.product.start_next_variation_on_sellout:
+            return False
+        previous = self._previous_active_variation()
+        if previous is None:
+            return False
+        return previous.remaining_capacity(quota_cache) == 0
+
+    def is_available_by_time(self, now_dt=None):
+        """Whether this variation is inside its sales period (or opened early on previous sellout)."""
+        now_dt = now_dt or timezone.now()
+        if self.available_until and self.available_until < now_dt:
+            return False
+        if self.available_from and self.available_from > now_dt:
+            return self._opened_early_by_sellout()
+        return True
+
+    def is_available(self, now_dt=None):
+        """Whether this variation is active and currently open for sale."""
+        if not self.active:
+            return False
+        return self.is_available_by_time(now_dt)
+
+    def remaining_capacity(self, quota_cache=None):
+        """How many more of this variation can be sold, or None when nothing limits it."""
+        if quota_cache is not None:
+            return quota_cache.variation_remaining(self)
+        quotas = (
+            ExhibitionQuota.objects.filter(Q(variations=self) | Q(products=self.product_id)).distinct().with_usage()
+        )
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
+        return min(remaining) if remaining else None
+
+    def __str__(self):
+        return self.localized_name or str(self.value)
 
 
 class ExhibitionProductAddOn(models.Model):
@@ -1963,7 +2113,12 @@ class ExhibitionOrder(LoggedModel):
     def _reclaim_quota_capacity(self, current):
         """An expired order released its quota capacity, so reviving it needs that capacity back."""
         if current.status == ExhibitionOrderStatus.EXPIRED:
-            reserve_quota_capacity([position.product for position in self.positions.select_related("product")])
+            reserve_quota_capacity(
+                [
+                    (position.product, position.variation)
+                    for position in self.positions.select_related("product", "variation")
+                ]
+            )
 
     def _transition(self, allowed_from, status, action, user, check=None, **fields):
         with transaction.atomic():
@@ -2000,6 +2155,14 @@ class ExhibitionOrderPosition(models.Model):
         related_name="order_positions",
         verbose_name=_("Product"),
     )
+    variation = models.ForeignKey(
+        ExhibitionProductVariation,
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name="order_positions",
+        verbose_name=_("Variation"),
+    )
     name = I18nCharField(max_length=255, verbose_name=_("Product name"))
     purpose = models.CharField(
         max_length=16,
@@ -2021,14 +2184,38 @@ class ExhibitionOrderPosition(models.Model):
         ordering = ("order", "id")
 
     @classmethod
-    def for_product(cls, order, product, *, addon_to=None, price=None):
+    def _position_name(cls, product, variation=None):
+        if variation is None:
+            return product.name
+        product_data = getattr(product.name, "data", None) or {"en": str(product.name)}
+        variation_data = getattr(variation.value, "data", None) or {"en": str(variation.value)}
+        combined = {}
+        for locale in set(product_data) | set(variation_data):
+            product_label = product_data.get(locale) or product_data.get("en") or next(iter(product_data.values()), "")
+            variation_label = (
+                variation_data.get(locale) or variation_data.get("en") or next(iter(variation_data.values()), "")
+            )
+            combined[locale] = (
+                f"{product_label} – {variation_label}"
+                if product_label and variation_label
+                else (product_label or variation_label)
+            )
+        return LazyI18nString(combined)
+
+    @classmethod
+    def for_product(cls, order, product, *, variation=None, addon_to=None, price=None):
+        if variation is not None and variation.product_id != product.pk:
+            raise ExhibitionOrderError("Variation does not belong to the selected product.")
+        if price is None:
+            price = variation.display_price if variation is not None else product.price
         return cls(
             order=order,
             product=product,
-            name=product.name,
+            variation=variation,
+            name=cls._position_name(product, variation),
             purpose=product.purpose,
             includes_booth=product.includes_booth,
-            price=product.price if price is None else price,
+            price=price,
             addon_to=addon_to,
         )
 
@@ -2116,8 +2303,8 @@ def order_questions_for(products):
 
 class ExhibitionQuotaQuerySet(models.QuerySet):
     def with_usage(self):
-        """Annotate ``used``: the products sold against each quota by orders that still hold their place."""
-        sold = (
+        """Annotate ``used``: positions that still hold a place against each quota."""
+        product_sold = (
             ExhibitionOrderPosition.objects.filter(
                 product__quotas=OuterRef("pk"),
                 order__status__in=RESERVING_ORDER_STATUSES,
@@ -2127,7 +2314,22 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .annotate(count=Count("pk"))
             .values("count")
         )
-        return self.annotate(used=Coalesce(Subquery(sold), 0))
+        # Exclude positions already covered by quota.products so a position matching both links counts once.
+        variation_sold = (
+            ExhibitionOrderPosition.objects.filter(
+                variation__quotas=OuterRef("pk"),
+                order__status__in=RESERVING_ORDER_STATUSES,
+            )
+            .exclude(product__quotas=OuterRef("pk"))
+            .order_by()
+            .values("variation__quotas")
+            .annotate(count=Count("pk"))
+            .values("count")
+        )
+        return self.annotate(
+            _product_used=Coalesce(Subquery(product_sold), 0),
+            _variation_used=Coalesce(Subquery(variation_sold), 0),
+        ).annotate(used=F("_product_used") + F("_variation_used"))
 
 
 class ExhibitionQuota(LoggedModel):
@@ -2161,17 +2363,36 @@ class ExhibitionQuota(LoggedModel):
         blank=True,
         verbose_name=_("Products"),
     )
+    variations = models.ManyToManyField(
+        ExhibitionProductVariation,
+        related_name="quotas",
+        blank=True,
+        verbose_name=_("Variations"),
+    )
 
     class Meta:
         verbose_name = _("Exhibition quota")
         verbose_name_plural = _("Exhibition quotas")
         ordering = ("name", "id")
 
+    def positions_against_quota(self):
+        """Positions that consume a place in this quota."""
+        return (
+            ExhibitionOrderPosition.objects.filter(
+                order__status__in=RESERVING_ORDER_STATUSES,
+            )
+            .filter(Q(product__in=self.products.all()) | Q(variation__in=self.variations.all()))
+            .distinct()
+        )
+
     def count_used(self):
-        return ExhibitionOrderPosition.objects.filter(
-            product__quotas=self,
-            order__status__in=RESERVING_ORDER_STATUSES,
-        ).count()
+        return self.positions_against_quota().count()
+
+    def matches_item(self, product, variation=None):
+        """Whether a product/variation selection consumes a place in this quota."""
+        if variation is not None and self.variations.filter(pk=variation.pk).exists():
+            return True
+        return self.products.filter(pk=product.pk).exists()
 
     @property
     def remaining(self):
@@ -2185,14 +2406,63 @@ class ExhibitionQuota(LoggedModel):
         return self.name
 
 
-def reserve_quota_capacity(products):
-    """Lock the products' quotas inside the caller's transaction and raise if one lacks room for them."""
-    product_ids = [product.pk for product in products]
+class ExhibitionQuotaCache:
+    """Quota usage for one event, loaded once so a page can check many products and variations."""
+
+    def __init__(self, event):
+        quotas = {quota.pk: quota for quota in ExhibitionQuota.objects.filter(event=event).with_usage()}
+        self._by_product = defaultdict(list)
+        self._by_variation = defaultdict(list)
+        product_links = ExhibitionQuota.products.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, product_id in product_links.values_list("exhibitionquota_id", "exhibitionproduct_id"):
+            self._by_product[product_id].append(quotas[quota_id])
+        variation_links = ExhibitionQuota.variations.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, variation_id in variation_links.values_list(
+            "exhibitionquota_id", "exhibitionproductvariation_id"
+        ):
+            self._by_variation[variation_id].append(quotas[quota_id])
+
+    @staticmethod
+    def _remaining(quotas):
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
+        return min(remaining) if remaining else None
+
+    def product_remaining(self, product):
+        return self._remaining(self._by_product.get(product.pk, ()))
+
+    def variation_remaining(self, variation):
+        quotas = {quota.pk: quota for quota in self._by_product.get(variation.product_id, ())}
+        quotas.update((quota.pk, quota) for quota in self._by_variation.get(variation.pk, ()))
+        return self._remaining(quotas.values())
+
+
+def reserve_quota_capacity(items):
+    """Lock quotas for the selected products/variations and raise if one lacks room.
+
+    ``items`` is a sequence of products or ``(product, variation)`` pairs. A bare product
+    means no variation. Add-ons are passed as products without variations.
+    """
+    normalized = []
+    for item in items:
+        if isinstance(item, tuple):
+            product, variation = item
+        else:
+            product, variation = item, None
+        normalized.append((product, variation))
+
+    product_ids = [product.pk for product, _variation in normalized]
+    variation_ids = [variation.pk for _product, variation in normalized if variation is not None]
     quota_ids = set(
         ExhibitionQuota.products.through.objects.filter(exhibitionproduct_id__in=product_ids).values_list(
             "exhibitionquota_id", flat=True
         )
     )
+    if variation_ids:
+        quota_ids |= set(
+            ExhibitionQuota.variations.through.objects.filter(
+                exhibitionproductvariation_id__in=variation_ids
+            ).values_list("exhibitionquota_id", flat=True)
+        )
     if not quota_ids:
         return
     quotas = ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk")
@@ -2200,10 +2470,16 @@ def reserve_quota_capacity(products):
         if quota.size is None:
             continue
         quota_product_ids = set(quota.products.values_list("pk", flat=True))
-        needed = sum(1 for product_id in product_ids if product_id in quota_product_ids)
-        if quota.count_used() + needed > quota.size:
-            names = ", ".join(str(product) for product in products if product.pk in quota_product_ids)
-            raise ExhibitionQuotaExceeded(f"{names} is sold out.")
+        quota_variation_ids = set(quota.variations.values_list("pk", flat=True))
+        needed = 0
+        names = []
+        for product, variation in normalized:
+            matches = product.pk in quota_product_ids or (variation is not None and variation.pk in quota_variation_ids)
+            if matches:
+                needed += 1
+                names.append(f"{product} – {variation}" if variation is not None else str(product))
+        if needed and quota.count_used() + needed > quota.size:
+            raise ExhibitionQuotaExceeded(f"{', '.join(names)} is sold out.")
 
 
 class ExhibitorTag(models.Model):
