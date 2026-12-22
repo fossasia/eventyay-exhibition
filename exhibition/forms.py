@@ -2870,6 +2870,59 @@ class ExhibitionProductAddOnForm(I18nModelForm):
         return cleaned
 
 
+def effective_free_price_min(price, free_price_min):
+    """Match checkout pricing: minimum is the higher of product price and configured minimum."""
+    if price is None and free_price_min is None:
+        return None
+    if free_price_min is None:
+        return price
+    if price is None:
+        return free_price_min
+    return max(price, free_price_min)
+
+
+def clean_free_price_bounds(cleaned_data, form=None):
+    """Clear or validate free-price min/max; effective minimum matches checkout pricing."""
+    if not cleaned_data.get("free_price"):
+        cleaned_data["free_price_min"] = None
+        cleaned_data["free_price_max"] = None
+        return
+
+    errors = {}
+    free_price_min = cleaned_data.get("free_price_min")
+    if free_price_min is not None and free_price_min < 0:
+        msg = _("The minimum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_min", msg)
+        else:
+            errors["free_price_min"] = [msg]
+
+    free_price_max = cleaned_data.get("free_price_max")
+    if free_price_max is not None and free_price_max < 0:
+        msg = _("The maximum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            errors["free_price_max"] = [msg]
+
+    effective_min = effective_free_price_min(
+        cleaned_data.get("price"),
+        cleaned_data.get("free_price_min"),
+    )
+    if effective_min is not None and free_price_max is not None and effective_min > free_price_max:
+        msg = _(
+            "Maximum price must be greater than or equal to the effective minimum "
+            "(the higher of the product price and the minimum price, if set)."
+        )
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            errors.setdefault("free_price_max", []).append(msg)
+
+    if errors:
+        raise ValidationError(errors)
+
+
 class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
 
@@ -2883,6 +2936,9 @@ class ExhibitionProductForm(I18nModelForm):
             "purpose",
             "includes_booth",
             "price",
+            "free_price",
+            "free_price_min",
+            "free_price_max",
             "active",
             "available_from",
             "available_until",
@@ -2904,6 +2960,8 @@ class ExhibitionProductForm(I18nModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         change_decimal_field(self.fields["price"], self.event.currency)
+        change_decimal_field(self.fields["free_price_min"], self.event.currency)
+        change_decimal_field(self.fields["free_price_max"], self.event.currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -2915,6 +2973,7 @@ class ExhibitionProductForm(I18nModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        clean_free_price_bounds(cleaned_data, form=self)
         available_from = cleaned_data.get("available_from")
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:
@@ -3033,6 +3092,32 @@ class ExhibitionOrderProductsForm(forms.Form):
         cleaned["line_products"] = products + [variation.product for variation in variations]
         cleaned["line_variations"] = [None] * len(products) + variations
         return cleaned
+
+
+class ExhibitionOrderPricesForm(forms.Form):
+    """Organisers may override the price of a free-price product without public bounds."""
+
+    def __init__(self, *args, event, line_items, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.price_keys = []
+        for product, variation in line_items:
+            key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            self.price_keys.append(key if product.free_price else None)
+            if product.free_price:
+                label = f"{product} – {variation}" if variation else str(product)
+                self.fields[key] = forms.DecimalField(
+                    label=label,
+                    min_value=0,
+                    max_digits=13,
+                    decimal_places=2,
+                    required=False,
+                    initial=variation.display_price if variation else product.price,
+                )
+                change_decimal_field(self.fields[key], event.currency)
+
+    @property
+    def prices(self):
+        return [self.cleaned_data.get(key) if key else None for key in self.price_keys]
 
 
 class ExhibitionOrderBookingForm(forms.Form):

@@ -3,7 +3,7 @@ import secrets
 import string
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -17,6 +17,7 @@ from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from django_countries import Countries
 from eventyay.base.banlist import banned
+from eventyay.base.decimal import round_decimal
 from eventyay.base.models import Device, Event, Voucher
 from eventyay.base.models.base import LoggedModel
 from eventyay.base.models.fields import MultiStringField
@@ -1538,6 +1539,35 @@ class ExhibitionProduct(LoggedModel):
         decimal_places=2,
         default=0,
     )
+    free_price = models.BooleanField(
+        default=False,
+        verbose_name=_("Free price input"),
+        help_text=_(
+            "If this option is active, your users can choose the price themselves. The minimum "
+            "and maximum prices can be configured below. If not configured, the product price is "
+            "used as the minimum. You could use this e.g. to collect additional donations for your "
+            "event. This is currently not supported for products that are bought as an add-on to "
+            "other products."
+        ),
+    )
+    free_price_min = models.DecimalField(
+        verbose_name=_("Minimum price"),
+        help_text=_(
+            "The minimum price a user has to enter. If left empty, the product price will be used as the minimum."
+        ),
+        max_digits=13,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    free_price_max = models.DecimalField(
+        verbose_name=_("Maximum price"),
+        help_text=_("The maximum price a user can enter. If left empty, there is no upper limit."),
+        max_digits=13,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     active = models.BooleanField(default=True, verbose_name=_("Active"))
     available_from = models.DateTimeField(
         verbose_name=_("Available from"),
@@ -1650,6 +1680,62 @@ class ExhibitionProduct(LoggedModel):
             remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
 
+    MAX_FREE_PRICE = Decimal("100000000")
+
+    @property
+    def effective_min_price(self):
+        """The lower bound for free-price input (product price when min is unset or lower)."""
+        return self._effective_min_price()
+
+    def _effective_min_price(self, variation=None):
+        base_price = variation.display_price if variation is not None else self.price
+        if self.free_price and self.free_price_min is not None:
+            return max(base_price, self.free_price_min)
+        return base_price
+
+    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
+        """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
+        if not self.free_price:
+            return variation.display_price if variation is not None else self.price
+        if custom_price is None or custom_price == "":
+            custom_price = self._effective_min_price(variation)
+        if not isinstance(custom_price, Decimal):
+            try:
+                custom_price = Decimal(str(custom_price).replace(",", ".").strip())
+            except (InvalidOperation, ValueError) as exc:
+                raise ExhibitionOrderError(_("Please enter a valid price.")) from exc
+        if not custom_price.is_finite() or custom_price < 0:
+            raise ExhibitionOrderError(_("Please enter a valid price."))
+        if custom_price > self.MAX_FREE_PRICE:
+            raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
+
+        currency = self.event.currency
+        effective_min = self._effective_min_price(variation)
+        effective_max = self.free_price_max
+        if validate_bounds:
+            if effective_max is not None and custom_price > effective_max:
+                raise ExhibitionOrderError(
+                    _(
+                        "The entered price exceeds the permitted maximum. "
+                        "The price range is %(min)s to %(max)s %(currency)s."
+                    )
+                    % {"min": effective_min, "max": effective_max, "currency": currency}
+                )
+            if custom_price < effective_min:
+                if effective_max is not None:
+                    raise ExhibitionOrderError(
+                        _(
+                            "The entered price is below the permitted minimum. "
+                            "The price range is %(min)s to %(max)s %(currency)s."
+                        )
+                        % {"min": effective_min, "max": effective_max, "currency": currency}
+                    )
+                raise ExhibitionOrderError(
+                    _("The entered price is below the permitted minimum. The minimum price is %(min)s %(currency)s.")
+                    % {"min": effective_min, "currency": currency}
+                )
+        return round_decimal(max(custom_price, effective_min), currency)
+
     @property
     def has_variations(self):
         """Whether buyers must pick a variation (only active ones count)."""
@@ -1741,6 +1827,10 @@ class ExhibitionProductVariation(models.Model):
     @property
     def display_price(self):
         return self.price if self.price is not None else self.product.price
+
+    @property
+    def effective_min_price(self):
+        return self.product._effective_min_price(self)
 
     def _previous_active_variation(self):
         """Return the previous active variation of the same product by position, if any."""

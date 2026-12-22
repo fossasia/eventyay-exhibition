@@ -185,6 +185,9 @@ class ShopIndexView(View):
             key = checkout_session_key(request.event)
             cart = request.session.get(key, {})
             cart["products"] = [invite.product_id]
+            # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
+            cart["variations"] = [None]
+            cart.pop("prices", None)
             cart["waiting_invite"] = invite.invite_code
             cart.pop("addons", None)
             request.session[key] = cart
@@ -255,10 +258,20 @@ class ShopIndexView(View):
                 _("{products} is sold out.").format(products=", ".join(str(product) for product in sold_out)),
             )
             return redirect(packages_url(request.event))
+        chosen_prices = []
+        for product, variation in zip(chosen_products, chosen_variations, strict=True):
+            price_key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            raw_price = request.POST.get(price_key, "") if product.free_price else None
+            try:
+                chosen_prices.append(product.resolve_custom_price(raw_price, validate_bounds=True, variation=variation))
+            except ExhibitionOrderError as exc:
+                messages.error(request, str(exc))
+                return redirect(packages_url(request.event))
         key = checkout_session_key(request.event)
         cart = request.session.get(key, {})
         cart["products"] = [product.pk for product in chosen_products]
         cart["variations"] = [variation.pk if variation else None for variation in chosen_variations]
+        cart["prices"] = [str(unit_price) for unit_price in chosen_prices]
         if self.waiting_invite and self.waiting_invite.product_id in cart["products"]:
             cart["waiting_invite"] = self.waiting_invite.invite_code
         else:
@@ -418,19 +431,49 @@ class ShopCheckoutMixin:
         return [p for p in self.products if p] + [prod for _, prod, _ in self.addon_items]
 
     @cached_property
+    def _resolved_prices(self):
+        """Resolve selected product unit prices from the session cart against current bounds."""
+        raw_prices = list(self.cart.get("prices") or [])
+        if len(raw_prices) < len(self.products):
+            raw_prices.extend([None] * (len(self.products) - len(raw_prices)))
+        resolved = []
+        for product, variation, raw_price in zip(self.products, self.variations, raw_prices, strict=False):
+            if not product:
+                resolved.append(Decimal("0.00"))
+                continue
+            try:
+                resolved.append(
+                    product.resolve_custom_price(
+                        raw_price if product.free_price else None, validate_bounds=True, variation=variation
+                    )
+                )
+            except ExhibitionOrderError as exc:
+                return [], str(exc)
+        return resolved, None
+
+    @cached_property
+    def item_prices(self):
+        prices, error = self._resolved_prices
+        return [] if error else prices
+
+    @property
+    def price_resolve_error(self):
+        return self._resolved_prices[1]
+
+    @cached_property
     def summary_entries(self):
         addons_by_base = defaultdict(list)
         for base_idx, prod, price in self.addon_items:
             addons_by_base[base_idx].append({"product": prod, "price": price})
         entries = []
-        for idx, base_prod in enumerate(self.products):
+        for idx, (base_prod, unit_price) in enumerate(zip(self.products, self.item_prices, strict=False)):
             if base_prod:
                 variation = self.variations[idx] if idx < len(self.variations) else None
                 entries.append(
                     {
                         "product": base_prod,
                         "variation": variation,
-                        "price": variation.display_price if variation is not None else base_prod.price,
+                        "price": unit_price,
                         "addons": addons_by_base.get(idx, []),
                     }
                 )
@@ -438,18 +481,7 @@ class ShopCheckoutMixin:
 
     @cached_property
     def total(self):
-        base_total = sum(
-            (
-                (
-                    self.variations[idx].display_price
-                    if idx < len(self.variations) and self.variations[idx] is not None
-                    else product.price
-                )
-                for idx, product in enumerate(self.products)
-                if product
-            ),
-            Decimal("0.00"),
-        )
+        base_total = sum(self.item_prices, Decimal("0.00"))
         addons_total = sum((price for _, _, price in self.addon_items), Decimal("0.00"))
         return base_total + addons_total
 
@@ -479,6 +511,9 @@ class ShopCheckoutMixin:
                     _("Please choose a variation for {product}.").format(product=product),
                 )
                 return redirect(packages_url(request.event))
+        if self.price_resolve_error:
+            messages.error(request, self.price_resolve_error)
+            return redirect(packages_url(request.event))
         return self.check_step() or super().dispatch(request, *args, **kwargs)
 
     def check_step(self):
@@ -863,6 +898,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
                 request.event,
                 self.products,
                 variations=self.variations,
+                prices=self.item_prices,
                 addons=self.addon_items,
                 **form.order_details(),
                 order_form=form,

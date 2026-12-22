@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
@@ -49,6 +50,7 @@ from .forms import (
     ExhibitionOrderBookingForm,
     ExhibitionOrderForm,
     ExhibitionOrderMarkPaidForm,
+    ExhibitionOrderPricesForm,
     ExhibitionOrderProductsForm,
     ExhibitionOrderQuestionForm,
     ExhibitionOrderQuestionOptionFormSet,
@@ -1003,16 +1005,28 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
         context["products_by_category"] = group_by_category(self.packages)
-        cart_products = list(cart.get("products", []))
+        cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])
         if len(cart_variations) < len(cart_products):
             cart_variations.extend([None] * (len(cart_products) - len(cart_variations)))
+        cart_prices = list(cart.get("prices") or [])
+        selected_prices = {}
+        for pk, variation_id, raw_price in zip(cart_products, cart_variations, cart_prices, strict=False):
+            if raw_price in (None, ""):
+                continue
+            try:
+                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
+            except (InvalidOperation, ValueError):
+                continue
         context["selected"] = {
             str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
         }
         selected_variations = {str(pk) for pk in cart_variations if pk}
         context["selected_variations"] = selected_variations
         for product in self.packages:
+            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            for variation in getattr(product, "shop_variations", []):
+                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )
@@ -2724,6 +2738,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             context["products"] = products
             context["line_items"] = list(zip(products, variations, strict=True))
             context["order_form"], context["booking_form"] = self.get_details_forms(products)
+            context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
@@ -2734,20 +2749,25 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         products = list(products_form.cleaned_data["line_products"])
         variations = list(products_form.cleaned_data["line_variations"])
         order_form, booking_form = self.get_details_forms(products, request.POST, request.FILES)
+        prices_form = ExhibitionOrderPricesForm(
+            request.POST, event=request.event, line_items=list(zip(products, variations, strict=True))
+        )
         context = self.get_context_data(
             products_form=products_form,
             products=products,
             line_items=list(zip(products, variations, strict=True)),
             order_form=order_form,
             booking_form=booking_form,
+            prices_form=prices_form,
         )
-        if not (order_form.is_valid() and booking_form.is_valid()):
+        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
                 request.event,
                 products,
                 variations=variations,
+                prices=prices_form.prices,
                 **order_form.order_details(),
                 order_form=order_form,
                 payment_provider=booking_form.cleaned_data["payment_provider"],

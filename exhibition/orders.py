@@ -1,12 +1,13 @@
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef
+from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from eventyay.base.decimal import round_decimal
 from eventyay.base.templatetags.money import money_filter
 from i18nfield.strings import LazyI18nString
 
@@ -53,6 +54,9 @@ def paid_products_lack_payment_method(event):
     if usable_payment_providers(event):
         return False
     has_active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+    open_free_price = Q(free_price=True) & (Q(free_price_max__isnull=True) | Q(free_price_max__gt=0))
+    if ExhibitionProduct.objects.filter(event=event, active=True).filter(open_free_price).exists():
+        return True
     if (
         ExhibitionProduct.objects.filter(event=event, active=True, price__gt=0)
         .filter(~Exists(has_active_variations))
@@ -165,6 +169,7 @@ def place_exhibition_order(
     products,
     *,
     variations=None,
+    prices=None,
     addons=None,
     name,
     email,
@@ -188,6 +193,13 @@ def place_exhibition_order(
     if order_form is not None and not order_form.is_valid():
         raise ExhibitionOrderError("The order form has errors.")
 
+    if prices is None:
+        prices = [None] * len(items)
+    else:
+        prices = list(prices)
+    if len(prices) != len(items):
+        raise ExhibitionOrderError("Each product needs a matching price.")
+
     addon_list = list(addons or [])
     products = [product for product, _variation in items]
     waiting_invite = active_invite_for_code(event, waiting_invite_code) if waiting_invite_code else None
@@ -197,13 +209,31 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The waiting-list invite does not match the selected products.")
 
     now = timezone.now()
-    for product, variation in items:
+    resolved_prices = []
+    for (product, variation), custom_price in zip(items, prices, strict=True):
         if product.event_id != event.pk or (check_availability and not product.is_available(now)):
             raise ExhibitionOrderError(f"{product} is not on sale.")
         if variation is not None and variation.product_id != product.pk:
             raise ExhibitionOrderError("Variation does not belong to the selected product.")
         if variation is not None and check_availability and not variation.is_available(now):
             raise ExhibitionOrderError(f"{product} – {variation} is not on sale.")
+        if check_availability:
+            resolved_prices.append(
+                product.resolve_custom_price(custom_price, validate_bounds=True, variation=variation)
+            )
+        elif custom_price is not None and custom_price != "":
+            if not isinstance(custom_price, Decimal):
+                try:
+                    parsed_price = Decimal(str(custom_price).replace(",", ".").strip())
+                except (InvalidOperation, ValueError) as exc:
+                    raise ExhibitionOrderError(_("Please enter a valid price.")) from exc
+            else:
+                parsed_price = custom_price
+            if not parsed_price.is_finite() or parsed_price < 0:
+                raise ExhibitionOrderError(_("Please enter a valid price."))
+            resolved_prices.append(round_decimal(parsed_price, event.currency))
+        else:
+            resolved_prices.append(variation.display_price if variation is not None else product.price)
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):
@@ -213,10 +243,7 @@ def place_exhibition_order(
         addon_list = resolve_public_addon_list(products, addon_list)
 
     all_items = items + [(addon_prod, None) for _base_idx, addon_prod, _price in addon_list]
-    base_total = sum(
-        (variation.display_price if variation is not None else product.price for product, variation in items),
-        Decimal("0.00"),
-    )
+    base_total = sum(resolved_prices, Decimal("0.00"))
     addons_total = sum((price for _base_idx, _p, price in addon_list), Decimal("0.00"))
     total = base_total + addons_total
     # Organiser-created paid orders bypass approval; public and unpaid bookings do not.
@@ -268,7 +295,10 @@ def place_exhibition_order(
             ),
         )
         base_positions = ExhibitionOrderPosition.objects.bulk_create(
-            [ExhibitionOrderPosition.for_product(order, product, variation=variation) for product, variation in items]
+            [
+                ExhibitionOrderPosition.for_product(order, product, variation=variation, price=unit_price)
+                for (product, variation), unit_price in zip(items, resolved_prices, strict=True)
+            ]
         )
         addon_positions = []
         for a_base_idx, addon_product, price in addon_list:
