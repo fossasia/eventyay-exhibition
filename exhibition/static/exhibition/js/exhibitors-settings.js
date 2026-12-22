@@ -261,7 +261,7 @@
             })
             Sortable.create(sponsorGroupList, {
                 draggable: '.sponsor-group-row',
-                handle: '[data-group-drag-handle]',
+                handle: '[data-group-drag-handle] .dragsort-handle',
                 animation: 150,
                 ghostClass: 'sortable-ghost',
                 chosenClass: 'sortable-chosen',
