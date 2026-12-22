@@ -117,7 +117,7 @@ An invite reserves capacity (like a ticket waiting-list voucher). Redeeming
 it starts checkout with that package; expired invites release their reservation
 without putting the recipient back in the queue. They can join again if the
 package sells out again. Invitations are only sent for live events that have
-not ended, while presales are running and the product is on sale. The Quotas
+not ended and while the product is on sale. The Quotas
 page shows order positions as sold, waiting-list reservations separately,
 and the remaining capacity after both. The waiting list is only offered for
 products without variations.

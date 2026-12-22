@@ -11,6 +11,7 @@ from eventyay.base.models.auth import User
 
 from exhibition.forms import ExhibitionWaitingListSettingsForm
 from exhibition.models import (
+    ExhibitionOrder,
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionQuota,
@@ -297,21 +298,17 @@ def test_invite_requires_at_least_one_hour(event):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("closed", ["not_live", "over", "before_presale", "after_presale"])
+@pytest.mark.parametrize("closed", ["not_live", "over"])
 def test_event_not_selling_prevents_automatic_and_manual_invites(event, closed):
     with scopes_disabled():
         now = timezone.now()
         if closed == "not_live":
             event.live = False
-        elif closed == "over":
+        else:
             event.date_from = now - timedelta(days=2)
             event.date_to = now - timedelta(days=1)
             # The event itself is over, even if presale dates would otherwise allow sending.
             event.presale_end = now + timedelta(days=1)
-        elif closed == "before_presale":
-            event.presale_start = now + timedelta(hours=1)
-        else:
-            event.presale_end = now - timedelta(hours=1)
         event.save()
         product = _product(event)
         _quota(event, product)
@@ -324,6 +321,69 @@ def test_event_not_selling_prevents_automatic_and_manual_invites(event, closed):
             entry.send_invite()
         entry.refresh_from_db()
         assert entry.invite_code is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("closed_presale", ["before_presale", "after_presale"])
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", SITE_URL="https://testserver")
+def test_closed_ticket_presale_allows_shop_orders_and_waiting_list_invites(
+    event, closed_presale, django_capture_on_commit_callbacks
+):
+    with scopes_disabled():
+        now = timezone.now()
+        event.plugins = "exhibition"
+        event.date_from = now + timedelta(days=5)
+        event.date_to = now + timedelta(days=6)
+        if closed_presale == "before_presale":
+            event.presale_start = now + timedelta(hours=1)
+        else:
+            event.presale_end = now - timedelta(hours=1)
+        event.save()
+        assert not event.presale_is_running
+
+        shop_product = _product(event, name="Community Booth", price="0.00")
+        wl_product = _product(
+            event,
+            name="Gold Booth",
+            available_from=now - timedelta(hours=1),
+            available_until=now + timedelta(hours=1),
+        )
+        quota = _quota(event, wl_product, size=1)
+        _enable_waiting_list(event)
+
+    # Exhibition packages can be bought through the shop even when ticket presale is closed.
+    client = Client()
+    call_response = client.get(_url(event, "public_call"), secure=True)
+    assert call_response.status_code == 200
+    assert "Community Booth" in call_response.content.decode()
+    client.post(_url(event, "shop"), {"product": [shop_product.pk]}, secure=True)
+    client.post(
+        _url(event, "shop.checkout.details"),
+        {"organization_name": "Acme Inc", "name": "Ada Lovelace", "email": "ada@example.com"},
+        secure=True,
+    )
+    with django_capture_on_commit_callbacks(execute=True):
+        client.post(_url(event, "shop.checkout.confirm"), secure=True)
+
+    with scopes_disabled():
+        assert ExhibitionOrder.objects.filter(event=event, status=ExhibitionOrderStatus.PAID).exists()
+
+        # Waiting-list invites rely on the package's own sales window, not ticket presale.
+        auto_entry = ExhibitionWaitingListEntry.objects.create(
+            event=event, product=wl_product, email="auto@example.com"
+        )
+        assert assign_automatically(event) == 1
+        auto_entry.refresh_from_db()
+        assert auto_entry.invite_code is not None
+
+        quota.size = 2
+        quota.save()
+        manual_entry = ExhibitionWaitingListEntry.objects.create(
+            event=event, product=wl_product, email="manual@example.com"
+        )
+        manual_entry.send_invite()
+        manual_entry.refresh_from_db()
+        assert manual_entry.invite_code is not None
 
 
 @pytest.mark.django_db

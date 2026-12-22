@@ -2367,9 +2367,9 @@ class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
 
 def waiting_list_sales_open(event):
     """Whether an exhibition invite can be sent for this event now."""
-    now = timezone.now()
-    if not event.live or not event.presale_is_running:
+    if not event.live:
         return False
+    now = timezone.now()
     if event.date_to:
         return now <= event.date_to
     # A one-day event without an explicit end date ends after its local event day.
