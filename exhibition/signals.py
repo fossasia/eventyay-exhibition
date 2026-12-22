@@ -1,4 +1,5 @@
 from django.core.exceptions import FieldDoesNotExist
+from django.db import transaction
 from django.db.models import Prefetch
 from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
@@ -487,6 +488,13 @@ def exhibition_mail_placeholders(sender, **kwargs):
             _("Please transfer the amount to the bank account below."),
         ),
     ]
+
+
+@receiver(post_delete, sender=ExhibitionProduct, dispatch_uid="exhibition_product_picture_cleanup")
+def exhibition_product_picture_cleanup(sender, instance, using, **kwargs):
+    if instance.picture:
+        storage, name = instance.picture.storage, instance.picture.name
+        transaction.on_commit(lambda: storage.delete(name), using=using, robust=True)
 
 
 @receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")

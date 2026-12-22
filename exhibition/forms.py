@@ -129,6 +129,7 @@ EXHIBITION_IMAGE_SETTING_KEYS = {
     "logo": "organizer_logo_image",
     "banner": "organizer_header_image",
     "layout_image": "organizer_header_image",
+    "picture": "picture",
 }
 
 
@@ -159,7 +160,7 @@ class ExhibitionImageUploadMixin:
     def clean_banner(self):
         return self.convert_image_upload("banner")
 
-    def convert_image_upload(self, field_name):
+    def convert_image_upload(self, field_name, crop_box=None):
         upload = self.cleaned_data.get(field_name)
         if not isinstance(upload, UploadedFile):
             return upload
@@ -174,7 +175,7 @@ class ExhibitionImageUploadMixin:
         try:
             if is_mpo:
                 upload = mpo_primary_image(upload)
-            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name])
+            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name], crop_box)
         except (OSError, ValueError) as exc:
             logger.exception("Failed to convert %s upload %s to WebP", field_name, upload.name)
             raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
@@ -2923,7 +2924,7 @@ def clean_free_price_bounds(cleaned_data, form=None):
         raise ValidationError(errors)
 
 
-class ExhibitionProductForm(I18nModelForm):
+class ExhibitionProductForm(ExhibitionImageUploadMixin, I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
 
     class Meta:
@@ -2932,6 +2933,7 @@ class ExhibitionProductForm(I18nModelForm):
         fields = [
             "name",
             "description",
+            "picture",
             "category",
             "purpose",
             "includes_booth",
@@ -2959,11 +2961,51 @@ class ExhibitionProductForm(I18nModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.set_image_accept_attrs()
+        self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
+        self.fields["picture"].help_text = _(
+            "PNG, JPG or WebP. The image will be automatically optimized on save (max 1000 px wide). "
+            "Upload limit: {size}."
+        ).format(size=filesize(django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]))
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
+
+    def clean_picture(self):
+        picture = self.cleaned_data.get("picture")
+        if flag_oversized_upload(self, "picture", picture):
+            return picture
+        if isinstance(picture, UploadedFile):
+            FileExtensionValidator(LAYOUT_IMAGE_EXTENSIONS)(picture)
+        return self.convert_image_upload("picture", self.picture_crop_box())
+
+    def picture_crop_box(self):
+        # Core's product cropper supplies coordinates of the EXIF-oriented image.
+        prefix = self.add_prefix("picture")
+        try:
+            x, y, width, height = (int(float(self.data.get(f"{prefix}_crop_{key}"))) for key in ("x", "y", "w", "h"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if x >= 0 and y >= 0 and 0 < width <= 10000 and 0 < height <= 10000:
+            return x, y, x + width, y + height
+        return None
+
+    def save(self, commit=True):
+        previous_name = ""
+        if commit and self.instance.pk:
+            # Read the persisted value, not the instance changed by form validation.
+            previous_name = (
+                ExhibitionProduct.objects.filter(pk=self.instance.pk).values_list("picture", flat=True).first()
+            )
+            if "picture" not in self.changed_data:
+                self.instance.picture = previous_name
+        instance = super().save(commit=commit)
+        if commit and previous_name and previous_name != instance.picture.name:
+            storage = instance.picture.storage
+            transaction.on_commit(lambda: storage.delete(previous_name), robust=True)
+        return instance
 
     def clean_price(self):
         price = self.cleaned_data.get("price")
