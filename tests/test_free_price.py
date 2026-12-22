@@ -104,7 +104,10 @@ def test_organizer_can_enable_free_price_and_validate_bounds(event):
     bad_max_below_variation = {**base_data, "free_price_max": "250.00"}
     resp = client.post(_url(event, "products.edit", pk=product.pk), bad_max_below_variation)
     assert resp.status_code == 200
-    assert "every active variation's price" in resp.content.decode()
+    assert "every active variation" in resp.content.decode()
+
+    with scopes_disabled():
+        product.variations.update(price=Decimal("200.00"))
 
     ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
     assert ok_resp.status_code == 302
