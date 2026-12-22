@@ -1,11 +1,15 @@
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from bs4 import BeautifulSoup
 from django.test import Client
 from django.urls import reverse
+from django.utils.timezone import now
 from django_scopes import scopes_disabled
 from eventyay.base.models import LogEntry
 from eventyay.base.models.auth import User
+from eventyay.base.reldate import RelativeDateWrapper
 
 from exhibition.models import (
     LOG_ORDER_CANCELLED,
@@ -75,7 +79,10 @@ def test_organizer_can_disable_and_reenable_cancellation(enabled_event):
         product = _product(event)
         assert product.allow_cancel is True
     url = _url(event, "products.edit", pk=product.pk)
-    assert client.get(url).context["form"]["allow_cancel"].value() is True
+    response = client.get(url)
+    assert response.context["form"]["allow_cancel"].value() is True
+    field = BeautifulSoup(response.content, "html.parser").select_one("#id_allow_cancel")
+    assert field.find_parent("fieldset").legend.get_text(strip=True) == "Availability"
     data = {"name_0": "Booth", "purpose": "sponsorship", "price": "0.00", "active": "on", "includes_booth": "on"}
 
     assert client.post(url, data).status_code == 302
@@ -96,6 +103,8 @@ def test_organizer_can_disable_and_reenable_cancellation(enabled_event):
 def test_buyer_can_cancel_allowed_order_and_release_capacity(enabled_event, price, paid, requires_approval):
     event = enabled_event
     with scopes_disabled():
+        if paid:
+            event.settings.set("cancel_allow_user_paid", True)
         product = _product(event, price=Decimal(price), require_approval=requires_approval)
         quota = ExhibitionQuota.objects.create(event=event, name="Booths", size=1)
         quota.products.add(product)
@@ -204,3 +213,100 @@ def test_expired_order_cannot_be_canceled_by_buyer(enabled_event):
     with scopes_disabled():
         order.refresh_from_db()
         assert order.status == ExhibitionOrderStatus.EXPIRED
+
+
+def test_positive_paid_order_requires_explicit_event_enablement(enabled_event):
+    event = enabled_event
+    with scopes_disabled():
+        product = _product(event, price=Decimal("10.00"))
+        order = _order(event, product, paid=True)
+        assert not event.settings.cancel_allow_user_paid
+    client = Client()
+    url = _buyer_url(order, "shop.order.cancel")
+    assert url not in client.get(_buyer_url(order)).content.decode()
+    assert client.get(url).url == _buyer_url(order)
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.PAID
+        event.settings.set("cancel_allow_user_paid", True)
+        event.settings.set("cancel_allow_user", False)
+    # The paid rule is independent of the unpaid rule, as it is for tickets.
+    assert url in client.get(_buyer_url(order)).content.decode()
+    assert client.get(url).status_code == 200
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.CANCELLED
+
+
+@pytest.mark.parametrize("price", ["0.00", "10.00"])
+def test_unpaid_and_free_orders_obey_unpaid_event_setting(enabled_event, price):
+    event = enabled_event
+    with scopes_disabled():
+        product = _product(event, price=Decimal(price))
+        order = _order(event, product)
+        status = order.status
+        event.settings.set("cancel_allow_user", False)
+        event.settings.set("cancel_allow_user_paid", True)
+    client = Client()
+    url = _buyer_url(order, "shop.order.cancel")
+    assert url not in client.get(_buyer_url(order)).content.decode()
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == status
+
+
+@pytest.mark.parametrize(
+    ("price", "paid", "setting"),
+    [
+        ("10.00", False, "cancel_allow_user_until"),
+        ("0.00", False, "cancel_allow_user_until"),
+        ("10.00", True, "cancel_allow_user_paid_until"),
+    ],
+)
+def test_order_cancellation_uses_matching_event_deadline(enabled_event, price, paid, setting):
+    event = enabled_event
+    with scopes_disabled():
+        product = _product(event, price=Decimal(price))
+        order = _order(event, product, paid=paid)
+        status = order.status
+        event.settings.set("cancel_allow_user_paid", True)
+        event.settings.set(setting, RelativeDateWrapper(now() + timedelta(days=1)))
+    client = Client()
+    url = _buyer_url(order, "shop.order.cancel")
+    assert client.get(url).status_code == 200
+    with scopes_disabled():
+        event.settings.set(setting, RelativeDateWrapper(now() - timedelta(days=1)))
+    assert url not in client.get(_buyer_url(order)).content.decode()
+    # The deadline is also checked at POST, after the confirmation page was loaded.
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == status
+
+
+def test_event_approval_requirement_does_not_allow_immediate_buyer_cancellation(enabled_event):
+    event = enabled_event
+    with scopes_disabled():
+        product = _product(event, price=Decimal("10.00"))
+        order = _order(event, product, paid=True)
+        event.settings.set("cancel_allow_user_paid", True)
+    client = Client()
+    url = _buyer_url(order, "shop.order.cancel")
+    assert client.get(url).status_code == 200
+    with scopes_disabled():
+        event.settings.set("cancel_allow_user_paid_require_approval", True)
+    content = client.get(_buyer_url(order)).content.decode()
+    assert url not in content
+    assert "Cancellation of this order requires organizer approval" in content
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.PAID
+    organizer = _organizer_client(event)
+    assert organizer.post(_url(event, "orders.cancel", code=order.code)).status_code == 302
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.CANCELLED

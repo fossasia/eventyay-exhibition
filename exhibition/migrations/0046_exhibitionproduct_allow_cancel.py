@@ -14,8 +14,8 @@ class Migration(migrations.Migration):
                 default=True,
                 verbose_name="Allow product to be canceled or changed",
                 help_text=(
-                    "If this is unchecked, orders containing this product cannot be canceled by buyers, "
-                    "but organizers can still cancel them."
+                    "If this is checked, the usual cancellation and order change settings of this event apply. "
+                    "If this is unchecked, orders containing this product can not be canceled by users but only by you."
                 ),
             ),
         ),

@@ -950,6 +950,14 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["is_paid"] = order.status == ExhibitionOrderStatus.PAID
         context["requires_approval"] = order.can_be_approved
         context["buyer_cancellation_error"] = order.buyer_cancellation_error
+        # Like tickets, only show the cancel panel when cancellation is possible.
+        # Keep the explicit product-policy explanation required for Exhibition and
+        # direct buyers to the organizer when approval is needed but cannot be requested here.
+        context["show_cancellation"] = (context["is_pending"] or context["is_paid"]) and (
+            not context["buyer_cancellation_error"]
+            or any(not position.product.allow_cancel for position in context["positions"])
+            or self.request.event.settings.cancel_allow_user_paid_require_approval
+        )
         context["payment_instructions"] = payment_instructions(order)
         provider = self.request.event.get_payment_providers().get(order.payment_provider)
         context["payment_method"] = provider.public_name if provider else ""
@@ -986,7 +994,7 @@ class ShopOrderCancelView(ShopOrderMixin, TemplateView):
         except ExhibitionOrderStateError as exc:
             messages.error(request, str(exc))
         else:
-            messages.success(request, _("Your order has been canceled."))
+            messages.success(request, _("The order has been canceled."))
         return redirect(self.order_url())
 
 
