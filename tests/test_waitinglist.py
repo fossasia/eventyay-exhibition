@@ -1,20 +1,24 @@
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from django.core import mail as django_mail
 from django.test import Client, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 
+from exhibition.forms import ExhibitionWaitingListSettingsForm
 from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionQuota,
     ExhibitionWaitingListEntry,
+    ExhibitionWaitingListException,
 )
 from exhibition.orders import place_exhibition_order
-from exhibition.waitinglist import assign_automatically, waiting_list_settings
+from exhibition.waitinglist import active_invite_for_code, assign_automatically, waiting_list_settings
 
 
 def _product(event, name="Gold Booth", price="100.00", **kwargs):
@@ -231,3 +235,151 @@ def test_product_allow_waitinglist_off_hides_link(event):
     html = response.content.decode()
     assert "SOLD OUT" in html
     assert f"waitinglist/?product={product.pk}" not in html.replace("&amp;", "&")
+
+
+@pytest.mark.django_db
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+def test_expired_invite_does_not_requeue_and_releases_capacity(event):
+    with scopes_disabled():
+        product = _product(event)
+        quota = _quota(event, product, size=1)
+        _enable_waiting_list(event)
+        first = ExhibitionWaitingListEntry.objects.create(
+            event=event, product=product, email="first@example.com", priority=1
+        )
+        second = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="second@example.com")
+
+        assert assign_automatically(event) == 1
+        first.refresh_from_db()
+        first_code = first.invite_code
+        assert first_code
+        assert quota.count_active_invites() == 1
+
+        first.invite_valid_until = timezone.now() - timedelta(seconds=1)
+        first.save(update_fields=["invite_valid_until"])
+        assert active_invite_for_code(event, first_code) is None
+
+        # Even though the first waiter has higher priority, only the second receives an invite.
+        assert assign_automatically(event) == 1
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert first.invite_code == first_code
+        assert not first.is_waiting
+        assert second.has_active_invite
+
+        second.invite_valid_until = timezone.now() - timedelta(seconds=1)
+        second.save(update_fields=["invite_valid_until"])
+        assert assign_automatically(event) == 0
+        assert assign_automatically(event, force=True) == 0
+        assert quota.count_waitinglist() == 0
+        assert product.remaining_capacity() == 1
+        assert len(django_mail.outbox) == 2
+
+
+@pytest.mark.django_db
+def test_invite_requires_at_least_one_hour(event):
+    with scopes_disabled():
+        product = _product(event)
+        _quota(event, product)
+        settings_obj = _enable_waiting_list(event)
+        form = ExhibitionWaitingListSettingsForm(
+            {"waiting_list_enabled": True, "waiting_list_auto": True, "waiting_list_hours": 0},
+            instance=settings_obj,
+        )
+        assert not form.is_valid()
+        assert "waiting_list_hours" in form.errors
+
+        entry = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="waiter@example.com")
+        with pytest.raises(ExhibitionWaitingListException, match="at least one hour"):
+            entry.send_invite(hours=0)
+        entry.refresh_from_db()
+        assert entry.invite_code is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("closed", ["not_live", "over", "before_presale", "after_presale"])
+def test_event_not_selling_prevents_automatic_and_manual_invites(event, closed):
+    with scopes_disabled():
+        now = timezone.now()
+        if closed == "not_live":
+            event.live = False
+        elif closed == "over":
+            event.date_from = now - timedelta(days=2)
+            event.date_to = now - timedelta(days=1)
+            # The event itself is over, even if presale dates would otherwise allow sending.
+            event.presale_end = now + timedelta(days=1)
+        elif closed == "before_presale":
+            event.presale_start = now + timedelta(hours=1)
+        else:
+            event.presale_end = now - timedelta(hours=1)
+        event.save()
+        product = _product(event)
+        _quota(event, product)
+        _enable_waiting_list(event)
+        entry = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="waiter@example.com")
+
+        assert assign_automatically(event) == 0
+        assert assign_automatically(event, force=True) == 0
+        with pytest.raises(ExhibitionWaitingListException, match="Sales are not currently running"):
+            entry.send_invite()
+        entry.refresh_from_db()
+        assert entry.invite_code is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("closed", ["inactive", "before_available", "after_available"])
+def test_product_not_on_sale_prevents_automatic_and_manual_invites(event, closed):
+    with scopes_disabled():
+        now = timezone.now()
+        kwargs = {
+            "inactive": {"active": False},
+            "before_available": {"available_from": now + timedelta(hours=1)},
+            "after_available": {"available_until": now - timedelta(hours=1)},
+        }[closed]
+        product = _product(event, **kwargs)
+        _quota(event, product)
+        _enable_waiting_list(event)
+        entry = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="waiter@example.com")
+
+        assert assign_automatically(event) == 0
+        assert assign_automatically(event, force=True) == 0
+        with pytest.raises(ExhibitionWaitingListException, match="not currently on sale"):
+            entry.send_invite()
+        entry.refresh_from_db()
+        assert entry.invite_code is None
+
+
+@pytest.mark.django_db
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", SITE_URL="https://testserver")
+def test_quota_reports_order_positions_separately_from_waiting_list_reservations(event):
+    with scopes_disabled():
+        _enable_manual_payment(event)
+        product = _product(event)
+        quota = _quota(event, product, size=5)
+        _enable_waiting_list(event)
+        place_exhibition_order(
+            event, [product], name="Buyer", email="buyer@example.com", payment_provider="manual", paid=True
+        )
+        first = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="first@example.com")
+        first.send_invite()
+        ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="second@example.com")
+        ExhibitionWaitingListEntry.objects.create(
+            event=event,
+            product=product,
+            email="expired@example.com",
+            invite_code="EXPIRED",
+            invite_valid_until=timezone.now() - timedelta(seconds=1),
+        )
+
+        usage = ExhibitionQuota.objects.with_usage().get(pk=quota.pk)
+        assert usage.sold == 1
+        assert usage.reserved == 2  # one active invitation and one uninvited waiter
+        assert usage.used == 3
+        assert usage.remaining == 2
+        assert usage.used == quota.count_used()
+
+    client = _organizer_client(event)
+    response = client.get(_url(event, "products.quotas"), secure=True)
+    assert response.status_code == 200
+    assert b'data-label="Sold">1</td>' in response.content
+    assert b'data-label="Reserved (waiting list)">2</td>' in response.content

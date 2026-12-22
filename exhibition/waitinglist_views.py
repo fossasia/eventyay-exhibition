@@ -21,10 +21,10 @@ from .models import (
     ExhibitionProduct,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    waiting_list_sales_open,
 )
 from .waitinglist import (
     assign_automatically,
-    cleanup_expired_invites,
     waiting_list_enabled,
     waiting_list_settings,
 )
@@ -117,7 +117,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
     permission = "can_change_event_settings"
 
     def get_queryset(self):
-        cleanup_expired_invites(self.request.event)
         qs = (
             ExhibitionWaitingListEntry.objects.filter(event=self.request.event)
             .select_related("product", "redeemed_order")
@@ -154,9 +153,15 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
         ctx["settings_form"] = ExhibitionWaitingListSettingsForm(instance=ctx["wl_settings"])
         ctx["products"] = ExhibitionProduct.objects.filter(event=self.request.event).order_by("position", "id")
         ctx["estimate"] = self.get_sales_estimate()
+        sales_open = waiting_list_sales_open(self.request.event)
         for entry in ctx["entries"]:
             remaining = entry.product.remaining_capacity(count_waitinglist=False)
-            entry.availability = remaining is None or remaining > 0
+            entry.availability = (
+                sales_open
+                and entry.product.is_available()
+                and not entry.product.has_variations
+                and (remaining is None or remaining > 0)
+            )
         return ctx
 
     def _redirect_back(self, request):
@@ -200,8 +205,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
                 _("Sent {count} waiting-list invite(s).").format(count=sent),
             )
             return redirect(request.path)
-
-        cleanup_expired_invites(request.event)
 
         if "send" in request.POST:
             entry = get_object_or_404(ExhibitionWaitingListEntry, event=request.event, pk=request.POST.get("send"))

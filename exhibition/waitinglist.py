@@ -11,6 +11,7 @@ from .models import (
     ExhibitionWaitingListException,
     ExhibitionWaitingListMailError,
     ExhibitorSettings,
+    waiting_list_sales_open,
 )
 
 
@@ -30,13 +31,13 @@ def assign_automatically(event, *, user=None, force=False):
     periodic task stays gated by ``waiting_list_auto``.
     """
     settings_obj = waiting_list_settings(event)
-    if not settings_obj.waiting_list_enabled:
+    if not settings_obj.waiting_list_enabled or not waiting_list_sales_open(event):
         return 0
     if not settings_obj.waiting_list_auto and not force:
         return 0
 
-    cleanup_expired_invites(event)
-
+    # Keep expired invite codes on their entries, as ticket vouchers are kept.
+    # They no longer block quota and are not selected for another invitation.
     qs = (
         ExhibitionWaitingListEntry.objects.filter(
             event=event,
@@ -88,14 +89,14 @@ def process_waitinglist(sender, **kwargs):
         waiting_list_enabled=True,
         waiting_list_auto=True,
         event_id__in=product_events,
-    ):
+        event__live=True,
+    ).select_related("event"):
         assign_automatically(settings_obj.event)
 
 
 def active_invite_for_code(event, code):
     if not code:
         return None
-    cleanup_expired_invites(event)
     return (
         ExhibitionWaitingListEntry.objects.filter(
             event=event,
@@ -106,16 +107,3 @@ def active_invite_for_code(event, code):
         .select_related("product")
         .first()
     )
-
-
-def cleanup_expired_invites(event=None):
-    """Clear expired invites and move those entries behind never-offered waiters."""
-    qs = ExhibitionWaitingListEntry.objects.filter(
-        invite_code__isnull=False,
-        invite_redeemed_at__isnull=True,
-        invite_valid_until__lt=timezone.now(),
-    )
-    if event is not None:
-        qs = qs.filter(event=event)
-    # Resetting ``created`` puts expired offers after waiters who have not yet been invited.
-    return qs.update(invite_code=None, invite_valid_until=None, created=timezone.now())

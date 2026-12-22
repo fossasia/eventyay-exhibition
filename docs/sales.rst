@@ -105,7 +105,7 @@ sold-out exhibition packages (the same idea as the ticket waiting list):
 2. Optionally keep **Automatic waiting list assignment** on so that when an
    order is cancelled or expires, the next person on the list receives a
    reserved invite by email.
-3. Set how many hours the invite stays valid.
+3. Set how many hours the invite stays valid (at least one hour).
 
 On each product, **Generate waiting list for this product** (Availability tab)
 must stay on for that package to offer the public waiting-list link.
@@ -114,8 +114,13 @@ When a product is sold out, the call page shows a **Waiting list** link.
 Buyers enter their email and get a confirmation on the page. Organizers can
 list, reorder, delete, or manually send invites from the waiting-list page.
 An invite reserves capacity (like a ticket waiting-list voucher). Redeeming
-it starts checkout with that package; expired invites return capacity to the
-pool. The waiting list is only offered for products without variations.
+it starts checkout with that package; expired invites release their reservation
+without putting the recipient back in the queue. They can join again if the
+package sells out again. Invitations are only sent for live events that have
+not ended, while presales are running and the product is on sale. The Quotas
+page shows order positions as sold, waiting-list reservations separately,
+and the remaining capacity after both. The waiting list is only offered for
+products without variations.
 
 The order form
 --------------

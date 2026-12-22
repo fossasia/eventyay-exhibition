@@ -421,7 +421,8 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
         default=48,
         db_default=48,
         verbose_name=_("Waiting list reservation duration"),
-        help_text=_("Number of hours a waiting-list invite stays valid after it is sent."),
+        validators=[MinValueValidator(1)],
+        help_text=_("Number of hours a waiting-list invite stays valid after it is sent (at least one hour)."),
     )
 
     @property
@@ -2364,6 +2365,17 @@ class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
     """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
 
 
+def waiting_list_sales_open(event):
+    """Whether an exhibition invite can be sent for this event now."""
+    now = timezone.now()
+    if not event.live or not event.presale_is_running:
+        return False
+    if event.date_to:
+        return now <= event.date_to
+    # A one-day event without an explicit end date ends after its local event day.
+    return now.astimezone(event.timezone).date() <= event.date_from.astimezone(event.timezone).date()
+
+
 class ExhibitionWaitingListEntry(LoggedModel):
     """Someone waiting for a sold-out exhibition product, mirroring ticket waiting lists."""
 
@@ -2465,8 +2477,12 @@ class ExhibitionWaitingListEntry(LoggedModel):
 
         from . import mail as exhibition_mail
 
-        if self.invite_code and self.invite_redeemed_at is None:
+        if self.invite_code or self.invite_redeemed_at:
             raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+        if not waiting_list_sales_open(self.event):
+            raise ExhibitionWaitingListException(_("Sales are not currently running for this event."))
+        if not self.product.is_available():
+            raise ExhibitionWaitingListException(_("This product is not currently on sale."))
         if self.product.has_variations:
             raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
         if self.product.remaining_capacity(count_waitinglist=False) == 0:
@@ -2474,18 +2490,26 @@ class ExhibitionWaitingListEntry(LoggedModel):
 
         settings_obj = ExhibitorSettings.objects.filter(event=self.event).first()
         hours = hours if hours is not None else (settings_obj.waiting_list_hours if settings_obj else 48)
+        if hours < 1:
+            raise ExhibitionWaitingListException(_("Waiting-list invites must be valid for at least one hour."))
 
         with transaction.atomic():
             entry = type(self).objects.select_for_update().filter(pk=self.pk).first()
             if entry is None:
                 raise ExhibitionWaitingListException(_("This waiting list entry no longer exists."))
             self.refresh_from_db()
-            if self.invite_code and self.invite_redeemed_at is None:
+            if self.invite_code or self.invite_redeemed_at:
                 raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
             # Lock quotas before the capacity check so concurrent invites cannot oversell.
             quota_ids = list(self.product.quotas.order_by("pk").values_list("pk", flat=True))
             if quota_ids:
                 list(ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk"))
+            if not waiting_list_sales_open(self.event):
+                raise ExhibitionWaitingListException(_("Sales are not currently running for this event."))
+            if not self.product.is_available():
+                raise ExhibitionWaitingListException(_("This product is not currently on sale."))
+            if self.product.has_variations:
+                raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
             if self.product.remaining_capacity(count_waitinglist=False) == 0:
                 raise ExhibitionWaitingListException(_("This product is currently not available."))
 
@@ -2552,7 +2576,7 @@ def waiting_list_capacity_filter():
 
 class ExhibitionQuotaQuerySet(models.QuerySet):
     def with_usage(self):
-        """Annotate ``used``: sold positions plus active waiting-list reservations against each quota."""
+        """Annotate real order positions, waiting-list reservations and total capacity used."""
         product_sold = (
             ExhibitionOrderPosition.objects.filter(
                 product__quotas=OuterRef("pk"),
@@ -2587,7 +2611,11 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             _product_used=Coalesce(Subquery(product_sold), 0),
             _variation_used=Coalesce(Subquery(variation_sold), 0),
             _waiting_used=Coalesce(Subquery(waiting), 0),
-        ).annotate(used=F("_product_used") + F("_variation_used") + F("_waiting_used"))
+        ).annotate(
+            sold=F("_product_used") + F("_variation_used"),
+            reserved=F("_waiting_used"),
+            used=F("_product_used") + F("_variation_used") + F("_waiting_used"),
+        )
 
 
 class ExhibitionQuota(LoggedModel):
