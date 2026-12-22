@@ -7,11 +7,12 @@ from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
-from eventyay.base.models import Event, TaxRule
+from eventyay.base.models import Event, Product, TaxRule
 from eventyay.base.models.auth import User
+from eventyay.base.services.pricing import get_price
 from pypdf import PdfReader
 
-from exhibition.forms import ExhibitionProductForm
+from exhibition.forms import ExhibitionOrderPricesForm, ExhibitionProductForm
 from exhibition.invoice import render_order_invoice_pdf
 from exhibition.mail import order_product_list
 from exhibition.models import (
@@ -23,6 +24,7 @@ from exhibition.models import (
     ExhibitionProductVariation,
 )
 from exhibition.orders import place_exhibition_order
+from exhibition.shop import checkout_session_key
 
 CUSTOMER = {"organization_name": "Acme", "name": "Ada", "email": "ada@example.com"}
 FORM_DATA = {"name_0": "Booth", "purpose": "exhibition", "price": "100.00", "active": "on"}
@@ -146,6 +148,7 @@ def test_free_price_variation_and_paid_and_included_addons_are_taxed(event):
     with scopes_disabled():
         enable_plugin(event)
         vat = rule(event, includes_tax=False)
+        event.settings.set("display_net_prices", True)
         base = product(event, vat, free_price=True)
         variation = ExhibitionProductVariation.objects.create(
             product=base, value={"en": "Large"}, price=Decimal("150.00")
@@ -200,7 +203,7 @@ def test_public_checkout_uses_gross_total_and_displays_tax_breakdown(event, disp
     assert confirm.context["total"] == Decimal("120")
     assert confirm.context["net_total"] == Decimal("100")
     assert confirm.context["summary_entries"][0]["price"] == Decimal("100" if display_net else "120")
-    assert "VAT" in confirm.content.decode()
+    assert ("plus 20% VAT" if display_net else "incl. 20% VAT") in confirm.content.decode()
     assert client.post(url(event, "shop.checkout.confirm")).status_code == 302
 
     with scopes_disabled():
@@ -265,3 +268,89 @@ def test_paid_taxed_invoice_displays_original_net_and_tax(event):
         text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(render_order_invoice_pdf(order))).pages)
         for value in ("Net total", "VAT", "20.00", "100.00", "120.00"):
             assert value in text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("include_tax", [True, False])
+@pytest.mark.parametrize("net_display", [True, False])
+def test_exhibition_price_and_bounds_match_ticket_get_price(event, include_tax, net_display):
+    with scopes_disabled():
+        enable_plugin(event)
+        event.settings.set("display_net_prices", net_display)
+        vat = rule(event, includes_tax=include_tax)
+        bounds = {"free_price": True, "free_price_min": Decimal("120"), "free_price_max": Decimal("200")}
+        ticket = Product.objects.create(
+            event=event, name={"en": "Ticket"}, default_price=Decimal("100"), tax_rule=vat, **bounds
+        )
+        booth = product(event, vat, **bounds)
+        basis = "net" if net_display else "gross"
+        minimum = booth.price_in_basis(Decimal("120"), basis)
+        maximum = booth.price_in_basis(Decimal("200"), basis)
+        chosen = (minimum + maximum) / 2
+        for invalid in [minimum - Decimal("0.01"), maximum + Decimal("0.01")]:
+            with pytest.raises(ValueError):
+                get_price(ticket, custom_price=invalid, custom_price_is_net=net_display)
+            with pytest.raises(ExhibitionOrderError):
+                place_exhibition_order(event, [booth], prices=[invalid], payment_provider="manual", **CUSTOMER)
+        expected = get_price(ticket, custom_price=chosen, custom_price_is_net=net_display)
+        actual = place_exhibition_order(event, [booth], prices=[chosen], payment_provider="manual", **CUSTOMER)
+        assert actual.total == expected.gross
+        assert actual.net_total == expected.net
+        assert actual.tax_total == expected.tax
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_public_free_price_follows_display_basis_and_retains_it_in_cart(event):
+    with scopes_disabled():
+        enable_plugin(event)
+        event.settings.set("display_net_prices", False)
+        item = product(event, rule(event, includes_tax=False), free_price=True, free_price_min=Decimal("100"))
+    client = Client()
+    listing = client.get(url(event, "public_call"))
+    assert 'min="120.00"' in listing.content.decode()
+    assert client.post(url(event, "shop"), {"product": item.pk, f"price_{item.pk}": "119.99"}).status_code == 302
+    assert not client.session.get(checkout_session_key(event), {}).get("prices")
+    assert client.post(url(event, "shop"), {"product": item.pk, f"price_{item.pk}": "150.00"}).status_code == 302
+    cart = client.session[checkout_session_key(event)]
+    assert cart["prices"] == ["150.00"]
+    assert cart["price_basis"] == "gross"
+
+    # The display preference changes, but the already chosen amount should not be silently reinterpreted.
+    with scopes_disabled():
+        event.settings.set("display_net_prices", True)
+    listing = client.get(url(event, "public_call"))
+    assert 'value="125.00"' in listing.content.decode()
+    assert client.post(url(event, "shop.checkout.details"), CUSTOMER).url == url(event, "shop.checkout.payment")
+    assert client.post(url(event, "shop.checkout.payment"), {"payment": "manual"}).url == url(
+        event, "shop.checkout.confirm"
+    )
+    confirm = client.get(url(event, "shop.checkout.confirm"))
+    assert confirm.context["total"] == Decimal("150")
+    assert confirm.context["net_total"] == Decimal("125")
+    assert confirm.context["summary_entries"][0]["price"] == Decimal("125")
+    assert client.post(url(event, "shop.checkout.confirm")).status_code == 302
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.total == Decimal("150")
+        assert order.tax_total == Decimal("25")
+
+
+@pytest.mark.django_db
+def test_organizer_free_price_is_gross_like_ticket_forced_custom_price(event):
+    with scopes_disabled():
+        enable_plugin(event)
+        event.settings.set("display_net_prices", True)
+        vat = rule(event, includes_tax=False)
+        ticket = Product.objects.create(event=event, name={"en": "Ticket"}, default_price=100, tax_rule=vat)
+        booth = product(event, vat, free_price=True)
+        form = ExhibitionOrderPricesForm(event=event, line_items=[(booth, None)])
+        assert form.fields[f"price_{booth.pk}"].initial == Decimal("120")
+        override = Decimal("150")
+        expected = get_price(ticket, custom_price=override, force_custom_price=True)
+        actual = place_exhibition_order(
+            event, [booth], prices=[override], check_availability=False, paid=True, **CUSTOMER
+        )
+        assert actual.total == expected.gross
+        assert actual.net_total == expected.net
+        assert actual.tax_total == expected.tax

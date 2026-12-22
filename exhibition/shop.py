@@ -41,6 +41,12 @@ def checkout_session_key(event):
     return f"exhibition_checkout_{event.pk}"
 
 
+def cart_price_basis(cart):
+    # Previously stored cart amounts used the configured price basis.
+    basis = cart.get("price_basis", "auto")
+    return basis if basis in ("auto", "net", "gross") else "auto"
+
+
 def shop_products(event, *, waiting_invite=None):
     """The exhibition products on sale now, in sales order, with sales-window state and quota capacity."""
     now_dt = timezone.now()
@@ -190,6 +196,7 @@ class ShopIndexView(View):
             # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
             cart["variations"] = [None]
             cart.pop("prices", None)
+            cart.pop("price_basis", None)
             cart["waiting_invite"] = invite.invite_code
             cart.pop("addons", None)
             request.session[key] = cart
@@ -261,12 +268,17 @@ class ShopIndexView(View):
             )
             return redirect(packages_url(request.event))
         chosen_prices = []
+        price_basis = "net" if request.event.settings.display_net_prices else "gross"
         for product, variation in zip(chosen_products, chosen_variations, strict=True):
             price_key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
             raw_price = request.POST.get(price_key, "") if product.free_price else None
             try:
                 product.validate_tax_rule()
-                chosen_prices.append(product.resolve_custom_price(raw_price, validate_bounds=True, variation=variation))
+                chosen_prices.append(
+                    product.resolve_custom_price(
+                        raw_price, validate_bounds=True, variation=variation, price_basis=price_basis
+                    )
+                )
             except ExhibitionOrderError as exc:
                 messages.error(request, str(exc))
                 return redirect(packages_url(request.event))
@@ -275,6 +287,7 @@ class ShopIndexView(View):
         cart["products"] = [product.pk for product in chosen_products]
         cart["variations"] = [variation.pk if variation else None for variation in chosen_variations]
         cart["prices"] = [str(unit_price) for unit_price in chosen_prices]
+        cart["price_basis"] = price_basis
         if self.waiting_invite and self.waiting_invite.product_id in cart["products"]:
             cart["waiting_invite"] = self.waiting_invite.invite_code
         else:
@@ -434,6 +447,10 @@ class ShopCheckoutMixin:
         return [p for p in self.products if p] + [prod for _, prod, _ in self.addon_items]
 
     @cached_property
+    def price_basis(self):
+        return cart_price_basis(self.cart)
+
+    @cached_property
     def _resolved_prices(self):
         """Resolve selected product unit prices from the session cart against current bounds."""
         raw_prices = list(self.cart.get("prices") or [])
@@ -447,7 +464,10 @@ class ShopCheckoutMixin:
             try:
                 resolved.append(
                     product.resolve_custom_price(
-                        raw_price if product.free_price else None, validate_bounds=True, variation=variation
+                        raw_price if product.free_price else None,
+                        validate_bounds=True,
+                        variation=variation,
+                        price_basis=self.price_basis,
                     )
                 )
             except ExhibitionOrderError as exc:
@@ -476,7 +496,9 @@ class ShopCheckoutMixin:
                     {
                         "product": base_prod,
                         "variation": variation,
-                        "price": base_prod.shop_display_price(unit_price),
+                        "price": base_prod.shop_display_price(
+                            unit_price, base_price_is=self.price_basis if base_prod.free_price else "auto"
+                        ),
                         "addons": addons_by_base.get(idx, []),
                     }
                 )
@@ -485,7 +507,7 @@ class ShopCheckoutMixin:
     @cached_property
     def taxed_prices(self):
         return [
-            product.calculate_tax(price)
+            product.calculate_tax(price, base_price_is=self.price_basis if product.free_price else "auto")
             for product, price in zip(self.products, self.item_prices, strict=False)
             if product
         ] + [product.calculate_tax(price) for _, product, price in self.addon_items]
@@ -925,6 +947,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
                 self.products,
                 variations=self.variations,
                 prices=self.item_prices,
+                price_basis=self.price_basis,
                 addons=self.addon_items,
                 **form.order_details(),
                 order_form=form,

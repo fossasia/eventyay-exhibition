@@ -170,6 +170,7 @@ def place_exhibition_order(
     *,
     variations=None,
     prices=None,
+    price_basis=None,
     addons=None,
     name,
     email,
@@ -209,7 +210,11 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The waiting-list invite does not match the selected products.")
 
     now = timezone.now()
-    resolved_prices = []
+    if price_basis is None:
+        price_basis = "net" if event.settings.display_net_prices else "gross"
+    if price_basis not in ("auto", "net", "gross"):
+        raise ExhibitionOrderError(_("Please enter a valid price."))
+    base_prices = []
     for (product, variation), custom_price in zip(items, prices, strict=True):
         if product.event_id != event.pk or (check_availability and not product.is_available(now)):
             raise ExhibitionOrderError(f"{product} is not on sale.")
@@ -217,10 +222,12 @@ def place_exhibition_order(
             raise ExhibitionOrderError("Variation does not belong to the selected product.")
         if variation is not None and check_availability and not variation.is_available(now):
             raise ExhibitionOrderError(f"{product} – {variation} is not on sale.")
+        product.validate_tax_rule()
         if check_availability:
-            resolved_prices.append(
-                product.resolve_custom_price(custom_price, validate_bounds=True, variation=variation)
+            resolved = product.resolve_custom_price(
+                custom_price, validate_bounds=True, variation=variation, price_basis=price_basis
             )
+            basis = price_basis if product.free_price else "auto"
         elif custom_price is not None and custom_price != "":
             if not isinstance(custom_price, Decimal):
                 try:
@@ -231,9 +238,13 @@ def place_exhibition_order(
                 parsed_price = custom_price
             if not parsed_price.is_finite() or parsed_price < 0:
                 raise ExhibitionOrderError(_("Please enter a valid price."))
-            resolved_prices.append(round_decimal(parsed_price, event.currency))
+            # Ticket organizer price overrides are gross, regardless of public display mode.
+            resolved = parsed_price if product.tax_rule_id else round_decimal(parsed_price, event.currency)
+            basis = "gross"
         else:
-            resolved_prices.append(variation.display_price if variation is not None else product.price)
+            resolved = variation.display_price if variation is not None else product.price
+            basis = "auto"
+        base_prices.append(product.calculate_tax(resolved, base_price_is=basis))
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):
@@ -243,11 +254,8 @@ def place_exhibition_order(
         addon_list = resolve_public_addon_list(products, addon_list)
 
     all_items = items + [(addon_prod, None) for _base_idx, addon_prod, _price in addon_list]
-    for product, _variation in all_items:
+    for _base_idx, product, _price in addon_list:
         product.validate_tax_rule()
-    base_prices = [
-        product.calculate_tax(price) for (product, _variation), price in zip(items, resolved_prices, strict=True)
-    ]
     addon_prices = [product.calculate_tax(price) for _, product, price in addon_list]
     total = sum((price.gross for price in base_prices + addon_prices), Decimal("0.00"))
     # Organiser-created paid orders bypass approval; public and unpaid bookings do not.

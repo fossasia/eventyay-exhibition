@@ -86,12 +86,14 @@ Sales tax
 ---------
 
 Configure tax rules in the event's regular **Tax** settings, then select a
-rule in the exhibition product's **Price** section. Standard tax rates use
-the same calculation and rounding as Tickets. Fixed prices on the public
+rule in the exhibition product's **Price** section. The tax settings link
+opens the event's existing tax options; exhibition products do not create
+separate tax rules. Standard tax rates use the same calculation and rounding as Tickets. Fixed prices on the public
 Call for Exhibitors and in the checkout follow the event's net/gross display
-setting; chosen free-price amounts use the product's configured inclusive or
-exclusive price convention, explicitly labelled at entry. The amount payable
-is always the gross total. Paid add-ons follow their own product's tax rule;
+setting, including buyer-chosen free prices. Configured free-price bounds are
+converted to the displayed net or gross basis, and organizer custom price
+overrides use the gross basis, matching Tickets. The amount payable is always
+the gross total. Paid add-ons follow their own product's tax rule;
 included add-ons cost zero.
 
 Checkout, order pages, confirmation emails and order invoices show the net
@@ -105,6 +107,8 @@ conditions are not supported and cannot be configured for exhibition products.
 If an existing rule is changed to use one of those features, checkout blocks
 affected products until the organizer selects a supported rule. Remove the
 rule from exhibition products before deleting it in the event's tax settings.
+Historical order positions retain immutable tax information even if the rule
+is later detached and deleted.
 
 Limiting the number of booths
 -----------------------------

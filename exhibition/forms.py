@@ -2964,7 +2964,7 @@ class ExhibitionProductForm(I18nModelForm):
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
         self.fields["tax_rule"].queryset = self.event.tax_rules.all()
-        self.fields["tax_rule"].empty_label = _("No sales tax")
+        self.fields["tax_rule"].empty_label = _("No taxation")
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -3127,8 +3127,8 @@ class ExhibitionOrderPricesForm(forms.Form):
                     max_digits=13,
                     decimal_places=2,
                     required=False,
-                    initial=variation.display_price if variation else product.price,
-                    help_text=product.price_tax_label,
+                    initial=product.price_in_basis(variation.display_price if variation else product.price, "gross"),
+                    help_text=_("New price (gross)") if product.tax_rule_id else "",
                 )
                 change_decimal_field(self.fields[key], event.currency)
 

@@ -23,7 +23,12 @@
                     {% endif %}
                 </td>
                 <td>{% if entry.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                <td class="text-right">{{ entry.price|money:event.currency }}</td>
+                <td class="text-right">
+                    {{ entry.price|money:event.currency }}
+                    {% if entry.price and entry.product.shop_tax_label %}
+                        <br><small>{{ entry.product.shop_tax_label }}</small>
+                    {% endif %}
+                </td>
             </tr>
             {% for addon in entry.addons %}
                 <tr class="addon-row text-muted">
@@ -33,7 +38,12 @@
                         <span class="label label-info">{% trans "Add-on" %}</span>
                     </td>
                     <td>{% if addon.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                    <td class="text-right">{% if addon.price %}{{ addon.price|money:event.currency }}{% else %}{% trans "Free" %}{% endif %}</td>
+                    <td class="text-right">
+                        {% if addon.price %}
+                            {{ addon.price|money:event.currency }}
+                            {% if addon.product.shop_tax_label %}<br><small>{{ addon.product.shop_tax_label }}</small>{% endif %}
+                        {% else %}{% trans "Free" %}{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
         {% empty %}

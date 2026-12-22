@@ -11,6 +11,7 @@ from django.core.validators import FileExtensionValidator, MaxValueValidator, Mi
 from django.db import models, transaction
 from django.db.models import Count, F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
+from django.template.defaultfilters import floatformat
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.utils.functional import cached_property
@@ -1699,7 +1700,7 @@ class ExhibitionProduct(LoggedModel):
                 _("This exhibition product has an unsupported tax rule. Please contact the organizer.")
             )
 
-    def calculate_tax(self, price):
+    def calculate_tax(self, price, *, base_price_is="auto"):
         """Configured prices follow the rule's inclusive/exclusive setting, as in Tickets.
 
         Exhibition checkout has no structured invoice country or verified VAT ID;
@@ -1707,45 +1708,44 @@ class ExhibitionProduct(LoggedModel):
         """
         price = Decimal(price)
         if self.tax_rule_id:
-            return self.tax_rule.tax(price, currency=self.event.currency)
+            currency = self.event.currency
+            taxed = self.tax_rule.tax(price, base_price_is=base_price_is, currency=currency)
+            # Match ticket get_price rounding (including zero-decimal currencies).
+            gross = round_decimal(taxed.gross, currency)
+            net = round_decimal(taxed.net, currency)
+            return TaxedPrice(gross=gross, net=net, tax=gross - net, rate=taxed.rate, name=taxed.name)
         return TaxedPrice(gross=price, net=price, tax=Decimal("0.00"), rate=Decimal("0.00"), name="")
 
-    def shop_display_price(self, price):
-        if not self.tax_rule_id:
+    def price_in_basis(self, price, basis):
+        if basis == "auto" or not self.tax_rule_id:
             return Decimal(price)
         taxed = self.calculate_tax(price)
+        return taxed.net if basis == "net" else taxed.gross
+
+    def shop_display_price(self, price, *, base_price_is="auto"):
+        if not self.tax_rule_id:
+            return Decimal(price)
+        taxed = self.calculate_tax(price, base_price_is=base_price_is)
         return taxed.net if self.event.settings.display_net_prices else taxed.gross
+
+    @property
+    def shop_min_price(self):
+        return self.shop_display_price(self.effective_min_price)
 
     @property
     def shop_price(self):
         return self.shop_display_price(self.price)
 
     @property
-    def price_tax_label(self):
-        if not self.tax_rule_id:
-            return ""
-        if self.tax_rule.price_includes_tax:
-            return _("incl. %(rate)s%% %(tax)s") % {
-                "rate": self.tax_rule.rate,
-                "tax": localize_event_text(self.tax_rule.name),
-            }
-        return _("excl. %(rate)s%% %(tax)s") % {
-            "rate": self.tax_rule.rate,
-            "tax": localize_event_text(self.tax_rule.name),
-        }
-
-    @property
     def shop_tax_label(self):
-        if not self.tax_rule_id:
+        if not self.tax_rule_id or not self.tax_rule.rate:
             return ""
-        if self.event.settings.display_net_prices:
-            return _("excl. %(rate)s%% %(tax)s") % {
-                "rate": self.tax_rule.rate,
-                "tax": localize_event_text(self.tax_rule.name),
-            }
-        return _("incl. %(rate)s%% %(tax)s") % {
-            "rate": self.tax_rule.rate,
-            "tax": localize_event_text(self.tax_rule.name),
+        label = (
+            _("plus %(rate)s%% %(tax)s") if self.event.settings.display_net_prices else _("incl. %(rate)s%% %(tax)s")
+        )
+        return label % {
+            "rate": floatformat(self.tax_rule.rate, -2),
+            "tax": localize_event_text(self.tax_rule.name) or _("taxes"),
         }
 
     MAX_FREE_PRICE = Decimal("100000000")
@@ -1761,12 +1761,19 @@ class ExhibitionProduct(LoggedModel):
             return max(base_price, self.free_price_min)
         return base_price
 
-    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
-        """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
+    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None, price_basis="auto"):
+        """Resolve the chosen amount in its displayed net/gross basis, like ticket get_price.
+
+        Fixed prices and the configured bounds always use the tax rule's configured price basis.
+        """
         if not self.free_price:
             return variation.display_price if variation is not None else self.price
+        effective_min = self.price_in_basis(self._effective_min_price(variation), price_basis)
+        effective_max = (
+            self.price_in_basis(self.free_price_max, price_basis) if self.free_price_max is not None else None
+        )
         if custom_price is None or custom_price == "":
-            custom_price = self._effective_min_price(variation)
+            custom_price = effective_min
         if not isinstance(custom_price, Decimal):
             try:
                 custom_price = Decimal(str(custom_price).replace(",", ".").strip())
@@ -1778,8 +1785,6 @@ class ExhibitionProduct(LoggedModel):
             raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
 
         currency = self.event.currency
-        effective_min = self._effective_min_price(variation)
-        effective_max = self.free_price_max
         if validate_bounds:
             if effective_max is not None and custom_price > effective_max:
                 raise ExhibitionOrderError(
@@ -1802,7 +1807,10 @@ class ExhibitionProduct(LoggedModel):
                     _("The entered price is below the permitted minimum. The minimum price is %(min)s %(currency)s.")
                     % {"min": effective_min, "currency": currency}
                 )
-        return round_decimal(max(custom_price, effective_min), currency)
+        chosen = max(custom_price, effective_min)
+        # Ticket pricing applies tax before rounding gross and net, so retain the
+        # exact buyer-entered amount until calculate_tax for taxed display-basis prices.
+        return chosen if self.tax_rule_id and price_basis != "auto" else round_decimal(chosen, currency)
 
     @property
     def has_variations(self):
@@ -1907,6 +1915,10 @@ class ExhibitionProductVariation(models.Model):
     @property
     def effective_min_price(self):
         return self.product._effective_min_price(self)
+
+    @property
+    def shop_min_price(self):
+        return self.product.shop_display_price(self.effective_min_price)
 
     def _previous_active_variation(self):
         """Return the previous active variation of the same product by position, if any."""
