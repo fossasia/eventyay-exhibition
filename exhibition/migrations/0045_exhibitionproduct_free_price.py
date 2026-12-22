@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0043_exhibitionproductvariation"),
+        ("exhibition", "0044_exhibitionproduct_allow_waitinglist_and_more"),
     ]
 
     operations = [
