@@ -492,9 +492,11 @@ def exhibition_mail_placeholders(sender, **kwargs):
 
 @receiver(post_delete, sender=ExhibitionProduct, dispatch_uid="exhibition_product_picture_cleanup")
 def exhibition_product_picture_cleanup(sender, instance, using, **kwargs):
+    from .utils import delete_product_picture
+
     if instance.picture:
         storage, name = instance.picture.storage, instance.picture.name
-        transaction.on_commit(lambda: storage.delete(name), using=using, robust=True)
+        transaction.on_commit(lambda: delete_product_picture(storage, name), using=using, robust=True)
 
 
 @receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")

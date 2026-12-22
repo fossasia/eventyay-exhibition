@@ -1,5 +1,6 @@
 {% load i18n %}
 {% load money %}
+{% load thumb %}
 {% load rich_text %}
 {% load presale_locale %}
 {% for category, products in products_by_category %}
@@ -30,9 +31,9 @@
                                 <a href="{{ product.picture.url }}" class="productpicture"
                                    data-title="{{ product.name|event_localize|force_escape|force_escape }}"
                                    data-lightbox="exhibition-product-{{ product.pk }}"
-                                   aria-label="{% blocktrans trimmed with name=product.name|event_localize %}Show full-size image of {{ name }}{% endblocktrans %}">
-                                    <img src="{{ product.picture.url }}" width="60" height="60"
-                                         loading="lazy" decoding="async" class="exhibition-product-picture" alt="{{ product.name|event_localize }}">
+                                   aria-label="{% blocktrans trimmed with product=product.name|event_localize %}Show full-size image of {{ product }}{% endblocktrans %}">
+                                    <img src="{{ product.picture|thumb:'60x60^' }}"
+                                         alt="{{ product.name|event_localize }}"/>
                                 </a>
                             {% endif %}
                             <div class="product-description{% if product.picture %} with-picture{% endif %}">
@@ -202,9 +203,9 @@
                             <a href="{{ product.picture.url }}" class="productpicture"
                                data-title="{{ product.name|event_localize|force_escape|force_escape }}"
                                data-lightbox="exhibition-product-{{ product.pk }}"
-                               aria-label="{% blocktrans trimmed with name=product.name|event_localize %}Show full-size image of {{ name }}{% endblocktrans %}">
-                                <img src="{{ product.picture.url }}" width="60" height="60"
-                                     loading="lazy" decoding="async" class="exhibition-product-picture" alt="{{ product.name|event_localize }}">
+                               aria-label="{% blocktrans trimmed with product=product.name|event_localize %}Show full-size image of {{ product }}{% endblocktrans %}">
+                                <img src="{{ product.picture|thumb:'60x60^' }}"
+                                     alt="{{ product.name|event_localize }}"/>
                             </a>
                         {% endif %}
                         <div class="product-description{% if product.picture %} with-picture{% endif %}">

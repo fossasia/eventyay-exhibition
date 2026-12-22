@@ -43,6 +43,7 @@ from eventyay.common.forms.widgets import (
     I18nRichTextWidget,
     RichTextWidget,
 )
+from eventyay.common.image import validate_image
 from eventyay.common.templatetags.filesize import filesize
 from eventyay.common.urls import normalize_url_scheme
 from eventyay.common.utils.language import localize_event_text
@@ -101,7 +102,7 @@ from .social_links import (
     build_social_link_url,
     get_social_link_value,
 )
-from .utils import localized_value_for, merge_localized_value, pool_tag_choices
+from .utils import delete_product_picture, localized_value_for, merge_localized_value, pool_tag_choices
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,6 @@ EXHIBITION_IMAGE_SETTING_KEYS = {
     "logo": "organizer_logo_image",
     "banner": "organizer_header_image",
     "layout_image": "organizer_header_image",
-    "picture": "picture",
 }
 
 
@@ -160,7 +160,7 @@ class ExhibitionImageUploadMixin:
     def clean_banner(self):
         return self.convert_image_upload("banner")
 
-    def convert_image_upload(self, field_name, crop_box=None):
+    def convert_image_upload(self, field_name):
         upload = self.cleaned_data.get(field_name)
         if not isinstance(upload, UploadedFile):
             return upload
@@ -175,7 +175,7 @@ class ExhibitionImageUploadMixin:
         try:
             if is_mpo:
                 upload = mpo_primary_image(upload)
-            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name], crop_box)
+            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name])
         except (OSError, ValueError) as exc:
             logger.exception("Failed to convert %s upload %s to WebP", field_name, upload.name)
             raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
@@ -2924,8 +2924,16 @@ def clean_free_price_bounds(cleaned_data, form=None):
         raise ValidationError(errors)
 
 
-class ExhibitionProductForm(ExhibitionImageUploadMixin, I18nModelForm):
+class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
+
+    picture = ExtFileField(
+        label=_("Product picture"),
+        ext_whitelist=(".png", ".jpg", ".gif", ".jpeg", ".webp"),
+        max_size=django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE],
+        required=False,
+        help_text=_("Upload a product image. The image will be automatically optimized on save (max 1000 px wide)."),
+    )
 
     class Meta:
         model = ExhibitionProduct
@@ -2961,12 +2969,9 @@ class ExhibitionProductForm(ExhibitionImageUploadMixin, I18nModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.set_image_accept_attrs()
+        self.fields["picture"].max_size = django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]
         self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
-        self.fields["picture"].help_text = _(
-            "PNG, JPG or WebP. The image will be automatically optimized on save (max 1000 px wide). "
-            "Upload limit: {size}."
-        ).format(size=filesize(django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]))
+        self.fields["picture"].widget.attrs["data-event-settings-image-tools"] = "enabled"
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
@@ -2975,11 +2980,18 @@ class ExhibitionProductForm(ExhibitionImageUploadMixin, I18nModelForm):
 
     def clean_picture(self):
         picture = self.cleaned_data.get("picture")
-        if flag_oversized_upload(self, "picture", picture):
+        if not isinstance(picture, UploadedFile):
             return picture
-        if isinstance(picture, UploadedFile):
-            FileExtensionValidator(LAYOUT_IMAGE_EXTENSIONS)(picture)
-        return self.convert_image_upload("picture", self.picture_crop_box())
+        validate_image(picture)
+        try:
+            optimized = optimize_uploaded_image(picture, "picture", self.picture_crop_box())
+        except (ValueError, OSError) as exc:
+            raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
+        return SimpleUploadedFile(
+            f"{Path(picture.name).stem}.{optimized.optimized_ext}",
+            optimized.optimized.read(),
+            content_type=f"image/{optimized.optimized_ext}",
+        )
 
     def picture_crop_box(self):
         # Core's product cropper supplies coordinates of the EXIF-oriented image.
@@ -3004,7 +3016,7 @@ class ExhibitionProductForm(ExhibitionImageUploadMixin, I18nModelForm):
         instance = super().save(commit=commit)
         if commit and previous_name and previous_name != instance.picture.name:
             storage = instance.picture.storage
-            transaction.on_commit(lambda: storage.delete(previous_name), robust=True)
+            transaction.on_commit(lambda: delete_product_picture(storage, previous_name), robust=True)
         return instance
 
     def clean_price(self):

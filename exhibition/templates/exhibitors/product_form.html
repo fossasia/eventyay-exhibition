@@ -29,15 +29,6 @@
                         {% include 'exhibitors/_i18n_language_switcher.html' %}
                         {% bootstrap_field form.name layout="control" %}
                         {% bootstrap_field form.description layout="control" %}
-                        {% if form.initial.picture %}
-                            <div class="form-group">
-                                <div class="col-md-offset-3 col-md-9">
-                                    <a href="{{ form.initial.picture.url }}" class="productpicture" aria-label="{% trans 'Preview Image' %}">
-                                        <img src="{{ form.initial.picture.url }}" class="img-thumbnail" width="150" alt="{% trans 'Current product picture' %}">
-                                    </a>
-                                </div>
-                            </div>
-                        {% endif %}
                         {% bootstrap_field form.picture layout="control" %}
                         {% bootstrap_field form.category layout="control" %}
                         {% bootstrap_field form.purpose layout="control" %}
@@ -275,4 +266,5 @@
     </div>
     <script src="{% static 'vendored/cropperjs/cropper.min.js' %}"></script>
     <script src="{% static 'eventyay-common/image_cropper.js' %}"></script>
+    <script src="{% static 'eventyay-common/js/event-settings-images.js' %}" type="module"></script>
 {% endblock %}
