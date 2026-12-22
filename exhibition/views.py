@@ -1,7 +1,7 @@
 import json
 import logging
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
@@ -50,6 +50,7 @@ from .forms import (
     ExhibitionOrderBookingForm,
     ExhibitionOrderForm,
     ExhibitionOrderMarkPaidForm,
+    ExhibitionOrderPricesForm,
     ExhibitionOrderProductsForm,
     ExhibitionOrderQuestionForm,
     ExhibitionOrderQuestionOptionFormSet,
@@ -997,11 +998,11 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
             cart_variations.extend([None] * (len(cart_products) - len(cart_variations)))
         cart_prices = list(cart.get("prices") or [])
         selected_prices = {}
-        for pk, raw_price in zip(cart_products, cart_prices, strict=False):
+        for pk, variation_id, raw_price in zip(cart_products, cart_variations, cart_prices, strict=False):
             if raw_price in (None, ""):
                 continue
             try:
-                selected_prices[pk] = Decimal(str(raw_price))
+                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
             except (InvalidOperation, ValueError):
                 continue
         context["selected"] = {
@@ -1010,7 +1011,9 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         selected_variations = {str(pk) for pk in cart_variations if pk}
         context["selected_variations"] = selected_variations
         for product in self.packages:
-            product.initial_price = selected_prices.get(product.pk, product.effective_min_price)
+            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            for variation in getattr(product, "shop_variations", []):
+                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )
@@ -2089,6 +2092,11 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
     form_class = ExhibitionProductForm
     template_name = "exhibitors/product_form.html"
 
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["defer_base_price"] = True
+        return kwargs
+
     def form_invalid(self, form):
         messages.error(self.request, _("We could not save your changes. See below for details."))
         return self.render_to_response(self.get_context_data(form=form))
@@ -2182,31 +2190,56 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
     def _lock_and_check_addon_rules(self, form):
         free_price_ok = self._lock_and_check_addon_free_price(form)
-        return self._lock_and_check_addon_variations(form) and free_price_ok
+        variations_ok = self._lock_and_check_addon_variations(form)
+        return variations_ok and free_price_ok and self._check_free_price_variation_bounds(form)
 
     def _check_free_price_variation_bounds(self, form):
         """Keep an active variation's effective minimum inside the product's range."""
         free_price_max = form.cleaned_data.get("free_price_max")
-        if not form.cleaned_data.get("free_price") or free_price_max is None:
+        if not form.cleaned_data.get("free_price"):
             return True
 
         product_price = form.cleaned_data.get("price")
+        floor = form.cleaned_data.get("free_price_min")
         active_prices = []
+        handled_pks = set()
         if "variations-TOTAL_FORMS" in self.request.POST:
             for variation_form in self.variations_formset.ordered_forms:
                 if variation_form.cleaned_data.get("active"):
-                    active_prices.append(variation_form.cleaned_data.get("price") or product_price)
-        elif getattr(self, "object", None) and self.object.pk:
-            active_prices = [
+                    price = variation_form.cleaned_data.get("price")
+                    active_prices.append(product_price if price is None else price)
+            handled_pks = {
+                var_form.instance.pk
+                for var_form in self.variations_formset.ordered_forms + self.variations_formset.deleted_forms
+                if var_form.instance.pk
+            }
+        if getattr(self, "object", None) and self.object.pk:
+            active_prices.extend(
                 variation.price if variation.price is not None else product_price
-                for variation in self.object.variations.filter(active=True)
-            ]
-
-        if any(price is not None and price > free_price_max for price in active_prices):
-            form.add_error(
-                "free_price_max",
-                _("Maximum price must be greater than or equal to every active variation's price."),
+                for variation in self.object.variations.filter(active=True).exclude(pk__in=handled_pks)
             )
+
+        quantum = Decimal(1).scaleb(-django_settings.CURRENCY_PLACES.get(self.request.event.currency, 2))
+        minima = [
+            (max(price, floor) if floor is not None else price).quantize(quantum, rounding=ROUND_CEILING)
+            for price in active_prices or [product_price]
+        ]
+        if any(price > ExhibitionProduct.MAX_FREE_PRICE for price in minima):
+            form.add_error(
+                "free_price_min",
+                _("The effective minimum price must not be above %(limit)s, the highest amount checkout accepts.")
+                % {"limit": ExhibitionProduct.MAX_FREE_PRICE},
+            )
+            return False
+        if free_price_max is not None and any(
+            price > free_price_max.quantize(quantum, rounding=ROUND_FLOOR) for price in minima
+        ):
+            message = (
+                _("Maximum price must be greater than or equal to every active variation's price.")
+                if active_prices
+                else _("Maximum price must be greater than or equal to the effective minimum.")
+            )
+            form.add_error("free_price_max", message)
             return False
         return True
 
@@ -2770,6 +2803,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             context["products"] = products
             context["line_items"] = list(zip(products, variations, strict=True))
             context["order_form"], context["booking_form"] = self.get_details_forms(products)
+            context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
@@ -2780,20 +2814,25 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         products = list(products_form.cleaned_data["line_products"])
         variations = list(products_form.cleaned_data["line_variations"])
         order_form, booking_form = self.get_details_forms(products, request.POST, request.FILES)
+        prices_form = ExhibitionOrderPricesForm(
+            request.POST, event=request.event, line_items=list(zip(products, variations, strict=True))
+        )
         context = self.get_context_data(
             products_form=products_form,
             products=products,
             line_items=list(zip(products, variations, strict=True)),
             order_form=order_form,
             booking_form=booking_form,
+            prices_form=prices_form,
         )
-        if not (order_form.is_valid() and booking_form.is_valid()):
+        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
                 request.event,
                 products,
                 variations=variations,
+                prices=prices_form.prices,
                 **order_form.order_details(),
                 order_form=order_form,
                 payment_provider=booking_form.cleaned_data["payment_provider"],

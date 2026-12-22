@@ -2882,7 +2882,7 @@ def effective_free_price_min(price, free_price_min):
     return max(price, free_price_min)
 
 
-def clean_free_price_bounds(cleaned_data, form=None):
+def clean_free_price_bounds(cleaned_data, form=None, *, defer_base_price=False):
     """Clear or validate free-price min/max; effective minimum matches checkout pricing."""
     if not cleaned_data.get("free_price"):
         cleaned_data["free_price_min"] = None
@@ -2906,7 +2906,7 @@ def clean_free_price_bounds(cleaned_data, form=None):
             raise ValidationError({"free_price_max": msg})
 
     effective_min = effective_free_price_min(
-        cleaned_data.get("price"),
+        None if defer_base_price else cleaned_data.get("price"),
         cleaned_data.get("free_price_min"),
     )
     if effective_min is not None and effective_min > ExhibitionProduct.MAX_FREE_PRICE:
@@ -2963,8 +2963,9 @@ class ExhibitionProductForm(I18nModelForm):
             "available_until": SplitDateTimePickerWidget(attrs={"data-date-after": "#id_available_from_0"}),
         }
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, defer_base_price=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.defer_base_price = defer_base_price
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
@@ -2982,7 +2983,8 @@ class ExhibitionProductForm(I18nModelForm):
         category = cleaned_data.get("category")
         if cleaned_data.get("free_price") and category and category.is_addon:
             self.add_error("free_price", _("Add-on products cannot use free price input."))
-        clean_free_price_bounds(cleaned_data, form=self)
+        # Active variations replace the base price. The view validates their submitted and retained states.
+        clean_free_price_bounds(cleaned_data, form=self, defer_base_price=self.defer_base_price)
         available_from = cleaned_data.get("available_from")
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:
@@ -3073,6 +3075,32 @@ class ExhibitionOrderProductsForm(forms.Form):
         cleaned["line_products"] = products + [variation.product for variation in variations]
         cleaned["line_variations"] = [None] * len(products) + variations
         return cleaned
+
+
+class ExhibitionOrderPricesForm(forms.Form):
+    """Organisers may override the price of a free-price product without public bounds."""
+
+    def __init__(self, *args, event, line_items, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.price_keys = []
+        for product, variation in line_items:
+            key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            self.price_keys.append(key if product.free_price else None)
+            if product.free_price:
+                label = f"{product} – {variation}" if variation else str(product)
+                self.fields[key] = forms.DecimalField(
+                    label=label,
+                    min_value=0,
+                    max_digits=13,
+                    decimal_places=2,
+                    required=False,
+                    initial=variation.display_price if variation else product.price,
+                )
+                change_decimal_field(self.fields[key], event.currency)
+
+    @property
+    def prices(self):
+        return [self.cleaned_data.get(key) if key else None for key in self.price_keys]
 
 
 class ExhibitionOrderBookingForm(forms.Form):

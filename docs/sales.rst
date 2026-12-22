@@ -181,7 +181,9 @@ For negotiated sponsorships, complimentary booths, invited exhibitors and
 offline agreements, go to **Exhibition → Orders** and click **Create order**:
 
 1. choose the products; inactive products and products outside their sales
-   window can be booked here too;
+   window can be booked here too. For free-price products, enter the agreed
+   amount if it differs from the product or variation price; the public
+   minimum and maximum do not limit organiser-created orders;
 2. fill in the order form. Custom fields are optional here;
 3. set the payment status to *paid* or *pending*, with an optional payment
    method and reference;

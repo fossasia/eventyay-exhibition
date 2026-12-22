@@ -344,7 +344,7 @@ def test_free_price_rounds_before_validating_zero_decimal_currency(event):
 
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
-def test_variation_free_price_input_uses_variation_minimum(event):
+def test_variation_free_price_input_uses_selected_variation_amount(event):
     _enable_plugin(event, manual_payment=True)
     with scopes_disabled():
         product = _product(
@@ -360,14 +360,135 @@ def test_variation_free_price_input_uses_variation_minimum(event):
             price=Decimal("100.00"),
         )
 
+        other = ExhibitionProductVariation.objects.create(
+            product=product, value={"en": "Small booth"}, price=Decimal("75.00")
+        )
+
     client = Client()
     call_html = client.get(_url(event, "public_call")).content.decode()
-    assert f'name="price_{product.pk}"' in call_html
+    assert f'name="price_{product.pk}_{variation.pk}"' in call_html
+    assert f'name="price_{product.pk}_{other.pk}"' in call_html
     assert f'id="price-exhibition-variation-{variation.pk}"' in call_html
+    assert 'value="100.00"' in call_html
+    assert 'value="75.00"' in call_html
     assert 'min="100.00"' in call_html
 
     response = client.post(
         _url(event, "shop"),
-        {"variation": str(variation.pk), f"price_{product.pk}": "125.00"},
+        {
+            "variation": str(variation.pk),
+            f"price_{product.pk}_{variation.pk}": "125.00",
+            f"price_{product.pk}_{other.pk}": "175.00",
+        },
     )
     assert response.status_code == 302
+    assert client.session[checkout_session_key(event)]["prices"] == ["125.00"]
+    assert client.session[checkout_session_key(event)]["variations"] == [variation.pk]
+    call_html = client.get(_url(event, "public_call")).content.decode()
+    assert 'value="125.00"' in call_html
+    assert 'value="75.00"' in call_html
+
+    response = client.post(
+        _url(event, "shop"),
+        {
+            "variation": [str(variation.pk), str(other.pk)],
+            f"price_{product.pk}_{variation.pk}": "125.00",
+            f"price_{product.pk}_{other.pk}": "175.00",
+        },
+    )
+    assert response.status_code == 302
+    assert client.session[checkout_session_key(event)]["prices"] == ["125.00", "175.00"]
+    assert client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA).status_code == 302
+    assert client.post(_url(event, "shop.checkout.payment"), {"payment": "manual"}).status_code == 302
+    assert client.post(_url(event, "shop.checkout.confirm")).status_code == 302
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.total == Decimal("300.00")
+        assert dict(order.positions.values_list("variation_id", "price")) == {
+            variation.pk: Decimal("125.00"),
+            other.pk: Decimal("175.00"),
+        }
+
+
+@pytest.mark.django_db
+def test_fractional_zero_decimal_currency_bounds(event):
+    with scopes_disabled():
+        event.currency = "JPY"
+        event.save(update_fields=["currency"])
+        product = _product(event, price="10.40", free_price=True, free_price_max=Decimal("20.50"))
+        assert product.effective_min_price == Decimal("11")
+        assert product.effective_max_price == Decimal("20")
+        assert product.resolve_custom_price() == Decimal("11")
+        with pytest.raises(ExhibitionOrderError):
+            product.resolve_custom_price("10.40")
+        with pytest.raises(ExhibitionOrderError):
+            product.resolve_custom_price("20.50")
+        assert product.resolve_custom_price("11") == Decimal("11")
+        assert product.resolve_custom_price("20") == Decimal("20")
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_active_variation_bounds_use_final_variations_and_not_base_price(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, price="200.00")
+        variation = ExhibitionProductVariation.objects.create(
+            product=product, value={"en": "Small"}, price=Decimal("100.00")
+        )
+    data = {
+        "name_0": "Supporter Booth",
+        "purpose": "exhibition",
+        "includes_booth": "on",
+        "price": "200.00",
+        "free_price": "on",
+        "free_price_max": "150.00",
+        "active": "on",
+    }
+    assert client.post(_url(event, "products.edit", pk=product.pk), data).status_code == 302
+    with scopes_disabled():
+        variation.price = Decimal("100000001.00")
+        variation.save(update_fields=["price"])
+    response = client.post(_url(event, "products.edit", pk=product.pk), {**data, "free_price_max": ""})
+    assert response.status_code == 200
+    assert "highest amount checkout accepts" in response.content.decode()
+    with scopes_disabled():
+        variation.price = Decimal("180.00")
+        variation.save(update_fields=["price"])
+    response = client.post(
+        _url(event, "products.edit", pk=product.pk),
+        {
+            **data,
+            "variations-TOTAL_FORMS": "0",
+            "variations-INITIAL_FORMS": "0",
+        },
+    )
+    assert response.status_code == 200
+    assert "every active variation" in response.content.decode()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_product_editor_rejects_unrepresentable_retained_variation_bound(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        event.currency = "JPY"
+        event.save(update_fields=["currency"])
+        product = _product(event, price="5.00")
+        ExhibitionProductVariation.objects.create(
+            product=product, value={"en": "Fractional legacy price"}, price=Decimal("10.40")
+        )
+    response = client.post(
+        _url(event, "products.edit", pk=product.pk),
+        {
+            "name_0": "Supporter Booth",
+            "purpose": "exhibition",
+            "includes_booth": "on",
+            "price": "5",
+            "free_price": "on",
+            "free_price_max": "10",
+            "active": "on",
+        },
+    )
+    assert response.status_code == 200
+    assert "every active variation" in response.content.decode()

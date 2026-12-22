@@ -226,7 +226,8 @@ class ShopIndexView(View):
             return redirect(packages_url(request.event))
         chosen_prices = []
         for product, variation in zip(chosen_products, chosen_variations, strict=True):
-            raw_price = request.POST.get(f"price_{product.pk}", "") if product.free_price else None
+            price_key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            raw_price = request.POST.get(price_key, "") if product.free_price else None
             try:
                 chosen_prices.append(product.resolve_custom_price(raw_price, validate_bounds=True, variation=variation))
             except ExhibitionOrderError as exc:
