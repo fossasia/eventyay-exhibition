@@ -256,6 +256,9 @@
         })
 
         if (window.Sortable && sponsorGroupList && sponsorGroupsTable) {
+            sponsorGroupList.querySelectorAll('.dragsort-handle').forEach(function (handle) {
+                handle.draggable = false
+            })
             Sortable.create(sponsorGroupList, {
                 draggable: '.sponsor-group-row',
                 handle: '[data-group-drag-handle]',

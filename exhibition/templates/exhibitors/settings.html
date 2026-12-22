@@ -314,6 +314,7 @@
                         <table class="table table-hover sponsor-groups-table" data-group-reorder-url="{% url 'plugins:exhibition:reorder_groups' organizer=request.event.organizer.slug event=request.event.slug %}">
                             <thead>
                             <tr>
+                                <th class="dragsort-handle-column"><span class="sr-only">{% trans 'Order' %}</span></th>
                                 <th>{% trans "Group Name" %}</th>
                                 <th>{% trans "Level" %}</th>
                                 <th>{% trans "Organizations" %}</th>
@@ -324,6 +325,10 @@
                             <tbody data-sponsor-group-list>
                             {% for group in sponsor_groups %}
                                 <tr class="sponsor-group-row" data-group-id="{{ group.pk }}" data-editor-id="group-editor-{{ group.pk }}">
+                                    <td class="dragsort-handle-column" data-group-drag-handle>
+                                        {% blocktrans trimmed with name=group.localized_name asvar move_label %}Reorder sponsor group {{ name }}{% endblocktrans %}
+                                        {% include 'common/includes/drag_handle.html' with label=move_label %}
+                                    </td>
                                     <td>
                                         <span class="sponsor-group-display-name">{{ group.localized_name }}</span>
                                     </td>
@@ -359,14 +364,11 @@
                                             {% if group.organization_count == 0 %}
                                                 <a href="{% url 'plugins:exhibition:settings.sponsors.delete_group' organizer=request.event.organizer.slug event=request.event.slug pk=group.pk %}" class="btn btn-delete btn-danger btn-sm" title="{% trans 'Delete' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
                                             {% endif %}
-                                            <button type="button" class="btn btn-primary btn-sm sponsor-group-drag-handle" data-group-drag-handle aria-label="{% trans 'Reorder sponsor group' %}" title="{% trans 'Reorder sponsor group' %}" data-toggle="tooltip">
-                                                <i class="fa fa-arrows"></i>
-                                            </button>
                                         </div>
                                     </td>
                                 </tr>
                                 <tr id="group-editor-{{ group.pk }}" class="sponsor-group-editor-row {% if expanded_group_pk != group.pk %}hidden{% endif %}">
-                                    <td colspan="5">
+                                    <td colspan="6">
                                         <form action="" method="post" class="form-horizontal sponsor-group-editor-form">
                                             {% csrf_token %}
                                             <input type="hidden" name="tab" value="sponsors">
