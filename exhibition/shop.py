@@ -102,8 +102,8 @@ def shop_products(event, *, waiting_invite=None):
                 else:
                     variation.sales_date_display = None
 
-                variation.show_original_price = (
-                    variation.original_price is not None and variation.original_price > variation.display_price
+                variation.display_original_price = product.original_price_for_display(
+                    variation.display_price, variation
                 )
 
             # Headline range uses current phases (including sold out) and excludes upcoming unless nothing else exists.
@@ -118,6 +118,7 @@ def shop_products(event, *, waiting_invite=None):
         else:
             product.shop_variations = []
             product.remaining = product.remaining_capacity(quota_cache)
+            product.display_original_price = product.original_price_for_display(product.price)
             product.sold_out = product.remaining == 0
             if waiting_invite and waiting_invite.product_id == product.pk and waiting_invite.has_active_invite:
                 product.sold_out = False
@@ -464,7 +465,14 @@ class ShopCheckoutMixin:
     def summary_entries(self):
         addons_by_base = defaultdict(list)
         for base_idx, prod, price in self.addon_items:
-            addons_by_base[base_idx].append({"product": prod, "price": price})
+            addons_by_base[base_idx].append(
+                {
+                    "product": prod,
+                    "price": price,
+                    # Don't compare a bundled zero price to a paid add-on's original price.
+                    "original_price": prod.original_price_for_display(price) if price == prod.price else None,
+                }
+            )
         entries = []
         for idx, (base_prod, unit_price) in enumerate(zip(self.products, self.item_prices, strict=False)):
             if base_prod:
@@ -474,6 +482,7 @@ class ShopCheckoutMixin:
                         "product": base_prod,
                         "variation": variation,
                         "price": unit_price,
+                        "original_price": base_prod.original_price_for_display(unit_price, variation),
                         "addons": addons_by_base.get(idx, []),
                     }
                 )
@@ -608,6 +617,7 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                 selected_prod_id = None
                 for p in products:
                     p.remaining = p.remaining_capacity()
+                    p.display_original_price = p.original_price_for_display(p.price)
                     p.sold_out = p.remaining == 0
                     matching_count = selection_counts.get((base_idx, rule.pk, p.pk), 0)
                     p.selected_count = matching_count
