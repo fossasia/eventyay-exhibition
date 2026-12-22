@@ -974,11 +974,24 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
     enforce_private = True
 
     @cached_property
+    def waiting_invite(self):
+        from .waitinglist import active_invite_for_code
+
+        return active_invite_for_code(self.request.event, self.request.GET.get("waiting_invite"))
+
+    @cached_property
     def packages(self):
-        return shop_products(self.request.event)
+        return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def page_is_visible(self, settings):
         return bool(self.packages) or self.call_is_visible(settings)
+
+    def get(self, request, *args, **kwargs):
+        if self.waiting_invite:
+            from .shop import ShopIndexView
+
+            return ShopIndexView.as_view()(request, *args, **kwargs)
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1003,6 +1016,7 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )
+        context["waiting_invite"] = self.waiting_invite
         if self.request.user.is_authenticated:
             context["user_requests"] = ExhibitionRequest.objects.filter(
                 event=self.request.event,
