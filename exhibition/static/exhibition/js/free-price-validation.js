@@ -55,7 +55,7 @@ if (packagesForm) {
         input.addEventListener('change', () => validatePriceInput(input))
         input.addEventListener('blur', () => validatePriceInput(input))
 
-        const checkbox = input.closest('.product-row')?.querySelector('input[type="checkbox"][name="product"]')
+        const checkbox = input.closest('.product-row')?.querySelector('input[type="checkbox"][name="product"], input[type="checkbox"][name="variation"]')
         checkbox?.addEventListener('change', () => validatePriceInput(input))
     }
 
@@ -63,7 +63,7 @@ if (packagesForm) {
         let firstInvalid = null
         const rows = packagesForm.querySelectorAll('.product-row')
         for (const row of rows) {
-            const checkbox = row.querySelector('input[type="checkbox"][name="product"]')
+            const checkbox = row.querySelector('input[type="checkbox"][name="product"], input[type="checkbox"][name="variation"]')
             const input = row.querySelector('.input-product-price')
             if (!input || input.disabled || !checkbox || !checkbox.checked) {
                 continue

@@ -1666,8 +1666,11 @@ class ExhibitionProduct(LoggedModel):
             raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
 
         currency = self.event.currency
-        effective_min = self._effective_min_price(variation)
-        effective_max = self.free_price_max
+        # Checkout stores the currency-rounded amount, so validate that amount rather
+        # than accepting a fractional value which rounds outside the configured range.
+        custom_price = round_decimal(custom_price, currency)
+        effective_min = round_decimal(self._effective_min_price(variation), currency)
+        effective_max = round_decimal(self.free_price_max, currency) if self.free_price_max is not None else None
         if validate_bounds:
             if effective_max is not None and custom_price > effective_max:
                 raise ExhibitionOrderError(
@@ -1690,7 +1693,7 @@ class ExhibitionProduct(LoggedModel):
                     _("The entered price is below the permitted minimum. The minimum price is %(min)s %(currency)s.")
                     % {"min": effective_min, "currency": currency}
                 )
-        return round_decimal(max(custom_price, effective_min), currency)
+        return max(custom_price, effective_min)
 
     @property
     def has_variations(self):
@@ -1783,6 +1786,10 @@ class ExhibitionProductVariation(models.Model):
     @property
     def display_price(self):
         return self.price if self.price is not None else self.product.price
+
+    @property
+    def effective_min_price(self):
+        return self.product._effective_min_price(self)
 
     def _previous_active_variation(self):
         """Return the previous active variation of the same product by position, if any."""

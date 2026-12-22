@@ -2184,6 +2184,32 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         free_price_ok = self._lock_and_check_addon_free_price(form)
         return self._lock_and_check_addon_variations(form) and free_price_ok
 
+    def _check_free_price_variation_bounds(self, form):
+        """Keep an active variation's effective minimum inside the product's range."""
+        free_price_max = form.cleaned_data.get("free_price_max")
+        if not form.cleaned_data.get("free_price") or free_price_max is None:
+            return True
+
+        product_price = form.cleaned_data.get("price")
+        active_prices = []
+        if "variations-TOTAL_FORMS" in self.request.POST:
+            for variation_form in self.variations_formset.ordered_forms:
+                if variation_form.cleaned_data.get("active"):
+                    active_prices.append(variation_form.cleaned_data.get("price") or product_price)
+        elif getattr(self, "object", None) and self.object.pk:
+            active_prices = [
+                variation.price if variation.price is not None else product_price
+                for variation in self.object.variations.filter(active=True)
+            ]
+
+        if any(price is not None and price > free_price_max for price in active_prices):
+            form.add_error(
+                "free_price_max",
+                _("Maximum price must be greater than or equal to every active variation's price."),
+            )
+            return False
+        return True
+
     def is_valid(self, form):
         if not form.is_valid():
             return False
@@ -2193,6 +2219,8 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         formsets_ok = True
 
         if "variations-TOTAL_FORMS" in self.request.POST and not self.variations_formset.is_valid():
+            formsets_ok = False
+        if formsets_ok and not self._check_free_price_variation_bounds(form):
             formsets_ok = False
         if formsets_ok and becoming_addon and self._remaining_active_variation_exists():
             messages.error(

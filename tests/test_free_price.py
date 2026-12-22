@@ -12,6 +12,7 @@ from exhibition.models import (
     ExhibitionProduct,
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
+    ExhibitionProductVariation,
 )
 from exhibition.orders import (
     ExhibitionOrderError,
@@ -97,6 +98,13 @@ def test_organizer_can_enable_free_price_and_validate_bounds(event):
     resp = client.post(_url(event, "products.edit", pk=product.pk), min_above_checkout_limit)
     assert resp.status_code == 200
     assert "The effective minimum price must not be above 100000000" in resp.content.decode()
+
+    with scopes_disabled():
+        ExhibitionProductVariation.objects.create(product=product, value={"en": "Large booth"}, price=Decimal("300.00"))
+    bad_max_below_variation = {**base_data, "free_price_max": "250.00"}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), bad_max_below_variation)
+    assert resp.status_code == 200
+    assert "every active variation's price" in resp.content.decode()
 
     ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
     assert ok_resp.status_code == 302
@@ -311,3 +319,52 @@ def test_place_exhibition_order_rejects_out_of_bounds_free_price(event):
         )
         assert order.total == Decimal("175.00")
         assert order.positions.get().price == Decimal("175.00")
+
+
+@pytest.mark.django_db
+def test_free_price_rounds_before_validating_zero_decimal_currency(event):
+    with scopes_disabled():
+        event.currency = "JPY"
+        event.save(update_fields=["currency"])
+        product = _product(
+            event,
+            price="100.00",
+            free_price=True,
+            free_price_min=Decimal("100.00"),
+            free_price_max=Decimal("100.00"),
+        )
+
+    assert product.resolve_custom_price(Decimal("100.49")) == Decimal("100")
+    with pytest.raises(ExhibitionOrderError):
+        product.resolve_custom_price(Decimal("100.50"))
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_variation_free_price_input_uses_variation_minimum(event):
+    _enable_plugin(event, manual_payment=True)
+    with scopes_disabled():
+        product = _product(
+            event,
+            price="50.00",
+            free_price=True,
+            free_price_min=Decimal("60.00"),
+            free_price_max=Decimal("200.00"),
+        )
+        variation = ExhibitionProductVariation.objects.create(
+            product=product,
+            value={"en": "Large booth"},
+            price=Decimal("100.00"),
+        )
+
+    client = Client()
+    call_html = client.get(_url(event, "public_call")).content.decode()
+    assert f'name="price_{product.pk}"' in call_html
+    assert f'id="price-exhibition-variation-{variation.pk}"' in call_html
+    assert 'min="100.00"' in call_html
+
+    response = client.post(
+        _url(event, "shop"),
+        {"variation": str(variation.pk), f"price_{product.pk}": "125.00"},
+    )
+    assert response.status_code == 302

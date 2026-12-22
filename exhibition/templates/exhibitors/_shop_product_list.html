@@ -130,20 +130,50 @@
                                     {% endif %}
                                 </div>
                                 <div class="col-md-2 col-xs-6 price">
-                                    <span class="variation-price-inline">
-                                    {% if variation.show_original_price and variation.sales_state != "upcoming" %}
-                                        <del>{{ variation.original_price|money:event.currency }}</del>
-                                        <ins>
-                                    {% endif %}
-                                    {% if variation.display_price %}
-                                        {{ variation.display_price|money:event.currency }}
+                                    {% if product.free_price and variation.sales_state == "active" %}
+                                        <div class="input-group input-group-price">
+                                            <label class="sr-only" for="price-exhibition-variation-{{ variation.pk }}">
+                                                {% blocktrans trimmed with variation=variation.value|event_localize %}Modify price for {{ variation }}{% endblocktrans %}
+                                            </label>
+                                            <span class="input-group-addon">{{ event.currency }}</span>
+                                            <input type="number" class="form-control input-product-price" placeholder="0"
+                                                   id="price-exhibition-variation-{{ variation.pk }}"
+                                                   min="{{ variation.effective_min_price|money_numberfield:event.currency }}"
+                                                   data-min-error="{% blocktrans trimmed with min=variation.effective_min_price|money:event.currency %}Please enter at least {{ min }}.{% endblocktrans %}"
+                                                   {% if product.free_price_max is not None %}
+                                                       max="{{ product.free_price_max|money_numberfield:event.currency }}"
+                                                       data-max-error="{% blocktrans trimmed with max=product.free_price_max|money:event.currency %}Please enter at most {{ max }}.{% endblocktrans %}"
+                                                   {% endif %}
+                                                   data-invalid-error="{% trans 'Please enter a valid amount.' %}"
+                                                   aria-describedby="price-range-exhibition-variation-{{ variation.pk }} price-error-exhibition-variation-{{ variation.pk }}"
+                                                   name="price_{{ product.pk }}" step="any"
+                                                   value="{{ product.initial_price|default_if_none:variation.effective_min_price|money_numberfield:event.currency }}">
+                                        </div>
+                                        <small id="price-range-exhibition-variation-{{ variation.pk }}" class="text-muted">
+                                            {% if product.free_price_max is not None %}
+                                                {% blocktrans trimmed with min=variation.effective_min_price|money:event.currency max=product.free_price_max|money:event.currency %}({{ min }} – {{ max }}){% endblocktrans %}
+                                            {% else %}
+                                                {% blocktrans trimmed with min=variation.effective_min_price|money:event.currency %}(min. {{ min }}){% endblocktrans %}
+                                            {% endif %}
+                                        </small>
+                                        <div id="price-error-exhibition-variation-{{ variation.pk }}"
+                                             class="help-block text-danger free-price-error" role="alert" aria-live="polite" hidden></div>
                                     {% else %}
-                                        {% trans "FREE" context "price" %}
+                                        <span class="variation-price-inline">
+                                        {% if variation.show_original_price and variation.sales_state != "upcoming" %}
+                                            <del>{{ variation.original_price|money:event.currency }}</del>
+                                            <ins>
+                                        {% endif %}
+                                        {% if variation.display_price %}
+                                            {{ variation.display_price|money:event.currency }}
+                                        {% else %}
+                                            {% trans "FREE" context "price" %}
+                                        {% endif %}
+                                        {% if variation.show_original_price and variation.sales_state != "upcoming" %}
+                                            </ins>
+                                        {% endif %}
+                                        </span>
                                     {% endif %}
-                                    {% if variation.show_original_price and variation.sales_state != "upcoming" %}
-                                        </ins>
-                                    {% endif %}
-                                    </span>
                                 </div>
                                 {% if variation.sales_state != "upcoming" %}
                                     {% if variation.sold_out %}
