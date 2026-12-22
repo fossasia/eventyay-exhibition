@@ -2700,17 +2700,15 @@ class ExhibitionProductCategoryForm(I18nModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        if self.instance.pk and cleaned.get("is_addon"):
-            if ExhibitionProduct.objects.filter(category=self.instance, free_price=True).exists():
-                self.add_error(
-                    "is_addon",
-                    _("Categories containing products with free price input cannot be marked as add-on categories."),
-                )
-            if ExhibitionProductVariation.objects.filter(product__category=self.instance, active=True).exists():
-                self.add_error(
-                    "is_addon",
-                    _("Categories containing products with active variations cannot be marked as add-on categories."),
-                )
+        if (
+            self.instance.pk
+            and cleaned.get("is_addon")
+            and ExhibitionProductVariation.objects.filter(product__category=self.instance, active=True).exists()
+        ):
+            self.add_error(
+                "is_addon",
+                _("Categories containing products with active variations cannot be marked as add-on categories."),
+            )
         return cleaned
 
 
@@ -2882,20 +2880,21 @@ def effective_free_price_min(price, free_price_min):
     return max(price, free_price_min)
 
 
-def clean_free_price_bounds(cleaned_data, form=None, *, defer_base_price=False):
+def clean_free_price_bounds(cleaned_data, form=None):
     """Clear or validate free-price min/max; effective minimum matches checkout pricing."""
     if not cleaned_data.get("free_price"):
         cleaned_data["free_price_min"] = None
         cleaned_data["free_price_max"] = None
         return
 
+    errors = {}
     free_price_min = cleaned_data.get("free_price_min")
     if free_price_min is not None and free_price_min < 0:
         msg = _("The minimum price must not be negative.")
         if form is not None:
             form.add_error("free_price_min", msg)
         else:
-            raise ValidationError({"free_price_min": msg})
+            errors["free_price_min"] = [msg]
 
     free_price_max = cleaned_data.get("free_price_max")
     if free_price_max is not None and free_price_max < 0:
@@ -2903,22 +2902,12 @@ def clean_free_price_bounds(cleaned_data, form=None, *, defer_base_price=False):
         if form is not None:
             form.add_error("free_price_max", msg)
         else:
-            raise ValidationError({"free_price_max": msg})
+            errors["free_price_max"] = [msg]
 
     effective_min = effective_free_price_min(
-        None if defer_base_price else cleaned_data.get("price"),
+        cleaned_data.get("price"),
         cleaned_data.get("free_price_min"),
     )
-    if effective_min is not None and effective_min > ExhibitionProduct.MAX_FREE_PRICE:
-        field = "free_price_min" if free_price_min is not None and free_price_min == effective_min else "price"
-        msg = _("The effective minimum price must not be above %(limit)s, the highest amount checkout accepts.") % {
-            "limit": ExhibitionProduct.MAX_FREE_PRICE
-        }
-        if form is not None:
-            form.add_error(field, msg)
-        else:
-            raise ValidationError({field: msg})
-        return
     if effective_min is not None and free_price_max is not None and effective_min > free_price_max:
         msg = _(
             "Maximum price must be greater than or equal to the effective minimum "
@@ -2927,7 +2916,10 @@ def clean_free_price_bounds(cleaned_data, form=None, *, defer_base_price=False):
         if form is not None:
             form.add_error("free_price_max", msg)
         else:
-            raise ValidationError({"free_price_max": msg})
+            errors.setdefault("free_price_max", []).append(msg)
+
+    if errors:
+        raise ValidationError(errors)
 
 
 class ExhibitionProductForm(I18nModelForm):
@@ -2963,9 +2955,8 @@ class ExhibitionProductForm(I18nModelForm):
             "available_until": SplitDateTimePickerWidget(attrs={"data-date-after": "#id_available_from_0"}),
         }
 
-    def __init__(self, *args, defer_base_price=False, **kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.defer_base_price = defer_base_price
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
@@ -2980,11 +2971,7 @@ class ExhibitionProductForm(I18nModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
-        category = cleaned_data.get("category")
-        if cleaned_data.get("free_price") and category and category.is_addon:
-            self.add_error("free_price", _("Add-on products cannot use free price input."))
-        # Active variations replace the base price. The view validates their submitted and retained states.
-        clean_free_price_bounds(cleaned_data, form=self, defer_base_price=self.defer_base_price)
+        clean_free_price_bounds(cleaned_data, form=self)
         available_from = cleaned_data.get("available_from")
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:

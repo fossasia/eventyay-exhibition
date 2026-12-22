@@ -2,7 +2,7 @@ import os
 import secrets
 import string
 from collections import defaultdict
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -1513,7 +1513,6 @@ class ExhibitionProduct(LoggedModel):
     )
     free_price = models.BooleanField(
         default=False,
-        db_default=False,
         verbose_name=_("Free price input"),
         help_text=_(
             "If this option is active, your users can choose the price themselves. The minimum "
@@ -1646,20 +1645,8 @@ class ExhibitionProduct(LoggedModel):
     def _effective_min_price(self, variation=None):
         base_price = variation.display_price if variation is not None else self.price
         if self.free_price and self.free_price_min is not None:
-            base_price = max(base_price, self.free_price_min)
-        if self.free_price:
-            return self._round_price_bound(base_price, ROUND_CEILING)
+            return max(base_price, self.free_price_min)
         return base_price
-
-    def _round_price_bound(self, price, rounding):
-        quantum = Decimal(1).scaleb(-settings.CURRENCY_PLACES.get(self.event.currency, 2))
-        return Decimal(price).quantize(quantum, rounding=rounding)
-
-    @property
-    def effective_max_price(self):
-        if self.free_price_max is not None:
-            return self._round_price_bound(self.free_price_max, ROUND_FLOOR)
-        return None
 
     def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
         """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
@@ -1678,11 +1665,8 @@ class ExhibitionProduct(LoggedModel):
             raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
 
         currency = self.event.currency
-        # Checkout stores the currency-rounded amount, so validate that amount rather
-        # than accepting a fractional value which rounds outside the configured range.
-        custom_price = round_decimal(custom_price, currency)
         effective_min = self._effective_min_price(variation)
-        effective_max = self.effective_max_price
+        effective_max = self.free_price_max
         if validate_bounds:
             if effective_max is not None and custom_price > effective_max:
                 raise ExhibitionOrderError(
@@ -1705,7 +1689,7 @@ class ExhibitionProduct(LoggedModel):
                     _("The entered price is below the permitted minimum. The minimum price is %(min)s %(currency)s.")
                     % {"min": effective_min, "currency": currency}
                 )
-        return max(custom_price, effective_min)
+        return round_decimal(max(custom_price, effective_min), currency)
 
     @property
     def has_variations(self):

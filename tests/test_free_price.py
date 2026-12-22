@@ -10,8 +10,6 @@ from eventyay.base.models.auth import User
 from exhibition.models import (
     ExhibitionOrder,
     ExhibitionProduct,
-    ExhibitionProductAddOn,
-    ExhibitionProductCategory,
     ExhibitionProductVariation,
 )
 from exhibition.orders import (
@@ -94,20 +92,10 @@ def test_organizer_can_enable_free_price_and_validate_bounds(event):
     assert resp.status_code == 200
     assert "The minimum price must not be negative." in resp.content.decode()
 
-    min_above_checkout_limit = {**base_data, "price": "0.00", "free_price_min": "100000001.00", "free_price_max": ""}
-    resp = client.post(_url(event, "products.edit", pk=product.pk), min_above_checkout_limit)
+    negative_max = {**base_data, "free_price_max": "-5.00"}
+    resp = client.post(_url(event, "products.edit", pk=product.pk), negative_max)
     assert resp.status_code == 200
-    assert "The effective minimum price must not be above 100000000" in resp.content.decode()
-
-    with scopes_disabled():
-        ExhibitionProductVariation.objects.create(product=product, value={"en": "Large booth"}, price=Decimal("300.00"))
-    bad_max_below_variation = {**base_data, "free_price_max": "250.00"}
-    resp = client.post(_url(event, "products.edit", pk=product.pk), bad_max_below_variation)
-    assert resp.status_code == 200
-    assert "every active variation" in resp.content.decode()
-
-    with scopes_disabled():
-        product.variations.update(price=Decimal("200.00"))
+    assert "The maximum price must not be negative." in resp.content.decode()
 
     ok_resp = client.post(_url(event, "products.edit", pk=product.pk), base_data)
     assert ok_resp.status_code == 302
@@ -132,66 +120,6 @@ def test_organizer_can_enable_free_price_and_validate_bounds(event):
 
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
-def test_addon_products_cannot_use_free_price_input(event):
-    client = _organizer_client(event)
-    with scopes_disabled():
-        addon_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
-        regular_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Packages"}, is_addon=False)
-        addon_prod = _product(event, "Extra Badge", price="20.00", category=addon_cat)
-        _product(event, "Sponsor Tier", price="100.00", category=regular_cat, free_price=True)
-
-    enable_resp = client.post(
-        _url(event, "products.edit", pk=addon_prod.pk),
-        {
-            "name_0": "Extra Badge",
-            "category": str(addon_cat.pk),
-            "purpose": "sponsorship",
-            "price": "20.00",
-            "free_price": "on",
-            "active": "on",
-        },
-    )
-    assert enable_resp.status_code == 200
-    assert "Add-on products cannot use free price input." in enable_resp.content.decode()
-    with scopes_disabled():
-        addon_prod.refresh_from_db()
-        assert addon_prod.free_price is False
-
-    cat_resp = client.post(
-        _url(event, "products.categories.edit", pk=regular_cat.pk),
-        {"name_0": "Packages", "is_addon": "on"},
-    )
-    assert cat_resp.status_code == 200
-    assert "Categories containing products with free price input cannot be marked as add-on categories." in (
-        cat_resp.content.decode()
-    )
-    with scopes_disabled():
-        regular_cat.refresh_from_db()
-        assert regular_cat.is_addon is False
-
-        # Even if set on DB, add-on checkout uses fixed price and never applies custom free-price amounts.
-        addon_prod.free_price = True
-        addon_prod.save(update_fields=["free_price"])
-        base = _product(event, "Main Stand", price="200.00")
-        rule = ExhibitionProductAddOn.objects.create(
-            base_product=base, addon_category=addon_cat, min_count=0, max_count=1
-        )
-        _enable_plugin(event)
-
-    shop_client = Client()
-    shop_client.post(_url(event, "shop"), {"product": str(base.pk)})
-    addon_resp = shop_client.post(
-        _url(event, "shop.checkout.addons"),
-        {f"addon_0_{rule.pk}": str(addon_prod.pk), f"price_{addon_prod.pk}": "99.00"},
-    )
-    assert addon_resp.status_code == 302
-    assert shop_client.session[checkout_session_key(event)]["addons"] == [
-        {"base_index": 0, "product_id": addon_prod.pk, "price": "20.00", "rule_id": rule.pk}
-    ]
-
-
-@pytest.mark.django_db
-@override_settings(SITE_URL="https://testserver")
 def test_public_checkout_free_price_validation_order_and_emails(event, django_capture_on_commit_callbacks):
     _enable_plugin(event, manual_payment=False)
     with scopes_disabled():
@@ -211,9 +139,8 @@ def test_public_checkout_free_price_validation_order_and_emails(event, django_ca
     call_html = client.get(_url(event, "public_call")).content.decode()
     assert f'name="price_{product.pk}"' in call_html
     assert 'min="60.00"' in call_html
-    assert 'max="200.00"' in call_html
-    assert f'id="price-error-exhibition-product-{product.pk}"' in call_html
-    assert "free-price-validation.js" in call_html
+    assert 'max="200.00"' not in call_html
+    assert "free-price-validation.js" not in call_html
 
     for bad_val in ("59.99", "200.01", "-10", "not-a-number"):
         bad_resp = client.post(
@@ -325,24 +252,6 @@ def test_place_exhibition_order_rejects_out_of_bounds_free_price(event):
 
 
 @pytest.mark.django_db
-def test_free_price_rounds_before_validating_zero_decimal_currency(event):
-    with scopes_disabled():
-        event.currency = "JPY"
-        event.save(update_fields=["currency"])
-        product = _product(
-            event,
-            price="100.00",
-            free_price=True,
-            free_price_min=Decimal("100.00"),
-            free_price_max=Decimal("100.00"),
-        )
-
-    assert product.resolve_custom_price(Decimal("100.49")) == Decimal("100")
-    with pytest.raises(ExhibitionOrderError):
-        product.resolve_custom_price(Decimal("100.50"))
-
-
-@pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
 def test_variation_free_price_input_uses_selected_variation_amount(event):
     _enable_plugin(event, manual_payment=True)
@@ -408,87 +317,3 @@ def test_variation_free_price_input_uses_selected_variation_amount(event):
             variation.pk: Decimal("125.00"),
             other.pk: Decimal("175.00"),
         }
-
-
-@pytest.mark.django_db
-def test_fractional_zero_decimal_currency_bounds(event):
-    with scopes_disabled():
-        event.currency = "JPY"
-        event.save(update_fields=["currency"])
-        product = _product(event, price="10.40", free_price=True, free_price_max=Decimal("20.50"))
-        assert product.effective_min_price == Decimal("11")
-        assert product.effective_max_price == Decimal("20")
-        assert product.resolve_custom_price() == Decimal("11")
-        with pytest.raises(ExhibitionOrderError):
-            product.resolve_custom_price("10.40")
-        with pytest.raises(ExhibitionOrderError):
-            product.resolve_custom_price("20.50")
-        assert product.resolve_custom_price("11") == Decimal("11")
-        assert product.resolve_custom_price("20") == Decimal("20")
-
-
-@pytest.mark.django_db
-@override_settings(SITE_URL="https://testserver")
-def test_active_variation_bounds_use_final_variations_and_not_base_price(event):
-    client = _organizer_client(event)
-    with scopes_disabled():
-        product = _product(event, price="200.00")
-        variation = ExhibitionProductVariation.objects.create(
-            product=product, value={"en": "Small"}, price=Decimal("100.00")
-        )
-    data = {
-        "name_0": "Supporter Booth",
-        "purpose": "exhibition",
-        "includes_booth": "on",
-        "price": "200.00",
-        "free_price": "on",
-        "free_price_max": "150.00",
-        "active": "on",
-    }
-    assert client.post(_url(event, "products.edit", pk=product.pk), data).status_code == 302
-    with scopes_disabled():
-        variation.price = Decimal("100000001.00")
-        variation.save(update_fields=["price"])
-    response = client.post(_url(event, "products.edit", pk=product.pk), {**data, "free_price_max": ""})
-    assert response.status_code == 200
-    assert "highest amount checkout accepts" in response.content.decode()
-    with scopes_disabled():
-        variation.price = Decimal("180.00")
-        variation.save(update_fields=["price"])
-    response = client.post(
-        _url(event, "products.edit", pk=product.pk),
-        {
-            **data,
-            "variations-TOTAL_FORMS": "0",
-            "variations-INITIAL_FORMS": "0",
-        },
-    )
-    assert response.status_code == 200
-    assert "every active variation" in response.content.decode()
-
-
-@pytest.mark.django_db
-@override_settings(SITE_URL="https://testserver")
-def test_product_editor_rejects_unrepresentable_retained_variation_bound(event):
-    client = _organizer_client(event)
-    with scopes_disabled():
-        event.currency = "JPY"
-        event.save(update_fields=["currency"])
-        product = _product(event, price="5.00")
-        ExhibitionProductVariation.objects.create(
-            product=product, value={"en": "Fractional legacy price"}, price=Decimal("10.40")
-        )
-    response = client.post(
-        _url(event, "products.edit", pk=product.pk),
-        {
-            "name_0": "Supporter Booth",
-            "purpose": "exhibition",
-            "includes_booth": "on",
-            "price": "5",
-            "free_price": "on",
-            "free_price_max": "10",
-            "active": "on",
-        },
-    )
-    assert response.status_code == 200
-    assert "every active variation" in response.content.decode()

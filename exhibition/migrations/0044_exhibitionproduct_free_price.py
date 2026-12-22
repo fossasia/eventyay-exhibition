@@ -13,7 +13,6 @@ class Migration(migrations.Migration):
             model_name="exhibitionproduct",
             name="free_price",
             field=models.BooleanField(
-                db_default=False,
                 default=False,
                 help_text=(
                     "If this option is active, your users can choose the price themselves. The minimum "

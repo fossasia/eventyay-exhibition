@@ -1,7 +1,7 @@
 import json
 import logging
 import uuid
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
@@ -2092,11 +2092,6 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
     form_class = ExhibitionProductForm
     template_name = "exhibitors/product_form.html"
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs["defer_base_price"] = True
-        return kwargs
-
     def form_invalid(self, form):
         messages.error(self.request, _("We could not save your changes. See below for details."))
         return self.render_to_response(self.get_context_data(form=form))
@@ -2151,16 +2146,6 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         ctx["variations_formset"] = self.variations_formset
         return ctx
 
-    def _lock_and_check_addon_free_price(self, form):
-        category = form.cleaned_data.get("category")
-        if not (category and form.cleaned_data.get("free_price")):
-            return True
-        locked_category = ExhibitionProductCategory.objects.select_for_update().filter(pk=category.pk).first()
-        if locked_category and locked_category.is_addon:
-            form.add_error("free_price", _("Add-on products cannot use free price input."))
-            return False
-        return True
-
     def _remaining_active_variation_exists(self):
         product = getattr(self, "object", None)
         if "variations-TOTAL_FORMS" not in self.request.POST:
@@ -2188,61 +2173,6 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
             return False
         return True
 
-    def _lock_and_check_addon_rules(self, form):
-        free_price_ok = self._lock_and_check_addon_free_price(form)
-        variations_ok = self._lock_and_check_addon_variations(form)
-        return variations_ok and free_price_ok and self._check_free_price_variation_bounds(form)
-
-    def _check_free_price_variation_bounds(self, form):
-        """Keep an active variation's effective minimum inside the product's range."""
-        free_price_max = form.cleaned_data.get("free_price_max")
-        if not form.cleaned_data.get("free_price"):
-            return True
-
-        product_price = form.cleaned_data.get("price")
-        floor = form.cleaned_data.get("free_price_min")
-        active_prices = []
-        handled_pks = set()
-        if "variations-TOTAL_FORMS" in self.request.POST:
-            for variation_form in self.variations_formset.ordered_forms:
-                if variation_form.cleaned_data.get("active"):
-                    price = variation_form.cleaned_data.get("price")
-                    active_prices.append(product_price if price is None else price)
-            handled_pks = {
-                var_form.instance.pk
-                for var_form in self.variations_formset.ordered_forms + self.variations_formset.deleted_forms
-                if var_form.instance.pk
-            }
-        if getattr(self, "object", None) and self.object.pk:
-            active_prices.extend(
-                variation.price if variation.price is not None else product_price
-                for variation in self.object.variations.filter(active=True).exclude(pk__in=handled_pks)
-            )
-
-        quantum = Decimal(1).scaleb(-django_settings.CURRENCY_PLACES.get(self.request.event.currency, 2))
-        minima = [
-            (max(price, floor) if floor is not None else price).quantize(quantum, rounding=ROUND_CEILING)
-            for price in active_prices or [product_price]
-        ]
-        if any(price > ExhibitionProduct.MAX_FREE_PRICE for price in minima):
-            form.add_error(
-                "free_price_min",
-                _("The effective minimum price must not be above %(limit)s, the highest amount checkout accepts.")
-                % {"limit": ExhibitionProduct.MAX_FREE_PRICE},
-            )
-            return False
-        if free_price_max is not None and any(
-            price > free_price_max.quantize(quantum, rounding=ROUND_FLOOR) for price in minima
-        ):
-            message = (
-                _("Maximum price must be greater than or equal to every active variation's price.")
-                if active_prices
-                else _("Maximum price must be greater than or equal to the effective minimum.")
-            )
-            form.add_error("free_price_max", message)
-            return False
-        return True
-
     def is_valid(self, form):
         if not form.is_valid():
             return False
@@ -2252,8 +2182,6 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         formsets_ok = True
 
         if "variations-TOTAL_FORMS" in self.request.POST and not self.variations_formset.is_valid():
-            formsets_ok = False
-        if formsets_ok and not self._check_free_price_variation_bounds(form):
             formsets_ok = False
         if formsets_ok and becoming_addon and self._remaining_active_variation_exists():
             messages.error(
@@ -2374,7 +2302,7 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
         form.instance.event = self.request.event
         blocked = False
         with transaction.atomic():
-            if not self._lock_and_check_addon_rules(form):
+            if not self._lock_and_check_addon_variations(form):
                 blocked = True
             else:
                 response = super().form_valid(form)
@@ -2403,7 +2331,7 @@ class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
         blocked = False
         try:
             with transaction.atomic():
-                if not self._lock_and_check_addon_rules(form):
+                if not self._lock_and_check_addon_variations(form):
                     blocked = True
                 else:
                     response = super().form_valid(form)
@@ -2505,15 +2433,8 @@ class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, Upda
         blocked = False
         with transaction.atomic():
             locked = ExhibitionProductCategory.objects.select_for_update().get(pk=self.object.pk)
-            becoming_addon = form.cleaned_data.get("is_addon")
-            if becoming_addon and ExhibitionProduct.objects.filter(category=locked, free_price=True).exists():
-                blocked = True
-                form.add_error(
-                    "is_addon",
-                    _("Categories containing products with free price input cannot be marked as add-on categories."),
-                )
             if (
-                becoming_addon
+                form.cleaned_data.get("is_addon")
                 and ExhibitionProductVariation.objects.filter(product__category=locked, active=True).exists()
             ):
                 blocked = True
@@ -2521,7 +2442,7 @@ class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, Upda
                     "is_addon",
                     _("Categories containing products with active variations cannot be marked as add-on categories."),
                 )
-            if not blocked:
+            else:
                 response = super().form_valid(form)
                 if form.has_changed():
                     self.object.log_action(
