@@ -25,6 +25,9 @@ product has:
   Products can also enable **Free price input** with an optional **Minimum
   price** (falling back to the product price when higher) and **Maximum price**
   so buyers enter what they want to pay (not supported for add-on products);
+- an optional **Sales tax** rule, selected from the event's tax settings.
+  The configured prices (including variations and free-price input bounds)
+  include or exclude tax according to this rule;
 - an optional category, which groups products on the public page, for example
   "Sponsorship" and "Exhibition";
 - **Active**, and an optional **Available from** / **Available until** window.
@@ -78,6 +81,30 @@ Exhibition product            No           Yes
 Sponsorship with a booth      Yes          Yes
 Sponsorship without a booth   Yes          No
 ============================  ===========  ================
+
+Sales tax
+---------
+
+Configure tax rules in the event's regular **Tax** settings, then select a
+rule in the exhibition product's **Price** section. Standard tax rates use
+the same calculation and rounding as Tickets. Fixed prices on the public
+Call for Exhibitors and in the checkout follow the event's net/gross display
+setting; chosen free-price amounts use the product's configured inclusive or
+exclusive price convention, explicitly labelled at entry. The amount payable
+is always the gross total. Paid add-ons follow their own product's tax rule;
+included add-ons cost zero.
+
+Checkout, order pages, confirmation emails and order invoices show the net
+total and tax breakdown. Each order position stores the tax rate, tax amount
+and tax name as sold, so changes to tax rules or product prices do not change
+previous orders. Products with no tax rule and historical orders are unchanged.
+
+Exhibition checkout does not yet collect a structured invoice country or
+verify VAT IDs. Rules using reverse charge or custom country-specific
+conditions are not supported and cannot be configured for exhibition products.
+If an existing rule is changed to use one of those features, checkout blocks
+affected products until the organizer selects a supported rule. Remove the
+rule from exhibition products before deleting it in the event's tax settings.
 
 Limiting the number of booths
 -----------------------------
