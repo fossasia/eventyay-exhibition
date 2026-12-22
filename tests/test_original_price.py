@@ -62,17 +62,24 @@ def test_organizer_can_create_edit_and_clear_original_price(shop_event):
         "original_price": "100.00",
         "active": "on",
     }
-    assert 'name="original_price"' in client.get(_url(shop_event, "products.add")).content.decode()
+    form_html = client.get(_url(shop_event, "products.add")).content.decode()
+    assert 'name="original_price"' in form_html
+    assert form_html.index('name="free_price_max"') < form_html.index('name="original_price"')
     assert client.post(_url(shop_event, "products.add"), data).status_code == 302
     with scopes_disabled():
         product = ExhibitionProduct.objects.get(event=shop_event)
         assert product.original_price == Decimal("100.00")
         assert product.price == Decimal("50.00")
     edit_url = _url(shop_event, "products.edit", pk=product.pk)
-    assert client.post(edit_url, {**data, "original_price": "-1.00"}).status_code == 200
+    assert client.post(edit_url, {**data, "original_price": "invalid"}).status_code == 200
     with scopes_disabled():
         product.refresh_from_db()
         assert product.original_price == Decimal("100.00")
+    # Like Tickets, the optional cosmetic field has no additional minimum-price validator.
+    assert client.post(edit_url, {**data, "original_price": "-1.00"}).status_code == 302
+    with scopes_disabled():
+        product.refresh_from_db()
+        assert product.original_price == Decimal("-1.00")
     assert client.post(edit_url, {**data, "original_price": "120.00"}).status_code == 302
     with scopes_disabled():
         product.refresh_from_db()
@@ -87,7 +94,8 @@ def test_organizer_can_create_edit_and_clear_original_price(shop_event):
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
 @pytest.mark.parametrize(
-    "original_price,expected", [(None, False), ("40.00", False), ("50.00", False), ("100.00", True)]
+    "original_price,expected",
+    [(None, False), ("-1.00", False), ("0.00", False), ("40.00", False), ("50.00", False), ("100.00", True)],
 )
 def test_only_higher_original_price_is_displayed(shop_event, original_price, expected):
     with scopes_disabled():
@@ -125,6 +133,20 @@ def test_variation_original_price_overrides_or_inherits_product_price(shop_event
     assert "150.00" in by_name["Custom"].select_one(".price del").get_text()
     assert "60.00" in by_name["Custom"].select_one(".price ins").get_text()
     assert by_name["No discount"].select_one(".price del") is None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("has_variation", [False, True])
+def test_free_price_input_is_wrapped_in_ticket_style_comparison_markup(shop_event, has_variation):
+    with scopes_disabled():
+        product = _product(shop_event, original_price=Decimal("100.00"), free_price=True)
+        if has_variation:
+            ExhibitionProductVariation.objects.create(product=product, value={"en": "Large"})
+    html = Client().get(_url(shop_event, "public_call")).content.decode()
+    row = BeautifulSoup(html, "html.parser").select_one(f"#exhibition-product-{product.pk}")
+    assert "100.00" in row.select_one(".price del").get_text()
+    assert row.select_one(".price ins input.input-product-price")["value"] == "50.00"
 
 
 @pytest.mark.django_db

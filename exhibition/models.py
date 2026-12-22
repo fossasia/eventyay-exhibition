@@ -1545,7 +1545,6 @@ class ExhibitionProduct(LoggedModel):
         null=True,
         max_digits=13,
         decimal_places=2,
-        validators=[MinValueValidator(Decimal("0.00"))],
         help_text=_(
             "If set, this will be displayed next to the current price to show that the current price is a "
             "discounted one. This is just a cosmetic setting and will not actually impact pricing."
