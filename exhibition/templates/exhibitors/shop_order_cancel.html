@@ -1,0 +1,35 @@
+{% extends "pretixpresale/event/base.html" %}
+{% load i18n %}
+
+{% block pagetitle %}{% trans "Cancel order" %}{% endblock %}
+
+{% block content %}
+    <main aria-label="{% trans 'Cancel order' %}">
+        <h2>
+            {% blocktrans trimmed with code=order.code %}
+                Cancel order: {{ code }}
+            {% endblocktrans %}
+        </h2>
+        <p>{% trans "Are you sure you want to cancel this order? This cannot be undone." %}</p>
+        {% if order.total %}
+            <div class="alert alert-warning">
+                {% trans "Canceling this order does not automatically refund payments. If you have already paid, contact the organizer about your refund." %}
+            </div>
+        {% endif %}
+        <form method="post">
+            {% csrf_token %}
+            <div class="row checkout-button-row">
+                <div class="col-md-4">
+                    <a class="btn btn-block btn-default btn-lg" href="{{ order_url }}">
+                        {% trans "Go back" %}
+                    </a>
+                </div>
+                <div class="col-md-4 col-md-offset-4">
+                    <button class="btn btn-block btn-danger btn-lg" type="submit">
+                        {% trans "Cancel order" %}
+                    </button>
+                </div>
+            </div>
+        </form>
+    </main>
+{% endblock %}

@@ -949,6 +949,7 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["is_pending"] = order.status == ExhibitionOrderStatus.PENDING
         context["is_paid"] = order.status == ExhibitionOrderStatus.PAID
         context["requires_approval"] = order.can_be_approved
+        context["buyer_cancellation_error"] = order.buyer_cancellation_error
         context["payment_instructions"] = payment_instructions(order)
         provider = self.request.event.get_payment_providers().get(order.payment_provider)
         context["payment_method"] = provider.public_name if provider else ""
@@ -959,6 +960,34 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
             self.request.event, "shop.order.invoice", code=order.code, secret=order.secret
         )
         return context
+
+
+class ShopOrderCancelView(ShopOrderMixin, TemplateView):
+    """Confirm and cancel an order using the buyer's secret order link."""
+
+    template_name = "exhibitors/shop_order_cancel.html"
+
+    def get(self, request, *args, **kwargs):
+        if error := self.order.buyer_cancellation_error:
+            messages.error(request, error)
+            return redirect(self.order_url())
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["event"] = self.request.event
+        context["order"] = self.order
+        context["order_url"] = self.order_url()
+        return context
+
+    def post(self, request, *args, **kwargs):
+        try:
+            self.order.cancel(by_buyer=True)
+        except ExhibitionOrderStateError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(request, _("Your order has been canceled."))
+        return redirect(self.order_url())
 
 
 class ShopOrderPayChangeView(ShopOrderMixin, TemplateView):

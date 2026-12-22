@@ -146,6 +146,22 @@
                 </table>
             </div>
         </div>
+        {% if is_pending or is_paid %}
+            <div class="panel panel-primary">
+                <div class="panel-heading">
+                    <h3 class="panel-title">{% trans "Cancellation" %}</h3>
+                </div>
+                <div class="panel-body">
+                    {% if buyer_cancellation_error %}
+                        <p>{{ buyer_cancellation_error }}</p>
+                    {% else %}
+                        <a href="{% url 'plugins:exhibition:shop.order.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}" class="btn btn-danger">
+                            {% trans "Cancel order" %}
+                        </a>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
         <div class="panel panel-primary panel-contact">
             <div class="panel-heading">
                 <h3 class="panel-title">{% trans "Contact information" %}</h3>

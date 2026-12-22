@@ -1606,6 +1606,14 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    allow_cancel = models.BooleanField(
+        default=True,
+        verbose_name=_("Allow product to be canceled or changed"),
+        help_text=_(
+            "If this is unchecked, orders containing this product cannot be canceled by buyers, "
+            "but organizers can still cancel them."
+        ),
+    )
     allow_waitinglist = models.BooleanField(
         default=True,
         db_default=True,
@@ -2092,6 +2100,15 @@ class ExhibitionOrder(LoggedModel):
         return self.status != ExhibitionOrderStatus.CANCELLED
 
     @property
+    def buyer_cancellation_error(self):
+        """Return the reason why a buyer cannot cancel this order, or None if allowed."""
+        if self.status not in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID):
+            return _("This order cannot be canceled in its current state.")
+        if self.positions.filter(product__allow_cancel=False).exists():
+            return _("This order contains a product that cannot be canceled by buyers. Please contact the organizer.")
+        return None
+
+    @property
     def can_be_approved(self):
         return self.status == ExhibitionOrderStatus.PENDING and self.require_approval
 
@@ -2153,8 +2170,15 @@ class ExhibitionOrder(LoggedModel):
             self.log_action(LOG_ORDER_DENIED, user=user)
             self.release_organization(user=user)
 
-    def cancel(self, *, user=None):
+    def cancel(self, *, user=None, by_buyer=False):
         with transaction.atomic():
+            if by_buyer:
+                # Recheck the cancellation policy against current data, not the order page
+                # the buyer might have loaded before an organizer changed the settings.
+                current = type(self).objects.select_for_update().get(pk=self.pk)
+                if error := current.buyer_cancellation_error:
+                    raise ExhibitionOrderStateError(error)
+                self.refresh_from_db()
             self._transition(
                 {ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID, ExhibitionOrderStatus.EXPIRED},
                 ExhibitionOrderStatus.CANCELLED,

@@ -2943,6 +2943,7 @@ class ExhibitionProductForm(I18nModelForm):
             "available_from",
             "available_until",
             "require_approval",
+            "allow_cancel",
             "allow_waitinglist",
             "start_next_variation_on_sellout",
         ]
