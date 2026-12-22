@@ -18,7 +18,7 @@
         {% blocktrans trimmed %}
             Quotas limit how many of their products can be sold. A product on several quotas can be sold while all
             of them have room, and a product on no quota can be sold without a limit. Pending and paid orders take
-            up capacity; cancelled and expired orders release it.
+            up capacity; cancelled and expired orders release it. Waiting-list reservations are shown separately.
         {% endblocktrans %}
     </p>
     <p>
@@ -46,6 +46,7 @@
                     <th>{% trans "Products" %}</th>
                     <th>{% trans "Total capacity" %}</th>
                     <th>{% trans "Sold" %}</th>
+                    <th>{% trans "Reserved (waiting list)" %}</th>
                     <th>{% trans "Capacity left" %}</th>
                     <th class="action-col-2"></th>
                 </tr>
@@ -75,7 +76,8 @@
                             </ul>
                         </td>
                         <td data-label="{% trans 'Total capacity' %}">{% if quota.size is None %}{% trans "Unlimited" %}{% else %}{{ quota.size }}{% endif %}</td>
-                        <td data-label="{% trans 'Sold' %}">{{ quota.used }}</td>
+                        <td data-label="{% trans 'Sold' %}">{{ quota.sold }}</td>
+                        <td data-label="{% trans 'Reserved (waiting list)' %}">{{ quota.reserved }}</td>
                         <td class="list-meta" data-label="{% trans 'Capacity left' %}">
                             {% if quota.size is None %}
                                 <span class="label label-success">{% trans "Unlimited" %}</span>

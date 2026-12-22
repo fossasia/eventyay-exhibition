@@ -21,8 +21,11 @@ from .models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionProductVariation,
+    ExhibitionWaitingListEntry,
+    ExhibitionWaitingListException,
     reserve_quota_capacity,
 )
+from .waitinglist import active_invite_for_code, trigger_assignment
 
 # Bank transfer used to be offered too; eventyay removed that provider (fossasia/eventyay#7936), so orders
 # still stored with it can only move on to a method listed here.
@@ -181,6 +184,7 @@ def place_exhibition_order(
     check_availability=True,
     paid=False,
     payment_reference="",
+    waiting_invite_code=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
     items = normalize_order_items(products, variations)
@@ -198,6 +202,11 @@ def place_exhibition_order(
 
     addon_list = list(addons or [])
     products = [product for product, _variation in items]
+    waiting_invite = active_invite_for_code(event, waiting_invite_code) if waiting_invite_code else None
+    if waiting_invite_code and waiting_invite is None:
+        raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
+    if waiting_invite and waiting_invite.product_id not in {product.pk for product in products}:
+        raise ExhibitionOrderError("The waiting-list invite does not match the selected products.")
 
     now = timezone.now()
     resolved_prices = []
@@ -249,7 +258,24 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
-        reserve_quota_capacity(all_items)
+        # Re-load the invite under the same transaction as quota locks so a second
+        # concurrent checkout cannot redeem a stale in-memory invite.
+        if waiting_invite is not None:
+            submitted_code = waiting_invite_code
+            waiting_invite = (
+                ExhibitionWaitingListEntry.objects.select_for_update()
+                .filter(
+                    pk=waiting_invite.pk,
+                    invite_code=submitted_code,
+                    invite_redeemed_at__isnull=True,
+                    invite_valid_until__gt=timezone.now(),
+                )
+                .select_related("product")
+                .first()
+            )
+            if waiting_invite is None:
+                raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
+        reserve_quota_capacity(all_items, ignore_invite=waiting_invite)
         order = ExhibitionOrder.objects.create(
             event=event,
             organization_name=organization_name,
@@ -301,6 +327,11 @@ def place_exhibition_order(
             },
             user=user,
         )
+        if waiting_invite is not None:
+            try:
+                waiting_invite.mark_redeemed(order)
+            except ExhibitionWaitingListException as exc:
+                raise ExhibitionOrderError(str(exc)) from exc
         if needs_approval:
             pass
         elif not total:
@@ -318,10 +349,19 @@ def expire_overdue_orders(now=None):
         expires__lt=now or timezone.now(),
     ).select_related("event")
     expired = 0
+    events = set()
     for order in overdue:
         try:
             order.expire()
         except ExhibitionOrderStateError:
             continue
         expired += 1
+        events.add(order.event_id)
+    for event_id in events:
+        from eventyay.base.models import Event
+
+        try:
+            trigger_assignment(Event.objects.get(pk=event_id))
+        except Event.DoesNotExist:
+            continue
     return expired
