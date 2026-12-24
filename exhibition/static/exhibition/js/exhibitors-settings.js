@@ -159,6 +159,10 @@
             if (levelElement) {
                 levelElement.textContent = item.level
             }
+            var levelInput = document.querySelector('input[name="group-' + item.id + '-level"]')
+            if (levelInput) {
+                levelInput.value = item.level
+            }
         })
     }
 
@@ -257,8 +261,16 @@
 
         if (sponsorGroupList && sponsorGroupsTable) {
             var handleSelector = '[data-group-drag-handle] .dragsort-handle'
+            var savingOrder = false
+            var queuedOrderSave = false
             var saveGroupOrder = function () {
                 syncEditorRows(sponsorGroupList)
+                if (savingOrder) {
+                    queuedOrderSave = true
+                    return
+                }
+                savingOrder = true
+                queuedOrderSave = false
                 var orderedGroupIds = getOrderedGroupIds(sponsorGroupList)
 
                 fetch(sponsorGroupsTable.dataset.groupReorderUrl, {
@@ -281,9 +293,18 @@
                         return response.json()
                     })
                     .then(function (data) {
-                        updateDisplayedLevels(sponsorGroupList, data.levels)
+                        if (!queuedOrderSave) {
+                            updateDisplayedLevels(sponsorGroupList, data.levels)
+                        }
+                        savingOrder = false
+                        if (queuedOrderSave) {
+                            queuedOrderSave = false
+                            saveGroupOrder()
+                        }
                     })
                     .catch(function () {
+                        savingOrder = false
+                        queuedOrderSave = false
                         window.location.reload()
                     })
             }
@@ -296,7 +317,8 @@
 
             sponsorGroupList.addEventListener('keydown', function (event) {
                 var handle = event.target.closest(handleSelector)
-                if (!handle || ['ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(event.key) === -1) return
+                if (!handle || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                if (['ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(event.key) === -1) return
                 var row = handle.closest('.sponsor-group-row')
                 var groupRows = Array.from(sponsorGroupList.querySelectorAll(':scope > .sponsor-group-row'))
                 var index = groupRows.indexOf(row)
