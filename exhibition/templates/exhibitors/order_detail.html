@@ -143,7 +143,9 @@
                     <th>{% trans "Product" %}</th>
                     <th>{% trans "Product purpose" %}</th>
                     <th>{% trans "Includes exhibition booth" %}</th>
-                    <th class="text-right">{% trans "Price" %}</th>
+                    <th class="text-right">{% if order.tax_breakdown and order.event.settings.display_net_prices %}{% trans "Net price" %}
+                        {% elif order.tax_breakdown %}{% trans "Gross price" %}
+                        {% else %}{% trans "Price" %}{% endif %}</th>
                 </tr>
                 </thead>
                 <tbody>
@@ -156,11 +158,29 @@
                         </td>
                         <td>{{ position.get_purpose_display }}</td>
                         <td>{% if position.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                        <td class="text-right">{% if position.price %}{{ position.price|money:order.currency }}{% else %}{% trans "Free" %}{% endif %}</td>
+                        <td class="text-right">{% if order.event.settings.display_net_prices and order.tax_breakdown %}
+                            {{ position.net_price|money:order.currency }}
+                        {% elif position.price %}{{ position.price|money:order.currency }}{% else %}{% trans "Free" %}{% endif %}
+                        {% if position.tax_rate and position.price %}
+                            <br><small>
+                                {% trans "taxes" as fallback_tax_name %}
+                                {% if order.event.settings.display_net_prices %}
+                                    {% blocktrans trimmed with rate=position.tax_rate|floatformat:-2 taxname=position.tax_name|default:fallback_tax_name %}
+                                        <strong>plus</strong> {{ rate }}% {{ taxname }}
+                                    {% endblocktrans %}
+                                {% else %}
+                                    {% blocktrans trimmed with rate=position.tax_rate|floatformat:-2 taxname=position.tax_name|default:fallback_tax_name %}
+                                        incl. {{ rate }}% {{ taxname }}
+                                    {% endblocktrans %}
+                                {% endif %}
+                            </small>
+                        {% endif %}
+                        </td>
                     </tr>
                 {% endfor %}
                 </tbody>
                 <tfoot>
+                    {% include "exhibitors/_order_tax_rows.html" with currency=order.currency columns=3 tax_breakdown=order.tax_breakdown net_total=order.net_total %}
                 <tr>
                     <th colspan="3">{% trans "Total" %}</th>
                     <th class="text-right">{{ order.total|money:order.currency }}</th>

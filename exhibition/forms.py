@@ -2936,6 +2936,7 @@ class ExhibitionProductForm(I18nModelForm):
             "purpose",
             "includes_booth",
             "price",
+            "tax_rule",
             "free_price",
             "free_price_min",
             "free_price_max",
@@ -2962,6 +2963,8 @@ class ExhibitionProductForm(I18nModelForm):
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
+        self.fields["tax_rule"].queryset = self.event.tax_rules.all()
+        self.fields["tax_rule"].empty_label = _("No taxation")
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -2970,6 +2973,12 @@ class ExhibitionProductForm(I18nModelForm):
         if price is not None and price < 0:
             raise ValidationError(_("The price must not be negative."))
         return price
+
+    def clean_tax_rule(self):
+        tax_rule = self.cleaned_data.get("tax_rule")
+        if tax_rule and (tax_rule.eu_reverse_charge or tax_rule.has_custom_rules):
+            raise ValidationError(_("Exhibition products do not support reverse charge or custom country rules."))
+        return tax_rule
 
     def clean(self):
         cleaned_data = super().clean()
@@ -3069,18 +3078,25 @@ class ExhibitionOrderProductsForm(forms.Form):
             ExhibitionProduct.objects.filter(event=event)
             .annotate(_has_active_variation=Exists(has_active_variation))
             .filter(_has_active_variation=False)
+            .select_related("tax_rule")
             .in_sales_order()
         )
+
+        def price_label(product, price):
+            amount = money_filter(price, event.currency)
+            tax_label = product.shop_tax_label
+            return f"{amount} {tax_label}" if tax_label else amount
+
         self.fields["products"].label_from_instance = lambda product: (
-            f"{product} ({money_filter(product.price, event.currency)})"
+            f"{product} ({price_label(product, product.shop_price)})"
         )
         self.fields["variations"].queryset = (
             ExhibitionProductVariation.objects.filter(product__event=event, active=True)
-            .select_related("product")
+            .select_related("product__tax_rule")
             .order_by("product__position", "product_id", "position", "id")
         )
         self.fields["variations"].label_from_instance = lambda variation: (
-            f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})"
+            f"{variation.product} – {variation} ({price_label(variation.product, variation.shop_price)})"
         )
 
     def clean(self):
@@ -3111,7 +3127,8 @@ class ExhibitionOrderPricesForm(forms.Form):
                     max_digits=13,
                     decimal_places=2,
                     required=False,
-                    initial=variation.display_price if variation else product.price,
+                    initial=product.price_in_basis(variation.display_price if variation else product.price, "gross"),
+                    help_text=_("New price (gross)") if product.tax_rule_id else "",
                 )
                 change_decimal_field(self.fields[key], event.currency)
 

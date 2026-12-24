@@ -1,0 +1,16 @@
+{% load i18n %}
+{% load money %}
+{% if tax_breakdown %}
+    <tr>
+        <th colspan="{{ columns }}" scope="row">{% trans "Net total" %}</th>
+        <td class="text-right">{{ net_total|money:currency }}</td>
+    </tr>
+    {% for tax in tax_breakdown %}
+        <tr>
+            <th colspan="{{ columns }}" scope="row">
+                {% blocktrans trimmed with name=tax.name rate=tax.rate|floatformat:-2 %}{{ name }} ({{ rate }}%){% endblocktrans %}
+            </th>
+            <td class="text-right">{{ tax.amount|money:currency }}</td>
+        </tr>
+    {% endfor %}
+{% endif %}

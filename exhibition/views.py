@@ -149,7 +149,7 @@ from .orders import (
     place_exhibition_order,
     send_order_email,
 )
-from .shop import checkout_session_key, group_by_category, shop_products
+from .shop import cart_price_basis, checkout_session_key, group_by_category, shop_products
 from .social_links import serialize_social_link
 from .utils import (
     VOUCHER_CSV_FILENAME,
@@ -1015,7 +1015,9 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
             if raw_price in (None, ""):
                 continue
             try:
-                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
+                price = Decimal(str(raw_price))
+                if price.is_finite() and price >= 0:
+                    selected_prices[(pk, variation_id)] = price
             except (InvalidOperation, ValueError):
                 continue
         context["selected"] = {
@@ -1023,10 +1025,21 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         }
         selected_variations = {str(pk) for pk in cart_variations if pk}
         context["selected_variations"] = selected_variations
+        basis = cart_price_basis(cart)
         for product in self.packages:
-            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            selected_price = selected_prices.get((product.pk, None))
+            product.initial_price = (
+                product.shop_display_price(selected_price, base_price_is=basis)
+                if selected_price is not None
+                else product.shop_min_price
+            )
             for variation in getattr(product, "shop_variations", []):
-                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
+                selected_price = selected_prices.get((product.pk, variation.pk))
+                variation.initial_price = (
+                    product.shop_display_price(selected_price, base_price_is=basis)
+                    if selected_price is not None
+                    else variation.shop_min_price
+                )
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )

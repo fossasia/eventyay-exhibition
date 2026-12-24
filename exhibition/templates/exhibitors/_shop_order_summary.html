@@ -6,7 +6,11 @@
         <tr>
             <th scope="col">{% trans "Product" %}</th>
             <th scope="col">{% trans "Exhibition booth" %}</th>
-            <th scope="col" class="text-right">{% trans "Price" %}</th>
+            <th scope="col" class="text-right">
+                {% if tax_breakdown and event.settings.display_net_prices %}{% trans "Net price" %}
+                {% elif tax_breakdown %}{% trans "Gross price" %}
+                {% else %}{% trans "Price" %}{% endif %}
+            </th>
         </tr>
     </thead>
     <tbody>
@@ -19,7 +23,12 @@
                     {% endif %}
                 </td>
                 <td>{% if entry.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                <td class="text-right">{{ entry.price|money:event.currency }}</td>
+                <td class="text-right">
+                    {{ entry.price|money:event.currency }}
+                    {% if entry.price and entry.product.shop_tax_label %}
+                        <br><small>{{ entry.product.shop_tax_label }}</small>
+                    {% endif %}
+                </td>
             </tr>
             {% for addon in entry.addons %}
                 <tr class="addon-row text-muted">
@@ -29,7 +38,12 @@
                         <span class="label label-info">{% trans "Add-on" %}</span>
                     </td>
                     <td>{% if addon.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                    <td class="text-right">{% if addon.price %}{{ addon.price|money:event.currency }}{% else %}{% trans "Free" %}{% endif %}</td>
+                    <td class="text-right">
+                        {% if addon.price %}
+                            {{ addon.price|money:event.currency }}
+                            {% if addon.product.shop_tax_label %}<br><small>{{ addon.product.shop_tax_label }}</small>{% endif %}
+                        {% else %}{% trans "Free" %}{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
         {% empty %}
@@ -37,12 +51,13 @@
                 <tr>
                     <td>{{ product.name|event_localize }}</td>
                     <td>{% if product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                    <td class="text-right">{{ product.price|money:event.currency }}</td>
+                    <td class="text-right">{{ product.shop_price|money:event.currency }}</td>
                 </tr>
             {% endfor %}
         {% endfor %}
     </tbody>
     <tfoot>
+        {% include "exhibitors/_order_tax_rows.html" with currency=event.currency columns=2 %}
         <tr>
             <th scope="row" colspan="2">{% trans "Total" %}</th>
             <th class="text-right">{{ total|money:event.currency }}</th>

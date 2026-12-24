@@ -80,7 +80,7 @@
                                                         {% elif cat_group.rule.price_included %}
                                                             <span class="text-success font-weight-bold">{% trans "Free" %}</span>
                                                         {% else %}
-                                                            <strong>{{ prod.price|money:event.currency }}</strong>
+                                                            <strong>{{ prod.shop_price|money:event.currency }}{% if prod.shop_tax_label %} <small>{{ prod.shop_tax_label }}</small>{% endif %}</strong>
                                                         {% endif %}
                                                     </span>
                                                 </label>
@@ -112,7 +112,7 @@
                                                             {% elif cat_group.rule.price_included %}
                                                                 <span class="text-success font-weight-bold">{% trans "Free" %}</span>
                                                             {% else %}
-                                                                {{ prod.price|money:event.currency }}
+                                                                {{ prod.shop_price|money:event.currency }}{% if prod.shop_tax_label %} <small>{{ prod.shop_tax_label }}</small>{% endif %}
                                                             {% endif %}
                                                         </td>
                                                         <td class="text-right">

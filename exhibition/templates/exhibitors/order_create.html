@@ -42,9 +42,9 @@
                     {% for product, variation in line_items %}
                         <li>
                             {% if variation %}
-                                {{ product }} – {{ variation }} ({{ variation.display_price|money:request.event.currency }})
+                                {{ product }} – {{ variation }} ({{ variation.shop_price|money:request.event.currency }}{% if product.shop_tax_label %} {{ product.shop_tax_label }}{% endif %})
                             {% else %}
-                                {{ product }} ({{ product.price|money:request.event.currency }})
+                                {{ product }} ({{ product.shop_price|money:request.event.currency }}{% if product.shop_tax_label %} {{ product.shop_tax_label }}{% endif %})
                             {% endif %}
                             {% if not product.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
                         </li>

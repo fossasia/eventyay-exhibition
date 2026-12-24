@@ -20,6 +20,7 @@ from django.utils.html import escape
 from django.utils.translation import gettext, gettext_lazy as _lazy, gettext_noop, ngettext, override
 from eventyay.base.models import PriceModeChoices
 from eventyay.base.services.mail import mail
+from eventyay.base.templatetags.money import money_filter
 from i18nfield.strings import LazyI18nString
 
 logger = logging.getLogger(__name__)
@@ -513,7 +514,22 @@ def order_invoice_url(exhibition_order):
 
 
 def order_product_list(exhibition_order):
-    return "\n".join(f"- {position}" for position in exhibition_order.positions.all())
+    lines = [f"- {position}" for position in exhibition_order.positions.all()]
+    if exhibition_order.tax_breakdown:
+        lines.append(
+            gettext("Net total: %(amount)s")
+            % {"amount": money_filter(exhibition_order.net_total, exhibition_order.currency)}
+        )
+        for row in exhibition_order.tax_breakdown:
+            lines.append(
+                gettext("%(name)s (%(rate)s%%): %(amount)s")
+                % {
+                    "name": row["name"],
+                    "rate": row["rate"],
+                    "amount": money_filter(row["amount"], exhibition_order.currency),
+                }
+            )
+    return "\n".join(lines)
 
 
 def waiting_list_invite_url(entry):
