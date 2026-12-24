@@ -353,7 +353,7 @@ class ShopCheckoutMixin:
         """Resolve cart add-ons against current rules and prices.
 
         Returns ``(items, error_message)`` where items are
-        ``(base_index, ExhibitionProduct, Decimal(price))`` tuples.
+        ``(base_index, ExhibitionProduct, Decimal(price), price_included)`` tuples.
         """
         addons_data = list(self.cart.get("addons") or [])
         if not self.has_addons_step and not addons_data:
@@ -394,7 +394,7 @@ class ShopCheckoutMixin:
                         return [], _("Please review your add-on choices.")
                     selected_pks.append(prod.pk)
                     price = Decimal("0.00") if rule.price_included else prod.price
-                    items.append((base_idx, prod, price))
+                    items.append((base_idx, prod, price, rule.price_included))
 
                 if not rule.multi_allowed and len(selected_pks) != len(set(selected_pks)):
                     return [], _("Please review your add-on choices.")
@@ -409,7 +409,7 @@ class ShopCheckoutMixin:
     def addon_items(self):
         """List of tuples: (base_index, ExhibitionProduct, Decimal(price))"""
         items, error = self._resolved_addons
-        return [] if error else items
+        return [] if error else [(base_idx, prod, price) for base_idx, prod, price, _included in items]
 
     @property
     def addon_resolve_error(self):
@@ -464,13 +464,13 @@ class ShopCheckoutMixin:
     @cached_property
     def summary_entries(self):
         addons_by_base = defaultdict(list)
-        for base_idx, prod, price in self.addon_items:
+        items, error = self._resolved_addons
+        for base_idx, prod, price, included in [] if error else items:
             addons_by_base[base_idx].append(
                 {
                     "product": prod,
                     "price": price,
-                    # Don't compare a bundled zero price to a paid add-on's original price.
-                    "original_price": prod.original_price_for_display(price) if price == prod.price else None,
+                    "original_price": None if included else prod.original_price_for_display(price),
                 }
             )
         entries = []

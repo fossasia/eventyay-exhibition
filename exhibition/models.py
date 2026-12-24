@@ -1697,7 +1697,9 @@ class ExhibitionProduct(LoggedModel):
         A variation's original price takes precedence over the product's original price,
         which serves as the fallback for variations without their own comparison price.
         """
-        original_price = (variation.original_price or self.original_price) if variation else self.original_price
+        original_price = (
+            variation.original_price if variation and variation.original_price is not None else self.original_price
+        )
         if original_price is not None and price.is_finite() and original_price > price:
             return original_price
         return None

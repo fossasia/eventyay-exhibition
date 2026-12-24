@@ -75,11 +75,10 @@ def test_organizer_can_create_edit_and_clear_original_price(shop_event):
     with scopes_disabled():
         product.refresh_from_db()
         assert product.original_price == Decimal("100.00")
-    # Like Tickets, the optional cosmetic field has no additional minimum-price validator.
-    assert client.post(edit_url, {**data, "original_price": "-1.00"}).status_code == 302
+    assert client.post(edit_url, {**data, "original_price": "-1.00"}).status_code == 200
     with scopes_disabled():
         product.refresh_from_db()
-        assert product.original_price == Decimal("-1.00")
+        assert product.original_price == Decimal("100.00")
     assert client.post(edit_url, {**data, "original_price": "120.00"}).status_code == 302
     with scopes_disabled():
         product.refresh_from_db()
@@ -118,6 +117,7 @@ def test_variation_original_price_overrides_or_inherits_product_price(shop_event
             ("Inherited", "50.00", None),
             ("Custom", "60.00", "150.00"),
             ("No discount", "70.00", "60.00"),
+            ("Zero override", "50.00", "0.00"),
         ):
             ExhibitionProductVariation.objects.create(
                 product=product,
@@ -133,6 +133,7 @@ def test_variation_original_price_overrides_or_inherits_product_price(shop_event
     assert "150.00" in by_name["Custom"].select_one(".price del").get_text()
     assert "60.00" in by_name["Custom"].select_one(".price ins").get_text()
     assert by_name["No discount"].select_one(".price del") is None
+    assert by_name["Zero override"].select_one(".price del") is None
 
 
 @pytest.mark.django_db
@@ -205,12 +206,50 @@ def test_variation_checkout_uses_the_selected_variation_comparison_price(shop_ev
 
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
+def test_zero_variation_override_is_not_replaced_at_checkout(shop_event):
+    with scopes_disabled():
+        product = _product(shop_event, original_price=Decimal("100.00"))
+        variation = ExhibitionProductVariation.objects.create(
+            product=product, value={"en": "Large"}, price=Decimal("50.00"), original_price=Decimal("0.00")
+        )
+    client = Client()
+    client.post(_url(shop_event, "shop"), {"variation": str(variation.pk)})
+    client.post(_url(shop_event, "shop.checkout.details"), CUSTOMER_DATA)
+    client.post(_url(shop_event, "shop.checkout.payment"), {"payment": "manual"})
+    confirm = client.get(_url(shop_event, "shop.checkout.confirm"))
+    assert confirm.status_code == 200
+    assert confirm.context["summary_entries"][0]["original_price"] is None
+    assert not _del_text(confirm.content)
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_product_original_price_respects_currency_precision(shop_event):
+    with scopes_disabled():
+        shop_event.currency = "JPY"
+        shop_event.save(update_fields=["currency"])
+        user = User.objects.create_user(email="organizer@example.com", password="secret", fullname="Organizer")
+        team = shop_event.organizer.teams.create(name="Organizers", all_events=True, can_change_event_settings=True)
+        team.members.add(user)
+    client = Client()
+    client.force_login(user)
+    data = {"name_0": "Booth", "purpose": "exhibition", "price": "50", "original_price": "100.10", "active": "on"}
+    response = client.post(_url(shop_event, "products.add"), data)
+    assert response.status_code == 200
+    assert "original_price" in response.context["form"].errors
+    with scopes_disabled():
+        assert not ExhibitionProduct.objects.filter(event=shop_event).exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
 @pytest.mark.parametrize("price_included", [True, False])
-def test_addon_original_price_does_not_confuse_included_packages(shop_event, price_included):
+@pytest.mark.parametrize("addon_price", ["0.00", "10.00"])
+def test_addon_original_price_does_not_confuse_included_packages(shop_event, price_included, addon_price):
     with scopes_disabled():
         category = ExhibitionProductCategory.objects.create(event=shop_event, name={"en": "Add-ons"}, is_addon=True)
         product = _product(shop_event)
-        addon = _product(shop_event, price="10.00", original_price=Decimal("15.00"), category=category)
+        addon = _product(shop_event, price=addon_price, original_price=Decimal("15.00"), category=category)
         rule = ExhibitionProductAddOn.objects.create(
             base_product=product,
             addon_category=category,
@@ -227,5 +266,5 @@ def test_addon_original_price_does_not_confuse_included_packages(shop_event, pri
     client.post(_url(shop_event, "shop.checkout.payment"), {"payment": "manual"})
     confirm = client.get(_url(shop_event, "shop.checkout.confirm"))
     assert confirm.status_code == 200
-    assert confirm.context["total"] == Decimal("50.00" if price_included else "60.00")
+    assert confirm.context["total"] == Decimal("50.00") + (Decimal("0.00") if price_included else Decimal(addon_price))
     assert any("15.00" in text for text in _del_text(confirm.content)) == (not price_included)
