@@ -258,6 +258,31 @@ def test_deleting_tax_rule_requires_detaching_products_but_keeps_order_snapshot(
 
 
 @pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_tax_delete_view_keeps_rule_used_by_exhibition_product(event):
+    with scopes_disabled():
+        enable_plugin(event)
+        vat = rule(event)
+        item = product(event, vat)
+        user = User.objects.create_user(email="tax-organizer@example.com", password="secret")
+        team = event.organizer.teams.create(name="Organizer", all_events=True, can_change_event_settings=True)
+        team.members.add(user)
+    client = Client()
+    client.force_login(user)
+    delete_url = reverse(
+        "control:event.settings.tax.delete",
+        kwargs={"organizer": event.organizer.slug, "event": event.slug, "rule": vat.pk},
+    )
+    response = client.post(delete_url, follow=True)
+    assert response.status_code == 200
+    assert "in use and cannot be deleted" in response.content.decode()
+    with scopes_disabled():
+        assert TaxRule.objects.filter(pk=vat.pk).exists()
+        item.refresh_from_db()
+        assert item.tax_rule_id == vat.pk
+
+
+@pytest.mark.django_db
 def test_paid_taxed_invoice_displays_original_net_and_tax(event):
     with scopes_disabled():
         enable_plugin(event)
