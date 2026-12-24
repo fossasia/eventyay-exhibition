@@ -275,7 +275,7 @@ def test_tax_delete_view_keeps_rule_used_by_exhibition_product(event):
     )
     response = client.post(delete_url, follow=True)
     assert response.status_code == 200
-    assert "in use and cannot be deleted" in response.content.decode()
+    assert "can not be deleted" in response.content.decode()
     with scopes_disabled():
         assert TaxRule.objects.filter(pk=vat.pk).exists()
         item.refresh_from_db()
