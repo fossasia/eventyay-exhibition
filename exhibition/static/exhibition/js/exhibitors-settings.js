@@ -255,47 +255,78 @@
             })
         })
 
-        if (window.Sortable && sponsorGroupList && sponsorGroupsTable) {
-            sponsorGroupList.querySelectorAll('.dragsort-handle').forEach(function (handle) {
-                handle.draggable = false
-            })
-            Sortable.create(sponsorGroupList, {
-                draggable: '.sponsor-group-row',
-                handle: '[data-group-drag-handle] .dragsort-handle',
-                animation: 150,
-                ghostClass: 'sortable-ghost',
-                chosenClass: 'sortable-chosen',
-                onEnd: function () {
-                    syncEditorRows(sponsorGroupList)
-                    var orderedGroupIds = getOrderedGroupIds(sponsorGroupList)
+        if (sponsorGroupList && sponsorGroupsTable) {
+            var handleSelector = '[data-group-drag-handle] .dragsort-handle'
+            var saveGroupOrder = function () {
+                syncEditorRows(sponsorGroupList)
+                var orderedGroupIds = getOrderedGroupIds(sponsorGroupList)
 
-                    fetch(sponsorGroupsTable.dataset.groupReorderUrl, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRFToken': getCookie('eventyay_csrftoken') || getCookie('csrftoken'),
-                        },
-                        credentials: 'include',
-                        body: JSON.stringify({
-                            action: 'reorder_groups',
-                            tab: 'sponsors',
-                            group_ids: orderedGroupIds,
-                        }),
+                fetch(sponsorGroupsTable.dataset.groupReorderUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('eventyay_csrftoken') || getCookie('csrftoken'),
+                    },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        action: 'reorder_groups',
+                        tab: 'sponsors',
+                        group_ids: orderedGroupIds,
+                    }),
+                })
+                    .then(function (response) {
+                        if (!response.ok) {
+                            throw new Error('Could not update sponsor group order.')
+                        }
+                        return response.json()
                     })
-                        .then(function (response) {
-                            if (!response.ok) {
-                                throw new Error('Could not update sponsor group order.')
-                            }
-                            return response.json()
-                        })
-                        .then(function (data) {
-                            updateDisplayedLevels(sponsorGroupList, data.levels)
-                        })
-                        .catch(function () {
-                            window.location.reload()
-                        })
-                },
+                    .then(function (data) {
+                        updateDisplayedLevels(sponsorGroupList, data.levels)
+                    })
+                    .catch(function () {
+                        window.location.reload()
+                    })
+            }
+
+            sponsorGroupList.addEventListener('focusin', function (event) {
+                if (event.target.matches(handleSelector)) {
+                    event.target.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Home End')
+                }
             })
+
+            sponsorGroupList.addEventListener('keydown', function (event) {
+                var handle = event.target.closest(handleSelector)
+                if (!handle || ['ArrowUp', 'ArrowDown', 'Home', 'End'].indexOf(event.key) === -1) return
+                var row = handle.closest('.sponsor-group-row')
+                var groupRows = Array.from(sponsorGroupList.querySelectorAll(':scope > .sponsor-group-row'))
+                var index = groupRows.indexOf(row)
+                if (index === -1) return
+                event.preventDefault()
+                var target = {
+                    ArrowUp: index - 1,
+                    ArrowDown: index + 1,
+                    Home: 0,
+                    End: groupRows.length - 1,
+                }[event.key]
+                if (!groupRows[target] || target === index) return
+                groupRows[target].insertAdjacentElement(target < index ? 'beforebegin' : 'afterend', row)
+                saveGroupOrder()
+                handle.focus()
+            })
+
+            if (window.Sortable) {
+                sponsorGroupList.querySelectorAll('.dragsort-handle').forEach(function (handle) {
+                    handle.draggable = false
+                })
+                Sortable.create(sponsorGroupList, {
+                    draggable: '.sponsor-group-row',
+                    handle: handleSelector,
+                    animation: 150,
+                    ghostClass: 'sortable-ghost',
+                    chosenClass: 'sortable-chosen',
+                    onEnd: saveGroupOrder,
+                })
+            }
         }
     })
 })()
