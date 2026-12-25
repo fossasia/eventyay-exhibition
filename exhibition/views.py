@@ -2436,7 +2436,7 @@ class ExhibitionProductCategoryListView(ExhibitionProductCategoryMixin, ListView
     context_object_name = "categories"
 
     def get_queryset(self):
-        return super().get_queryset().annotate(product_count=Count("products"))
+        return super().get_queryset().annotate(product_count=Count("products")).order_by("position", "pk")
 
 
 class ExhibitionProductCategoryFormMixin(ExhibitionProductCategoryMixin):
