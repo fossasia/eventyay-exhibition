@@ -23,8 +23,8 @@
     {% trans "Updated" as label_updated %}
     {% include "exhibitors/_filter_form.html" %}
     <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
-    {% if exhibition_requests %}
         <div class="request-action-feedback" data-request-feedback></div>
+    {% if exhibition_requests %}
         <div class="table-responsive"
              data-request-actions-url="{% url 'plugins:exhibition:request.actions' organizer=request.event.organizer.slug event=request.event.slug %}"
              data-selection-ids="{{ selectable_ids|join:' ' }}"
