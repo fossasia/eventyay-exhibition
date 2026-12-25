@@ -13,6 +13,7 @@ from exhibition.models import (
     ExhibitionProduct,
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
+    ExhibitionProductVariation,
     ExhibitionQuota,
 )
 from exhibition.orders import place_exhibition_order
@@ -303,3 +304,81 @@ def test_the_add_on_step_still_enforces_a_minimum_the_add_ons_do_not_reach(event
 
     assert response.status_code == 200
     assert "You need to select at least 3 products of the product Staff Pass." in response.content.decode()
+
+
+def _variation(product, value):
+    return ExhibitionProductVariation.objects.create(product=product, value={"en": value})
+
+
+def _cart(client, event):
+    return client.session.get(checkout_session_key(event), {})
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_the_limits_count_every_variation_of_a_product(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        product = _product(event, min_per_order=2, max_per_order=3)
+        small = _variation(product, "Small")
+        large = _variation(product, "Large")
+    client = Client()
+
+    response = client.post(_url(event, "shop"), {f"variation_quantity_{small.pk}": "1"}, follow=True)
+    assert "at least 2" in response.content.decode()
+    assert _cart_products(client, event) == []
+
+    response = client.post(
+        _url(event, "shop"),
+        {f"variation_quantity_{small.pk}": "2", f"variation_quantity_{large.pk}": "2"},
+        follow=True,
+    )
+    assert "more than 3" in response.content.decode()
+    assert _cart_products(client, event) == []
+
+    client.post(_url(event, "shop"), {f"variation_quantity_{small.pk}": "1", f"variation_quantity_{large.pk}": "1"})
+    cart = _cart(client, event)
+    assert cart["products"] == [product.pk, product.pk]
+    assert sorted(cart["variations"]) == sorted([small.pk, large.pk])
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_each_unit_of_a_free_price_product_keeps_the_chosen_price(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        product = _product(event, price="10.00", free_price=True, max_per_order=5)
+    client = Client()
+
+    client.post(_url(event, "shop"), {f"quantity_{product.pk}": "3", f"price_{product.pk}": "25"})
+    cart = _cart(client, event)
+    assert cart["products"] == [product.pk] * 3
+    assert [Decimal(price) for price in cart["prices"]] == [Decimal("25.00")] * 3
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_the_back_office_form_books_variation_quantities_within_the_limits(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, max_per_order=3)
+        small = _variation(product, "Small")
+        large = _variation(product, "Large")
+
+    response = client.get(
+        _url(event, "orders.add"),
+        {f"variation_quantity_{small.pk}": "2", f"variation_quantity_{large.pk}": "2"},
+    )
+    assert "more than 3" in response.content.decode()
+
+    response = client.get(_url(event, "orders.add"), {f"variation_quantity_{small.pk}": "2"})
+    assert "2 &times; Extra Badge – Small" in response.content.decode()
+
+    client.post(
+        _url(event, "orders.add"),
+        {**CUSTOMER_DATA, "variations": [small.pk, small.pk, large.pk], "payment_status": "paid"},
+    )
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.positions.filter(variation=small).count() == 2
+        assert order.positions.filter(variation=large).count() == 1

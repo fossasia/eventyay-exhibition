@@ -5,7 +5,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('exhibition', '0040_exhibitionproduct_require_approval'),
+        ('exhibition', '0046_exhibitionproduct_original_price'),
     ]
 
     operations = [

@@ -1,6 +1,8 @@
 import uuid
 from collections import Counter, defaultdict
+from datetime import timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.contrib import messages
 from django.core.files.storage import default_storage
@@ -9,12 +11,14 @@ from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.datastructures import MultiValueDict
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.views import View
 from django.views.generic import TemplateView
 from eventyay.control.forms import ExtFileField
+from eventyay.helpers.daterange import format_variation_sales_date
 
 from .forms import ExhibitionOrderForm
 from .invoice import invoice_response
@@ -25,6 +29,8 @@ from .models import (
     ExhibitionOrderStateError,
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionProductVariation,
+    ExhibitionQuotaCache,
     ExhibitionQuotaExceeded,
 )
 from .orders import (
@@ -34,30 +40,111 @@ from .orders import (
     send_order_email,
     usable_payment_providers,
 )
+from .waitinglist import active_invite_for_code, waiting_list_enabled
 
 QUANTITY_FIELD_PREFIX = "quantity_"
+VARIATION_QUANTITY_FIELD_PREFIX = "variation_quantity_"
 
 
 def checkout_session_key(event):
     return f"exhibition_checkout_{event.pk}"
 
 
-def shop_products(event):
-    """The exhibition products on sale now, in sales order, each told whether its quotas are sold out."""
+def shop_products(event, *, waiting_invite=None):
+    """The exhibition products on sale now, in sales order, with sales-window state and quota capacity."""
+    now_dt = timezone.now()
+    event_tz = ZoneInfo(event.settings.timezone or event.timezone or "UTC")
+    current_year = now_dt.astimezone(event_tz).year
     products = list(
         ExhibitionProduct.objects.filter(event=event)
-        .available()
+        .available(now_dt)
         .exclude(category__is_addon=True)
         .in_sales_order()
         .select_related("category")
+        .prefetch_related("variations")
     )
+    quota_cache = ExhibitionQuotaCache(event)
+    list_enabled = waiting_list_enabled(event)
+    visible_products = []
     for product in products:
-        product.remaining = product.remaining_capacity()
-        # A product whose quota cannot cover its minimum per order can never be ordered.
-        product.sold_out = product.remaining is not None and product.remaining < max(product.min_per_order or 1, 1)
-        limits = [limit for limit in (product.effective_max_per_order, product.remaining) if limit is not None]
-        product.max_quantity = min(limits)
-    return products
+        all_active = [variation for variation in product.variations.all() if variation.active]
+        if all_active:
+            # Keep ended rows in product.variations for previous-sellout lookups, while hiding them from buyers.
+            variations = [
+                variation
+                for variation in all_active
+                if not variation.available_until or variation.available_until >= now_dt
+            ]
+            if not variations:
+                continue
+
+            phase_years = {current_year}
+            for variation in variations:
+                if variation.available_from:
+                    phase_years.add(variation.available_from.astimezone(event_tz).year)
+                if variation.available_until:
+                    local_until = variation.available_until.astimezone(event_tz)
+                    if local_until.hour == 0 and local_until.minute == 0:
+                        phase_years.add((local_until.date() - timedelta(days=1)).year)
+                    else:
+                        phase_years.add(local_until.year)
+            include_year = len(phase_years) > 1
+
+            for variation in variations:
+                variation.product = product
+                variation.remaining = variation.remaining_capacity(quota_cache)
+                variation.sold_out = variation.remaining == 0
+                if variation.available_from and variation.available_from > now_dt:
+                    variation.sales_state = "active" if variation._opened_early_by_sellout(quota_cache) else "upcoming"
+                else:
+                    variation.sales_state = "active"
+                if variation.sales_state == "active" and variation.sold_out:
+                    variation.sales_state = "sold_out"
+
+                if variation.sales_state == "active" and variation.available_until:
+                    variation.sales_date_display = format_variation_sales_date(
+                        variation.available_until, event_tz, until=True, include_year=include_year
+                    )
+                elif variation.sales_state == "upcoming" and variation.available_from:
+                    variation.sales_date_display = format_variation_sales_date(
+                        variation.available_from, event_tz, until=False, include_year=include_year
+                    )
+                else:
+                    variation.sales_date_display = None
+
+                variation.display_original_price = product.original_price_for_display(
+                    variation.display_price, variation
+                )
+                variation.max_quantity = min(
+                    limit for limit in (product.effective_max_per_order, variation.remaining) if limit is not None
+                )
+
+            # Headline range uses current phases (including sold out) and excludes upcoming unless nothing else exists.
+            price_vars = [variation for variation in variations if variation.sales_state != "upcoming"] or variations
+            prices = [variation.display_price for variation in price_vars]
+            product.shop_variations = variations
+            product.min_price = min(prices)
+            product.max_price = max(prices)
+            product.sold_out = all(variation.sold_out for variation in variations)
+            product.remaining = None
+            product.show_waiting_list = False
+        else:
+            product.shop_variations = []
+            product.remaining = product.remaining_capacity(quota_cache)
+            product.display_original_price = product.original_price_for_display(product.price)
+            # A product whose quota cannot cover its minimum per order can never be ordered.
+            product.sold_out = product.remaining is not None and product.remaining < max(product.min_per_order or 1, 1)
+            if waiting_invite and waiting_invite.product_id == product.pk and waiting_invite.has_active_invite:
+                product.sold_out = False
+                product.waiting_invite = waiting_invite
+            product.show_waiting_list = bool(
+                product.sold_out and list_enabled and product.allow_waitinglist and product.is_available()
+            )
+            product.max_quantity = min(
+                limit for limit in (product.effective_max_per_order, product.remaining) if limit is not None
+            )
+        visible_products.append(product)
+    return visible_products
 
 
 def group_by_category(products):
@@ -102,17 +189,54 @@ class ShopIndexView(View):
     """Starts the checkout with the packages picked on the call for exhibitors page."""
 
     @cached_property
+    def waiting_invite(self):
+        code = self.request.GET.get("waiting_invite") or self.request.POST.get("waiting_invite")
+        return active_invite_for_code(self.request.event, code)
+
+    @cached_property
     def products(self):
-        return shop_products(self.request.event)
+        return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def get(self, request, *args, **kwargs):
+        invite = self.waiting_invite
+        if invite:
+            key = checkout_session_key(request.event)
+            cart = request.session.get(key, {})
+            cart["products"] = [invite.product_id]
+            # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
+            cart["variations"] = [None]
+            cart.pop("prices", None)
+            cart["waiting_invite"] = invite.invite_code
+            cart.pop("addons", None)
+            request.session[key] = cart
+            messages.success(
+                request,
+                _("Your waiting-list invite for {product} has been applied. Please complete checkout.").format(
+                    product=invite.product
+                ),
+            )
+            if invite.product.addons.exists():
+                return redirect(shop_url(request.event, "shop.checkout.addons"))
+            return redirect(shop_url(request.event, "shop.checkout.details"))
         return redirect(packages_url(request.event))
 
     def post(self, request, *args, **kwargs):
         on_sale = {str(product.pk): product for product in self.products}
-        counts = Counter(request.POST.getlist("product"))
+        variations_by_id = {
+            str(variation.pk): (product, variation)
+            for product in self.products
+            for variation in getattr(product, "shop_variations", [])
+        }
+        product_counts = Counter(request.POST.getlist("product"))
+        variation_counts = Counter(request.POST.getlist("variation"))
         for key, value in request.POST.items():
-            if not key.startswith(QUANTITY_FIELD_PREFIX) or not value.strip():
+            if key.startswith(VARIATION_QUANTITY_FIELD_PREFIX):
+                counts, pk = variation_counts, key.removeprefix(VARIATION_QUANTITY_FIELD_PREFIX)
+            elif key.startswith(QUANTITY_FIELD_PREFIX):
+                counts, pk = product_counts, key.removeprefix(QUANTITY_FIELD_PREFIX)
+            else:
+                continue
+            if not value.strip():
                 continue
             try:
                 quantity = int(value)
@@ -121,18 +245,61 @@ class ShopIndexView(View):
             if quantity < 0:
                 messages.error(request, _("Please enter a valid quantity."))
                 return redirect(packages_url(request.event))
-            counts[key.removeprefix(QUANTITY_FIELD_PREFIX)] += quantity
-        counts = {pk: count for pk, count in counts.items() if count}
-        if not counts:
+            counts[pk] += quantity
+
+        chosen = []
+        for pk, count in product_counts.items():
+            if not count:
+                continue
+            product = on_sale.get(pk)
+            if product is None:
+                messages.error(request, _("One of the selected products is no longer on sale."))
+                return redirect(packages_url(request.event))
+            if product.has_variations:
+                messages.error(request, _("Please choose a variation for {product}.").format(product=product))
+                return redirect(packages_url(request.event))
+            chosen.append((product, None, count))
+        for pk, count in variation_counts.items():
+            if not count:
+                continue
+            item = variations_by_id.get(pk)
+            if item is None:
+                messages.error(request, _("One of the selected products is no longer on sale."))
+                return redirect(packages_url(request.event))
+            product, variation = item
+            if variation.sales_state == "upcoming":
+                messages.error(
+                    request,
+                    _("{products} is not yet on sale.").format(products=f"{product} – {variation}"),
+                )
+                return redirect(packages_url(request.event))
+            if (
+                variation.sold_out
+                or variation.sales_state != "active"
+                or (variation.remaining is not None and count > variation.remaining)
+            ):
+                messages.error(
+                    request,
+                    _("{products} is sold out.").format(products=f"{product} – {variation}"),
+                )
+                return redirect(packages_url(request.event))
+            chosen.append((product, variation, count))
+
+        if not chosen:
             messages.error(request, _("Please select at least one product."))
             return redirect(packages_url(request.event))
-        if any(pk not in on_sale for pk in counts):
-            messages.error(request, _("One of the selected products is no longer on sale."))
-            return redirect(packages_url(request.event))
         sold_out = [
-            on_sale[pk]
-            for pk, count in counts.items()
-            if on_sale[pk].sold_out or (on_sale[pk].remaining is not None and count > on_sale[pk].remaining)
+            product
+            for product, variation, count in chosen
+            if variation is None
+            and (
+                product.sold_out
+                or (
+                    product.remaining is not None
+                    and count > product.remaining
+                    and not getattr(product, "waiting_invite", None)
+                )
+            )
         ]
         if sold_out:
             messages.error(
@@ -140,26 +307,48 @@ class ShopIndexView(View):
                 _("{products} is sold out.").format(products=", ".join(str(product) for product in sold_out)),
             )
             return redirect(packages_url(request.event))
+        units_per_product = Counter()
+        for product, _variation, count in chosen:
+            units_per_product[product] += count
         # A product can also come in as an add-on of another package, so when the add-on step follows,
         # it checks the minimum against the whole order. The maximum is checked here, before expanding units.
-        has_addon_step = any(on_sale[pk].addons.exists() for pk in counts)
+        has_addon_step = any(product.addons.exists() for product in units_per_product)
         limit_errors = [
             error
-            for pk, count in counts.items()
-            if (count > on_sale[pk].effective_max_per_order or not has_addon_step)
-            and (error := on_sale[pk].order_limit_error(count))
+            for product, count in units_per_product.items()
+            if (count > product.effective_max_per_order or not has_addon_step)
+            and (error := product.order_limit_error(count))
         ]
         if limit_errors:
             for error in limit_errors:
                 messages.error(request, error)
             return redirect(packages_url(request.event))
-        chosen = [product for product in self.products for _unit in range(counts.get(str(product.pk), 0))]
+        chosen_products = []
+        chosen_variations = []
+        chosen_prices = []
+        for product, variation, count in chosen:
+            price_key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            raw_price = request.POST.get(price_key, "") if product.free_price else None
+            try:
+                unit_price = product.resolve_custom_price(raw_price, validate_bounds=True, variation=variation)
+            except ExhibitionOrderError as exc:
+                messages.error(request, str(exc))
+                return redirect(packages_url(request.event))
+            chosen_products += [product] * count
+            chosen_variations += [variation] * count
+            chosen_prices += [unit_price] * count
         key = checkout_session_key(request.event)
         cart = request.session.get(key, {})
-        cart["products"] = [product.pk for product in chosen]
+        cart["products"] = [product.pk for product in chosen_products]
+        cart["variations"] = [variation.pk if variation else None for variation in chosen_variations]
+        cart["prices"] = [str(unit_price) for unit_price in chosen_prices]
+        if self.waiting_invite and self.waiting_invite.product_id in cart["products"]:
+            cart["waiting_invite"] = self.waiting_invite.invite_code
+        else:
+            cart.pop("waiting_invite", None)
         cart.pop("addons", None)
         request.session[key] = cart
-        if any(p.addons.exists() for p in set(chosen)):
+        if any(p.addons.exists() for p in set(chosen_products)):
             return redirect(shop_url(request.event, "shop.checkout.addons"))
         return redirect(shop_url(request.event, "shop.checkout.details"))
 
@@ -190,8 +379,39 @@ class ShopCheckoutMixin:
             .available()
             .exclude(category__is_addon=True)
             .select_related("category")
+            .prefetch_related("variations")
         }
         return [products_by_id.get(pk) for pk in pk_list]
+
+    @cached_property
+    def _recorded_variation_ids(self):
+        variation_ids = list(self.cart.get("variations") or [])
+        if len(variation_ids) < len(self.products):
+            variation_ids.extend([None] * (len(self.products) - len(variation_ids)))
+        return variation_ids
+
+    @cached_property
+    def variations(self):
+        """Variation for each cart product slot, or ``None`` when the product has none."""
+        variation_ids = self._recorded_variation_ids
+        variation_pks = [pk for pk in variation_ids if pk]
+        by_id = {
+            variation.pk: variation
+            for variation in ExhibitionProductVariation.objects.filter(
+                product__event=self.request.event, pk__in=variation_pks, active=True
+            ).select_related("product")
+        }
+        resolved = []
+        for product, variation_id in zip(self.products, variation_ids, strict=False):
+            if not product:
+                resolved.append(None)
+                continue
+            if variation_id:
+                variation = by_id.get(variation_id)
+                resolved.append(variation if variation and variation.product_id == product.pk else None)
+            else:
+                resolved.append(None)
+        return resolved
 
     @property
     def has_addons_step(self):
@@ -202,7 +422,7 @@ class ShopCheckoutMixin:
         """Resolve cart add-ons against current rules and prices.
 
         Returns ``(items, error_message)`` where items are
-        ``(base_index, ExhibitionProduct, Decimal(price))`` tuples.
+        ``(base_index, ExhibitionProduct, Decimal(price), price_included)`` tuples.
         """
         addons_data = list(self.cart.get("addons") or [])
         if not self.has_addons_step and not addons_data:
@@ -243,7 +463,7 @@ class ShopCheckoutMixin:
                         return [], _("Please review your add-on choices.")
                     selected_pks.append(prod.pk)
                     price = Decimal("0.00") if rule.price_included else prod.price
-                    items.append((base_idx, prod, price))
+                    items.append((base_idx, prod, price, rule.price_included))
 
                 if not rule.multi_allowed and len(selected_pks) != len(set(selected_pks)):
                     return [], _("Please review your add-on choices.")
@@ -258,7 +478,7 @@ class ShopCheckoutMixin:
     def addon_items(self):
         """List of tuples: (base_index, ExhibitionProduct, Decimal(price))"""
         items, error = self._resolved_addons
-        return [] if error else items
+        return [] if error else [(base_idx, prod, price) for base_idx, prod, price, _included in items]
 
     @property
     def addon_resolve_error(self):
@@ -281,16 +501,57 @@ class ShopCheckoutMixin:
         return [p for p in self.products if p] + [prod for _, prod, _ in self.addon_items]
 
     @cached_property
+    def _resolved_prices(self):
+        """Resolve selected product unit prices from the session cart against current bounds."""
+        raw_prices = list(self.cart.get("prices") or [])
+        if len(raw_prices) < len(self.products):
+            raw_prices.extend([None] * (len(self.products) - len(raw_prices)))
+        resolved = []
+        for product, variation, raw_price in zip(self.products, self.variations, raw_prices, strict=False):
+            if not product:
+                resolved.append(Decimal("0.00"))
+                continue
+            try:
+                resolved.append(
+                    product.resolve_custom_price(
+                        raw_price if product.free_price else None, validate_bounds=True, variation=variation
+                    )
+                )
+            except ExhibitionOrderError as exc:
+                return [], str(exc)
+        return resolved, None
+
+    @cached_property
+    def item_prices(self):
+        prices, error = self._resolved_prices
+        return [] if error else prices
+
+    @property
+    def price_resolve_error(self):
+        return self._resolved_prices[1]
+
+    @cached_property
     def summary_entries(self):
         addons_by_base = defaultdict(list)
-        for base_idx, prod, price in self.addon_items:
-            addons_by_base[base_idx].append({"product": prod, "price": price})
+        items, error = self._resolved_addons
+        for base_idx, prod, price, included in [] if error else items:
+            addons_by_base[base_idx].append(
+                {
+                    "product": prod,
+                    "price": price,
+                    "original_price": None if included else prod.original_price_for_display(price),
+                }
+            )
         entries = []
-        for idx, base_prod in enumerate(self.products):
+        for idx, (base_prod, unit_price) in enumerate(zip(self.products, self.item_prices, strict=False)):
             if base_prod:
+                variation = self.variations[idx] if idx < len(self.variations) else None
                 entries.append(
                     {
                         "product": base_prod,
+                        "variation": variation,
+                        "price": unit_price,
+                        "original_price": base_prod.original_price_for_display(unit_price, variation),
                         "addons": addons_by_base.get(idx, []),
                     }
                 )
@@ -298,7 +559,7 @@ class ShopCheckoutMixin:
 
     @cached_property
     def total(self):
-        base_total = sum((product.price for product in self.products if product), Decimal("0.00"))
+        base_total = sum(self.item_prices, Decimal("0.00"))
         addons_total = sum((price for _, _, price in self.addon_items), Decimal("0.00"))
         return base_total + addons_total
 
@@ -312,6 +573,24 @@ class ShopCheckoutMixin:
             return redirect(packages_url(request.event))
         if None in self.products:
             messages.error(request, _("One of the selected products is no longer on sale."))
+            return redirect(packages_url(request.event))
+        now_dt = timezone.now()
+        for product, variation_id, variation in zip(
+            self.products, self._recorded_variation_ids, self.variations, strict=False
+        ):
+            if not product:
+                continue
+            if variation_id is not None and (variation is None or not variation.is_available(now_dt)):
+                messages.error(request, _("One of the selected product variations is no longer available."))
+                return redirect(packages_url(request.event))
+            if product.has_variations and (variation is None or not variation.is_available(now_dt)):
+                messages.error(
+                    request,
+                    _("Please choose a variation for {product}.").format(product=product),
+                )
+                return redirect(packages_url(request.event))
+        if self.price_resolve_error:
+            messages.error(request, self.price_resolve_error)
             return redirect(packages_url(request.event))
         return self.check_step() or super().dispatch(request, *args, **kwargs)
 
@@ -410,6 +689,7 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                     if p.pk not in remaining_by_pk:
                         remaining_by_pk[p.pk] = p.remaining_capacity()
                     p.remaining = remaining_by_pk[p.pk]
+                    p.display_original_price = p.original_price_for_display(p.price)
                     p.sold_out = p.remaining == 0
                     matching_count = selection_counts.get((base_idx, rule.pk, p.pk), 0)
                     p.selected_count = matching_count
@@ -709,11 +989,14 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
             order = place_exhibition_order(
                 request.event,
                 self.products,
+                variations=self.variations,
+                prices=self.item_prices,
                 addons=self.addon_items,
                 **form.order_details(),
                 order_form=form,
                 payment_provider=self.payment_provider.identifier if self.payment_provider else "",
                 user=request.user if request.user.is_authenticated else None,
+                waiting_invite_code=self.cart.get("waiting_invite"),
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("Sorry, one of the selected products has sold out in the meantime."))

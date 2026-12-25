@@ -854,7 +854,7 @@ def test_sponsor_only_organizations_cannot_open_the_devices_page(event):
 
 
 @pytest.mark.django_db
-def test_logo_and_banner_stay_required_even_when_stored_as_inactive(event):
+def test_locked_images_stay_on_the_form_even_when_stored_as_inactive(event):
     exhibitor_settings = ExhibitorSettings.objects.create(
         event=event,
         request_field_settings={
@@ -867,16 +867,17 @@ def test_logo_and_banner_stay_required_even_when_stored_as_inactive(event):
 
     for key in ("logo", "banner"):
         assert normalized[key]["active"] is True
-        assert normalized[key]["required"] is True
+    assert normalized["logo"]["required"] is True
+    assert normalized["banner"]["required"] is False
 
 
 @pytest.mark.django_db
-def test_exhibitor_form_requires_logo_and_banner(event):
+def test_exhibitor_form_requires_a_logo_but_not_a_banner(event):
     form = ExhibitorInfoForm(data={"name_0": "Acme"}, files={}, event=event, organization_type="exhibitor")
 
     assert not form.is_valid()
     assert "logo" in form.errors
-    assert "banner" in form.errors
+    assert "banner" not in form.errors
 
 
 @pytest.mark.django_db

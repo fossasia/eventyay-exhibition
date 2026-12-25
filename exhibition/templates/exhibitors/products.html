@@ -82,7 +82,7 @@
                             <td class="list-name-cell">
                                 <strong>
                                     {% if not product.active %}<strike>{% endif %}
-                                    <a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}">{{ product }}</a>
+                                    <a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}?next={{ request.get_full_path|urlencode }}">{{ product }}</a>
                                     {% if not product.active %}</strike>{% endif %}
                                 </strong>
                             </td>
@@ -109,14 +109,21 @@
                                     <span class="sr-only">{% trans "No" %}</span>
                                 {% endif %}
                             </td>
-                            <td data-label="{% trans 'Price' %}">{{ product.price|money:request.event.currency }}</td>
+                            <td data-label="{% trans 'Price' %}">
+                                {% if product.has_active_variations %}
+                                    <span class="fa fa-th-large fa-fw text-muted" data-toggle="tooltip" title="{% trans "Product with variations" %}" aria-hidden="true"></span>
+                                    <span class="sr-only">{% trans "Product with variations" %}</span>
+                                {% else %}
+                                    {{ product.price|money:request.event.currency }}
+                                {% endif %}
+                            </td>
                             <td class="list-meta" data-label="{% trans 'Category' %}">
                                 {% if product.category %}<span class="category-pill">{{ product.category.backend_name }}</span>{% endif %}
                             </td>
                             <td class="list-actions text-right flip" data-label="{% trans 'Actions' %}">
-                                <a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}"
+                                <a href="{% url 'plugins:exhibition:products.edit' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}?next={{ request.get_full_path|urlencode }}"
                                    class="btn btn-default btn-sm" title="{% trans 'Edit' %}" data-toggle="tooltip"><i class="fa fa-edit"></i></a>
-                                <a href="{% url 'plugins:exhibition:products.delete' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}"
+                                <a href="{% url 'plugins:exhibition:products.delete' organizer=request.event.organizer.slug event=request.event.slug pk=product.pk %}?next={{ request.get_full_path|urlencode }}"
                                    class="btn btn-delete btn-danger btn-sm" title="{% trans 'Delete' %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
                                 {% if reorder_enabled %}
                                     <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">

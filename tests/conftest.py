@@ -27,8 +27,18 @@ def event(db):
 
 
 @pytest.fixture
+def logo_upload():
+    """The logo alone: the banner is optional, so this is a complete upload set for a valid post."""
+
+    def make():
+        return {"logo": SimpleUploadedFile("logo.png", _PNG_BYTES, content_type="image/png")}
+
+    return make
+
+
+@pytest.fixture
 def image_uploads():
-    """Logo and banner are locked-required, so any valid form post must carry both files."""
+    """The logo is locked-required, so give both images where a test wants a complete profile."""
 
     def make():
         return {

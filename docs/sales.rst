@@ -21,7 +21,10 @@ Creating products
 Go to **Exhibition → Products** and click **Create a new product**. Each
 product has:
 
-- a name, a description and a price; a price of 0 makes it a free product;
+- a name, a description and a price; a price of 0 makes it a free product.
+  Products can also enable **Free price input** with an optional **Minimum
+  price** (falling back to the product price when higher) and **Maximum price**
+  so buyers enter what they want to pay (not supported for add-on products);
 - an optional category, which groups products on the public page, for example
   "Sponsorship" and "Exhibition";
 - **Active**, and an optional **Available from** / **Available until** window.
@@ -29,7 +32,12 @@ product has:
 - a **Product purpose**: *Sponsorship* or *Exhibition*;
 - **Includes exhibition booth**;
 - **Buying this product requires approval**, when only selected buyers should
-  receive the package.
+  receive the package;
+- optional **Variations**, such as booth sizes or package tiers, each with its
+  own name, optional price override, optional **Original price** (shown struck
+  through beside a lower current price), optional **Available from** /
+  **Available until** sales window, and active flag, plus a product-level
+  option to start the next variation as soon as the previous one sells out.
 
 Exhibition products always include a booth. Sponsorship products include a
 booth by default, because most sponsorship packages come with a stand. Turn
@@ -43,6 +51,23 @@ not confirmed automatically either. Approving a paid order starts the usual
 payment term; approving a free order confirms it immediately. Denying the
 order cancels it and emails the buyer. Orders you create yourself as an
 organiser and mark as already paid skip this approval step.
+
+When a product has active variations, buyers must pick one variation on the
+public page. The variation price is used when set; otherwise the product price
+applies. Quotas can include specific variations as well as whole products
+without variations: a sale of a variation counts against quotas that list that
+variation, and a sale of a product without variations counts against quotas
+that list that product. Ended variations are hidden on the public page, upcoming
+variations show their start date without a selection control, and active
+variations with an end date display an **On sale until** badge. When
+**Show variations of a product expanded by default** is off in event settings,
+the collapsed product header displays the price range across current active and
+sold-out variations.
+
+Products and variations that are not on any quota can be sold without limit.
+Such a variation therefore never sells out, so it never opens the next variation
+early when **Start the next variation as soon as the current one sells out** is
+on.
 
 What a paid order turns the buyer into:
 
@@ -64,13 +89,41 @@ Go to **Exhibition → Products → Quotas** and create a quota:
    for an unlimited quota.
 3. Tick **Booth capacity**. A booth capacity quota only accepts products that
    include a booth.
-4. Select every product that takes a booth from this space.
+4. Select every product without variations that takes a booth from this space,
+   and every variation of a booth product that should count against it.
 
 Pending and paid orders take up a place. When an order is cancelled or
 expires, its place is free again. Once a quota is full, its products show as
 **Sold out** on the public page. Remaining booth capacity is shown on the
 Quotas page. The products page warns you about booth products that are not
 on any booth quota.
+
+Waiting list
+------------
+
+Go to **Exhibition → Products → Waiting list** to enable the waiting list for
+sold-out exhibition packages (the same idea as the ticket waiting list):
+
+1. Turn on **Enable waiting list**.
+2. Optionally keep **Automatic waiting list assignment** on so that when an
+   order is cancelled or expires, the next person on the list receives a
+   reserved invite by email.
+3. Set how many hours the invite stays valid (at least one hour).
+
+On each product, **Generate waiting list for this product** (Availability tab)
+must stay on for that package to offer the public waiting-list link.
+
+When a product is sold out, the call page shows a **Waiting list** link.
+Buyers enter their email and get a confirmation on the page. Organizers can
+list, reorder, delete, or manually send invites from the waiting-list page.
+An invite reserves capacity (like a ticket waiting-list voucher). Redeeming
+it starts checkout with that package; expired invites release their reservation
+without putting the recipient back in the queue. They can join again if the
+package sells out again. Invitations are only sent for live events that have
+not ended and while the product is on sale. The Quotas
+page shows order positions as sold, waiting-list reservations separately,
+and the remaining capacity after both. The waiting list is only offered for
+products without variations.
 
 The order form
 --------------
@@ -155,7 +208,9 @@ For negotiated sponsorships, complimentary booths, invited exhibitors and
 offline agreements, go to **Exhibition → Orders** and click **Create order**:
 
 1. choose the products; inactive products and products outside their sales
-   window can be booked here too;
+   window can be booked here too. For free-price products, enter the agreed
+   amount if it differs from the product or variation price; the public
+   minimum and maximum do not limit organiser-created orders;
 2. fill in the order form. Custom fields are optional here;
 3. set the payment status to *paid* or *pending*, with an optional payment
    method and reference;

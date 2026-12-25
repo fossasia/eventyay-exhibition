@@ -609,7 +609,9 @@ def test_form_cannot_publish_an_exhibitor_without_images(event):
         form = _edit_form(event, exhibitor, published="on")
 
         assert not form.is_valid()
-        assert {"logo", "banner"} <= set(form.errors)
+        assert "logo" in form.errors
+        # The banner is optional by default; the logo stands in for it on the public pages.
+        assert "banner" not in form.errors
         assert "published" not in form.errors
 
 
