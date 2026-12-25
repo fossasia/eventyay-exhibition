@@ -1,6 +1,7 @@
 import os
 import secrets
 import string
+import uuid
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
@@ -118,6 +119,16 @@ LAYOUT_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
 
 def exhibition_layout_path(instance, filename):
     return os.path.join("exhibitors", "layouts", str(instance.event_id), filename)
+
+
+def exhibition_product_picture_path(instance, filename):
+    """Use a public, unique name, independent of translated product names."""
+    return os.path.join(
+        "pub",
+        instance.event.organizer.slug,
+        instance.event.slug,
+        f"exhibition-product-{uuid.uuid4().hex}{os.path.splitext(filename)[1].lower()}",
+    )
 
 
 def request_file_path(instance, filename, file_type):
@@ -1534,11 +1545,29 @@ class ExhibitionProduct(LoggedModel):
         null=True,
         blank=True,
     )
+    picture = models.ImageField(
+        verbose_name=_("Product picture"),
+        upload_to=exhibition_product_picture_path,
+        max_length=255,
+        blank=True,
+        null=True,
+    )
     price = models.DecimalField(
         verbose_name=_("Price"),
         max_digits=13,
         decimal_places=2,
         default=0,
+    )
+    original_price = models.DecimalField(
+        verbose_name=_("Original price"),
+        blank=True,
+        null=True,
+        max_digits=13,
+        decimal_places=2,
+        help_text=_(
+            "If set, this will be displayed next to the current price to show that the current price is a "
+            "discounted one. This is just a cosmetic setting and will not actually impact pricing."
+        ),
     )
     free_price = models.BooleanField(
         default=False,
@@ -1688,6 +1717,19 @@ class ExhibitionProduct(LoggedModel):
             used = quota.count_used(count_waitinglist=count_waitinglist)
             remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
+
+    def original_price_for_display(self, price, variation=None):
+        """Return a cosmetic comparison price only when it is higher than the current price.
+
+        A variation's original price takes precedence over the product's original price,
+        which serves as the fallback for variations without their own comparison price.
+        """
+        original_price = (
+            variation.original_price if variation and variation.original_price is not None else self.original_price
+        )
+        if original_price is not None and price.is_finite() and original_price > price:
+            return original_price
+        return None
 
     MAX_FREE_PRICE = Decimal("100000000")
 
