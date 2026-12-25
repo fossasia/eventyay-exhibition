@@ -810,19 +810,23 @@ if register_image_backfill_targets is not None:
     )
 
 
-def is_admin_page(request):
-    match = getattr(request, "resolver_match", None)
-    if match is None:
-        return False
-    return "eventyay_admin" in match.namespaces or (match.url_name or "").startswith("admin.")
-
-
 @receiver(nav_global, dispatch_uid="exhibition_nav_global")
 def exhibition_nav_global(sender, request=None, **kwargs):
     """My exhibitions in the personal dashboard, next to My orders and My sessions."""
-    if request is None or is_admin_page(request) or not user_has_exhibitions(request.user):
+    if request is None:
         return []
-    url_name = getattr(request.resolver_match, "url_name", "") or ""
+    match = request.resolver_match
+    url_name = getattr(match, "url_name", "") or ""
+    # Core before eventyay#6949 merges all nav_global items into Admin.
+    # Business uses /admin/ outside eventyay_admin, while Social Auth uses /control/.
+    if (
+        request.path_info.startswith("/admin/")
+        or url_name.startswith("admin.")
+        or (match and "eventyay_admin" in match.namespaces)
+    ):
+        return []
+    if not user_has_exhibitions(request.user):
+        return []
     return [
         {
             "label": _("My exhibitions"),
