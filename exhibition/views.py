@@ -640,11 +640,25 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         self.object_list = self.get_queryset()
 
         if action == "save_general_settings":
-            form = self.get_general_settings_form(settings, request.POST)
-            if not form.is_valid():
-                return self.render_to_response(self.get_context_data(general_settings_form=form))
-            form.save()
-            settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": form.changed_data}, user=request.user)
+            with transaction.atomic():
+                settings = ExhibitorSettings.objects.select_for_update().get(pk=settings.pk)
+                form = self.get_general_settings_form(settings, request.POST)
+                # Currency is implemented in #489. Once its independent form hook
+                # is available, Basics saves the two settings together.
+                get_currency_form = getattr(self, "get_currency_form", None)
+                currency_form = get_currency_form(data=request.POST, for_update=True) if get_currency_form else None
+                general_valid = form.is_valid()
+                currency_valid = currency_form is None or currency_form.is_valid()
+                if not general_valid or not currency_valid:
+                    return self.render_to_response(
+                        self.get_context_data(general_settings_form=form, currency_form=currency_form)
+                    )
+                form.save()
+                changed = list(form.changed_data)
+                if currency_form is not None:
+                    currency_form.save()
+                    changed.extend(currency_form.changed_data)
+                settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
             messages.success(request, _("Settings have been saved."))
             return redirect(self.get_settings_url("general"))
 

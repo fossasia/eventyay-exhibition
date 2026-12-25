@@ -1,6 +1,7 @@
 import datetime as dt
 
 import pytest
+from bs4 import BeautifulSoup
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
@@ -79,6 +80,12 @@ def test_general_tab_saves_basics_and_separate_metadata(client, exhibition_event
     assert 'id="id_presale_start_0"' in html
     assert f'id="id_meta_{editable.pk}"' in html
     assert f'href="{url(event, "settings.general")}" class="active"' in html
+    form = (
+        BeautifulSoup(html, "html.parser")
+        .select_one('input[name="action"][value="save_general_settings"]')
+        .find_parent("form")
+    )
+    assert len(form.select('button[type="submit"]')) == 1
     data = {
         "action": "save_general_settings",
         "tab": "general",

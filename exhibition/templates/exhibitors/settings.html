@@ -46,17 +46,17 @@
 {% block exhibitors_content %}
     {% if active_tab == "general" %}
         {% include "pretixcontrol/fragment_searchable_select_assets.html" %}
-        {% if currency_form %}
-            {% include "exhibitors/_currency_settings.html" %}
-        {% endif %}
         <form action="" method="post" class="form-horizontal">
             {% csrf_token %}
             <input type="hidden" name="action" value="save_general_settings">
             <input type="hidden" name="tab" value="general">
             {% bootstrap_form_errors general_settings_form %}
+            {% if currency_form %}{% bootstrap_form_errors currency_form %}{% endif %}
             <fieldset>
                 <legend>{% trans "Basics" %}</legend>
-                {% if not currency_form %}
+                {% if currency_form %}
+                    {% include "exhibitors/_currency_field.html" %}
+                {% else %}
                     <div class="form-group">
                         <label class="col-md-3 control-label">{% trans "Event currency" %}</label>
                         <div class="col-md-9">
