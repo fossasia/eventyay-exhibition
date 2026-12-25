@@ -445,7 +445,7 @@ def test_variation_sales_periods_matrix_and_badges(event, expanded):
     assert until_row.select_one(".variation-price-inline del") is not None
     assert "30.00" in until_row.select_one(".variation-price-inline del").get_text()
     assert "22.00" in until_row.select_one(".variation-price-inline ins").get_text()
-    assert until_row.select_one(f'input[name="variation"][value="{until_midnight_var.pk}"]') is not None
+    assert until_row.select_one(f'input[name="variation_quantity_{until_midnight_var.pk}"]') is not None
 
     upcoming_row = _variation_article(soup, "Upcoming phase")
     assert upcoming_row is not None
@@ -469,7 +469,7 @@ def test_variation_sales_periods_matrix_and_badges(event, expanded):
     early_badge = early_open_row.select_one(".variation-sales-date--active")
     assert early_badge is not None
     assert f"On sale until {expected_until}" in " ".join(early_badge.stripped_strings)
-    assert early_open_row.select_one(f'input[name="variation"][value="{opened_by_sellout.pk}"]') is not None
+    assert early_open_row.select_one(f'input[name="variation_quantity_{opened_by_sellout.pk}"]') is not None
 
 
 @pytest.mark.django_db
@@ -750,8 +750,8 @@ def test_organizer_order_products_form_filters_products_with_active_variations(e
         active_var = _variation(active_only, "Active Option", active=True)
 
         form = ExhibitionOrderProductsForm(event=event)
-        product_pks = set(form.fields["products"].queryset.values_list("pk", flat=True))
-        variation_pks = set(form.fields["variations"].queryset.values_list("pk", flat=True))
+        product_pks = {product.pk for product in form.products}
+        variation_pks = {variation.pk for variation in form.variations}
         assert product_pks == {simple.pk, inactive_only.pk}
         assert variation_pks == {active_var.pk}
 
