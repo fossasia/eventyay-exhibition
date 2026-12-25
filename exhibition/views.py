@@ -520,8 +520,14 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         )
 
     def get_context_data(self, **kwargs):
+        from .currency import ExhibitionCurrencyForm
+        from .models import get_exhibition_currency_setting
+
         ctx = super().get_context_data(**kwargs)
         settings = ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
+        ctx["currency_form"] = kwargs.get("currency_form") or ExhibitionCurrencyForm(
+            instance=get_exhibition_currency_setting(self.request.event)
+        )
         ctx["settings"] = settings
         ctx["data_access_fields"] = self.get_data_access_fields(kwargs.get("data_access_settings") or settings)
         ctx["device_defaults_form"] = kwargs.get("device_defaults_form") or ExhibitorDeviceDefaultsForm(
@@ -617,6 +623,24 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         active_tab = self.get_active_tab()
         # Any form below that fails validation renders the page again, and the list context needs this.
         self.object_list = self.get_queryset()
+
+        if action == "save_currency_settings":
+            from .currency import ExhibitionCurrencyForm
+            from .models import ExhibitionCurrency, get_exhibition_currency_setting
+
+            get_exhibition_currency_setting(self.request.event)
+            with transaction.atomic():
+                currency_setting = ExhibitionCurrency.objects.select_for_update().get(event=self.request.event)
+                currency_form = ExhibitionCurrencyForm(request.POST, instance=currency_setting)
+                if currency_form.is_valid():
+                    currency_form.save()
+                    if currency_form.changed_data:
+                        settings.log_action(
+                            LOG_SETTINGS_CHANGED, data={"changed": currency_form.changed_data}, user=request.user
+                        )
+                    messages.success(self.request, _("Settings have been saved."))
+                    return redirect(self.get_settings_url(active_tab))
+            return self.render_to_response(self.get_context_data(currency_form=currency_form))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")
@@ -2796,6 +2820,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
                 check_availability=False,
                 paid=booking_form.paid,
                 payment_reference=booking_form.cleaned_data["payment_reference"],
+                expected_currency=prices_form.cleaned_data["currency"],
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("One of the products is sold out. Free up room in its quotas first."))

@@ -1,5 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
+{% load exhibition_currency %}
 {% load money %}
 {% load static %}
 
@@ -17,6 +18,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
+    {% exhibition_currency_for request.event as exhibition_currency %}
     <p>
         {% blocktrans trimmed %}
             Exhibition and sponsorship packages are managed here, separately from the ticket products. You can click
@@ -114,7 +116,7 @@
                                     <span class="fa fa-th-large fa-fw text-muted" data-toggle="tooltip" title="{% trans "Product with variations" %}" aria-hidden="true"></span>
                                     <span class="sr-only">{% trans "Product with variations" %}</span>
                                 {% else %}
-                                    {{ product.price|money:request.event.currency }}
+                                    {{ product.price|money:exhibition_currency }}
                                 {% endif %}
                             </td>
                             <td class="list-meta" data-label="{% trans 'Category' %}">

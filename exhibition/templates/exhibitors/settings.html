@@ -17,6 +17,7 @@
 {% endblock %}
 {% block custom_header %}
     {{ block.super }}
+    {% include "pretixcontrol/fragment_searchable_select_assets.html" %}
     <link rel="stylesheet" href="{% static 'pretixcontrol/css/order-form-toggles.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-add.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-settings.css' %}">
@@ -222,6 +223,9 @@
                 </div>
             </form>
     {% elif active_tab == "exhibitors" %}
+            {% if not general_settings_available %}
+                {% include "exhibitors/_currency_settings.html" %}
+            {% endif %}
             <form action="" method="post" class="form-horizontal" enctype="multipart/form-data">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="save_exhibitor_settings">
