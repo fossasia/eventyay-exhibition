@@ -22,6 +22,7 @@ from eventyay.base.decimal import round_decimal
 from eventyay.base.models import Device, Event, Voucher
 from eventyay.base.models.base import LoggedModel
 from eventyay.base.models.fields import MultiStringField
+from eventyay.base.reldate import RelativeDateWrapper
 from eventyay.common.utils.language import localize_event_text
 from i18nfield.fields import I18nCharField, I18nTextField
 from i18nfield.strings import LazyI18nString
@@ -1635,6 +1636,14 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    allow_cancel = models.BooleanField(
+        verbose_name=_("Allow product to be canceled or changed"),
+        default=True,
+        help_text=_(
+            "If this is checked, the usual cancellation and order change settings of this event apply. "
+            "If this is unchecked, orders containing this product can not be canceled by users but only by you."
+        ),
+    )
     allow_waitinglist = models.BooleanField(
         default=True,
         db_default=True,
@@ -2134,6 +2143,40 @@ class ExhibitionOrder(LoggedModel):
         return self.status != ExhibitionOrderStatus.CANCELLED
 
     @property
+    def user_cancel_deadline(self):
+        # As with tickets, unpaid and zero-cost orders use the unpaid deadline.
+        # Exhibition positions are event-wide rather than assigned to individual subevents.
+        if self.status == ExhibitionOrderStatus.PAID and self.total != Decimal("0.00"):
+            until = self.event.settings.get("cancel_allow_user_paid_until", as_type=RelativeDateWrapper)
+        else:
+            until = self.event.settings.get("cancel_allow_user_until", as_type=RelativeDateWrapper)
+        if until:
+            return until.datetime(self.event)
+
+    @property
+    def buyer_cancellation_error(self):
+        """Return the reason why a buyer cannot cancel this order, or None if allowed."""
+        if self.status not in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID):
+            return _("You cannot cancel this order.")
+        if not self.positions.exists():
+            return _("You cannot cancel this order.")
+        if self.positions.filter(product__allow_cancel=False).exists():
+            return _("This order contains a product that cannot be canceled by buyers. Please contact the organizer.")
+        deadline = self.user_cancel_deadline
+        if deadline and timezone.now() > deadline:
+            return _("You cannot cancel this order.")
+        if self.status == ExhibitionOrderStatus.PAID and self.total != Decimal("0.00"):
+            if not self.event.settings.cancel_allow_user_paid:
+                return _("You cannot cancel this order.")
+        elif not self.event.settings.cancel_allow_user:
+            return _("You cannot cancel this order.")
+        # Tickets create a cancellation request rather than immediately canceling in this mode.
+        # Exhibition has no cancellation-request/refund workflow yet, so do not bypass approval.
+        if self.event.settings.cancel_allow_user_paid_require_approval:
+            return _("Cancellation of this order requires organizer approval. Please contact the organizer.")
+        return None
+
+    @property
     def can_be_approved(self):
         return self.status == ExhibitionOrderStatus.PENDING and self.require_approval
 
@@ -2195,8 +2238,15 @@ class ExhibitionOrder(LoggedModel):
             self.log_action(LOG_ORDER_DENIED, user=user)
             self.release_organization(user=user)
 
-    def cancel(self, *, user=None):
+    def cancel(self, *, user=None, by_buyer=False):
         with transaction.atomic():
+            if by_buyer:
+                # Recheck the cancellation policy against current data, not the order page
+                # the buyer might have loaded before an organizer changed the settings.
+                current = type(self).objects.select_for_update().get(pk=self.pk)
+                if error := current.buyer_cancellation_error:
+                    raise ExhibitionOrderStateError(error)
+                self.refresh_from_db()
             self._transition(
                 {ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID, ExhibitionOrderStatus.EXPIRED},
                 ExhibitionOrderStatus.CANCELLED,

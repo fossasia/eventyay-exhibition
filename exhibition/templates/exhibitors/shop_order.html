@@ -183,5 +183,31 @@
                 </dl>
             </div>
         </div>
+        {% if show_cancellation %}
+            <div class="panel panel-primary panel-cancellation">
+                <div class="panel-heading">
+                    <h3 class="panel-title">{% trans "Cancel your order" context "action" %}</h3>
+                </div>
+                <ul class="list-group">
+                    <li class="list-group-item">
+                        {% if buyer_cancellation_error %}
+                            <p>{{ buyer_cancellation_error }}</p>
+                        {% else %}
+                            <p>
+                                {% trans "You can cancel this order using the following button." %}
+                                {% trans "This will cancel all exhibition products in this order." %}
+                            </p>
+                            {% if is_paid and order.total %}
+                                <p>{% trans "Canceling this order does not automatically refund payments. Please contact the organizer about any refund." %}</p>
+                            {% endif %}
+                            <a href="{% url 'plugins:exhibition:shop.order.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}" class="btn btn-delete btn-danger">
+                                <span class="fa fa-remove" aria-hidden="true"></span>
+                                {% trans "Cancel order" %}
+                            </a>
+                        {% endif %}
+                    </li>
+                </ul>
+            </div>
+        {% endif %}
     </main>
 {% endblock %}

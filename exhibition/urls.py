@@ -25,6 +25,7 @@ from .shop import (
     ShopConfirmView,
     ShopDetailsView,
     ShopIndexView,
+    ShopOrderCancelView,
     ShopOrderInvoiceView,
     ShopOrderPayChangeView,
     ShopOrderView,
@@ -226,6 +227,11 @@ urlpatterns = [
         "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/",
         ShopOrderView.as_view(),
         name="shop.order",
+    ),
+    path(
+        "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/cancel/",
+        ShopOrderCancelView.as_view(),
+        name="shop.order.cancel",
     ),
     path(
         "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/invoice/",
