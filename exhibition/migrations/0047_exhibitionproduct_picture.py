@@ -5,7 +5,7 @@ import exhibition.models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0045_exhibitionproduct_free_price"),
+        ("exhibition", "0046_exhibitionproduct_original_price"),
     ]
 
     operations = [
