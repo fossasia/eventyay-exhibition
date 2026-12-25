@@ -519,15 +519,23 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             kwargs=event_kwargs(self.request.event),
         )
 
-    def get_context_data(self, **kwargs):
-        from .currency import ExhibitionCurrencyForm
-        from .models import get_exhibition_currency_setting
+    def get_currency_form(self, data=None, for_update=False):
+        """Build the standalone currency field or integrate it into General settings.
 
+        The caller must hold an atomic transaction when for_update is True.
+        """
+        from .currency import ExhibitionCurrencyForm
+        from .models import ExhibitionCurrency, get_exhibition_currency_setting
+
+        currency_setting = get_exhibition_currency_setting(self.request.event)
+        if for_update:
+            currency_setting = ExhibitionCurrency.objects.select_for_update().get(pk=currency_setting.pk)
+        return ExhibitionCurrencyForm(data=data, instance=currency_setting)
+
+    def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         settings = ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
-        ctx["currency_form"] = kwargs.get("currency_form") or ExhibitionCurrencyForm(
-            instance=get_exhibition_currency_setting(self.request.event)
-        )
+        ctx["currency_form"] = kwargs.get("currency_form") or self.get_currency_form()
         ctx["settings"] = settings
         ctx["data_access_fields"] = self.get_data_access_fields(kwargs.get("data_access_settings") or settings)
         ctx["device_defaults_form"] = kwargs.get("device_defaults_form") or ExhibitorDeviceDefaultsForm(
@@ -625,13 +633,8 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         self.object_list = self.get_queryset()
 
         if action == "save_currency_settings":
-            from .currency import ExhibitionCurrencyForm
-            from .models import ExhibitionCurrency, get_exhibition_currency_setting
-
-            get_exhibition_currency_setting(self.request.event)
             with transaction.atomic():
-                currency_setting = ExhibitionCurrency.objects.select_for_update().get(event=self.request.event)
-                currency_form = ExhibitionCurrencyForm(request.POST, instance=currency_setting)
+                currency_form = self.get_currency_form(request.POST, for_update=True)
                 if currency_form.is_valid():
                     currency_form.save()
                     if currency_form.changed_data:

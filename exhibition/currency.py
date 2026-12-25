@@ -17,6 +17,10 @@ class ExhibitionCurrencyForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         apply_searchable_select_attrs(self.fields["currency"])
+        self.fields["currency"].help_text = _(
+            "Currency for exhibition prices and new orders. Existing orders keep their own currency. "
+            "Changing currency does not convert existing product prices; review your prices before selling."
+        )
 
     def clean_currency(self):
         currency = self.cleaned_data["currency"]
