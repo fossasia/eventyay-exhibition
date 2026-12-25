@@ -1,4 +1,5 @@
 from django.core.exceptions import FieldDoesNotExist
+from django.db import transaction
 from django.db.models import Prefetch
 from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
@@ -7,12 +8,17 @@ from django.templatetags.static import static
 from django.urls import reverse
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
+from django_scopes import scopes_disabled
+from eventyay.base import signals as core_signals
 from eventyay.base.email import SimpleFunctionalMailTextPlaceholder
 from eventyay.base.signals import (
     logentry_display,
     logentry_object_link,
+    periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
+from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
 from eventyay.common.utils.language import localize_event_text
 from eventyay.control.signals import event_dashboard_components, nav_event_common, nav_global
@@ -22,10 +28,15 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from . import waitinglist as _waitinglist  # noqa: F401 — registers periodic waiting-list assignment
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
+    order_invoice_url,
+    order_product_list,
+    order_public_url,
     render_device_tokens,
     render_voucher_list,
     request_admin_url,
@@ -39,28 +50,61 @@ from .models import (
     LOG_CALL_SECRET_REGENERATED,
     LOG_CALL_SETTINGS_CHANGED,
     LOG_EMAIL_SENT,
+    LOG_EMAIL_SKIPPED,
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_APPROVED,
+    LOG_ORDER_CANCELLED,
+    LOG_ORDER_DENIED,
+    LOG_ORDER_EXPIRED,
+    LOG_ORDER_FORM_CHANGED,
+    LOG_ORDER_PAID,
+    LOG_ORDER_PAYMENT_CHANGED,
+    LOG_ORDER_PLACED,
+    LOG_ORDER_QUESTION_ADDED,
+    LOG_ORDER_QUESTION_CHANGED,
+    LOG_ORDER_QUESTION_DELETED,
     LOG_ORGANIZATION_ADDED,
     LOG_ORGANIZATION_CHANGED,
     LOG_ORGANIZATION_CREATED,
     LOG_ORGANIZATION_DELETED,
+    LOG_ORGANIZATION_ORDER_CANCELLED,
+    LOG_ORGANIZATION_ORDERED,
     LOG_ORGANIZATION_PUBLISHED,
     LOG_ORGANIZATION_REACTIVATED,
     LOG_ORGANIZATION_SYNCED,
     LOG_ORGANIZATION_UNPUBLISHED,
     LOG_PREFIX,
+    LOG_PRODUCT_ADDED,
+    LOG_PRODUCT_CATEGORY_ADDED,
+    LOG_PRODUCT_CATEGORY_CHANGED,
+    LOG_PRODUCT_CATEGORY_DELETED,
+    LOG_PRODUCT_CHANGED,
+    LOG_PRODUCT_DELETED,
     LOG_QUESTION_ADDED,
     LOG_QUESTION_CHANGED,
     LOG_QUESTION_DELETED,
+    LOG_QUOTA_ADDED,
+    LOG_QUOTA_CHANGED,
+    LOG_QUOTA_DELETED,
     LOG_REQUEST_CHANGED,
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
+    LOG_WAITINGLIST_DELETED,
+    LOG_WAITINGLIST_INVITE,
     REQUEST_LOG_ACTIONS,
+    ExhibitionAnswer,
+    ExhibitionEmailDraft,
     ExhibitionEmailQueue,
+    ExhibitionOrder,
+    ExhibitionOrderQuestion,
+    ExhibitionOrderQuestionOption,
+    ExhibitionProduct,
+    ExhibitionProductCategory,
     ExhibitionQuestion,
     ExhibitionQuestionOption,
+    ExhibitionQuota,
     ExhibitionRequest,
     ExhibitionRequestState,
     ExhibitorDevice,
@@ -71,6 +115,7 @@ from .models import (
     clear_dependencies_on,
     prune_dependency_option,
 )
+from .orders import expire_overdue_orders, payment_instructions
 from .utils import (
     add_external_image_csp_sources,
     exhibitor_login_email,
@@ -205,7 +250,9 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
                     },
                 ),
                 "active"
-                if "/exhibition/" in request.path_info and "/exhibition/call/" not in request.path_info
+                if "/exhibition/" in request.path_info
+                and "/exhibition/call/" not in request.path_info
+                and "/exhibition/packages/" not in request.path_info
                 else "",
                 _("Exhibition"),
             )
@@ -215,8 +262,11 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
         event=sender,
         call_enabled=True,
     ).first()
-    if settings and not settings.call_private and (settings.call_is_open or not settings.call_hide_after_deadline):
-        call_label = localize_event_text(settings.call_headline) or _("Call for Exhibitors")
+    call_is_public = bool(
+        settings and not settings.call_private and (settings.call_is_open or not settings.call_hide_after_deadline)
+    )
+    if call_is_public or ExhibitionProduct.objects.filter(event=sender).available().exists():
+        call_label = (localize_event_text(settings.call_headline) if settings else "") or _("Call for Exhibitors")
         links.append(
             format_html(
                 '<a href="{}" class="header-tab {}"><i class="fa fa-handshake-o"></i> {}</a>',
@@ -227,7 +277,9 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
                         "event": sender.slug,
                     },
                 ),
-                "active" if "/exhibition/call/" in request.path_info else "",
+                "active"
+                if "/exhibition/call/" in request.path_info or "/exhibition/packages/" in request.path_info
+                else "",
                 call_label,
             )
         )
@@ -387,7 +439,73 @@ def exhibition_mail_placeholders(sender, **kwargs):
             my_exhibitions_url,
             my_exhibitions_url(),
         ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_code",
+            ["exhibition_order"],
+            lambda exhibition_order: exhibition_order.code,
+            "ABC12",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_url",
+            ["exhibition_order"],
+            order_public_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_invoice_url",
+            ["exhibition_order"],
+            order_invoice_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/invoice/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_products",
+            ["exhibition_order"],
+            order_product_list,
+            _("- Gold sponsorship"),
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_total",
+            ["exhibition_order"],
+            lambda exhibition_order: money_filter(exhibition_order.total, exhibition_order.currency),
+            "€5,000.00",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_contact_name",
+            ["exhibition_order"],
+            lambda exhibition_order: exhibition_order.name,
+            _("Jane Doe"),
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_organization",
+            ["exhibition_order"],
+            lambda exhibition_order: exhibition_order.organization_name,
+            _("Acme Corp"),
+        ),
+        SimpleFunctionalMailTextPlaceholder(
+            "order_payment_info",
+            ["exhibition_order"],
+            payment_instructions,
+            _("Please transfer the amount to the bank account below."),
+        ),
     ]
+
+
+@receiver(post_delete, sender=ExhibitionProduct, dispatch_uid="exhibition_product_picture_cleanup")
+def exhibition_product_picture_cleanup(sender, instance, using, **kwargs):
+    from .utils import delete_product_picture
+
+    if instance.picture:
+        storage, name = instance.picture.storage, instance.picture.name
+        transaction.on_commit(lambda: delete_product_picture(storage, name), using=using, robust=True)
+
+
+@receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")
+@receiver(post_delete, sender=ExhibitionEmailDraft, dispatch_uid="exhibition_email_draft_attachment_release")
+def exhibition_email_attachment_release(sender, instance, **kwargs):
+    """Let an uploaded attachment expire once its last draft or queued email is gone."""
+    from .mail import release_attachment
+
+    release_attachment(instance.attachment_id)
 
 
 @receiver(post_delete, sender=ExhibitionQuestionOption, dispatch_uid="exhibition_option_dependency_cleanup")
@@ -399,6 +517,16 @@ def exhibition_option_dependency_cleanup(sender, instance, **kwargs):
 @receiver(pre_delete, sender=ExhibitionQuestion, dispatch_uid="exhibition_question_dependency_cleanup")
 def exhibition_question_dependency_cleanup(sender, instance, **kwargs):
     """Leave no dependency pointing at a field that is going away."""
+    clear_dependencies_on(instance)
+
+
+@receiver(post_delete, sender=ExhibitionOrderQuestionOption, dispatch_uid="exhibition_order_option_dependency_cleanup")
+def exhibition_order_option_dependency_cleanup(sender, instance, **kwargs):
+    prune_dependency_option(instance)
+
+
+@receiver(pre_delete, sender=ExhibitionOrderQuestion, dispatch_uid="exhibition_order_question_dependency_cleanup")
+def exhibition_order_question_dependency_cleanup(sender, instance, **kwargs):
     clear_dependencies_on(instance)
 
 
@@ -458,6 +586,8 @@ LOG_ENTRY_LABELS = {
     LOG_ORGANIZATION_SYNCED: _("Organization profile updated from the submitter's changes."),
     LOG_ORGANIZATION_PUBLISHED: _("Organization profile published to the public event website."),
     LOG_ORGANIZATION_UNPUBLISHED: _("Organization profile removed from the public event website."),
+    LOG_ORGANIZATION_ORDERED: _("Organization profile linked to a paid exhibition order."),
+    LOG_ORGANIZATION_ORDER_CANCELLED: _("Organization profile hidden because its exhibition order was cancelled."),
     LOG_ORGANIZATION_ADDED: _("Organization profile created."),
     LOG_ORGANIZATION_CHANGED: _("Organization profile changed."),
     LOG_ORGANIZATION_DELETED: _("Organization profile deleted."),
@@ -471,6 +601,29 @@ LOG_ENTRY_LABELS = {
     LOG_QUESTION_CHANGED: _("Exhibitor form question changed."),
     LOG_QUESTION_DELETED: _("Exhibitor form question deleted."),
     LOG_EMAIL_SENT: _("Email sent."),
+    LOG_EMAIL_SKIPPED: _("Email not sent: the recipient no longer matches the group it was written for."),
+    LOG_PRODUCT_ADDED: _("Exhibition product created."),
+    LOG_PRODUCT_CHANGED: _("Exhibition product changed."),
+    LOG_PRODUCT_DELETED: _("Exhibition product deleted."),
+    LOG_PRODUCT_CATEGORY_ADDED: _("Exhibition product category created."),
+    LOG_PRODUCT_CATEGORY_CHANGED: _("Exhibition product category changed."),
+    LOG_PRODUCT_CATEGORY_DELETED: _("Exhibition product category deleted."),
+    LOG_ORDER_PLACED: _("Exhibition order placed."),
+    LOG_ORDER_PAID: _("Exhibition order marked as paid."),
+    LOG_ORDER_APPROVED: _("Exhibition order approved."),
+    LOG_ORDER_DENIED: _("Exhibition order denied."),
+    LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
+    LOG_ORDER_EXPIRED: _("Exhibition order expired."),
+    LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
+    LOG_WAITINGLIST_INVITE: _("Exhibition waiting-list invite sent."),
+    LOG_WAITINGLIST_DELETED: _("Exhibition waiting-list entry deleted."),
+    LOG_QUOTA_ADDED: _("Exhibition quota created."),
+    LOG_QUOTA_CHANGED: _("Exhibition quota changed."),
+    LOG_QUOTA_DELETED: _("Exhibition quota deleted."),
+    LOG_ORDER_FORM_CHANGED: _("Exhibition order form changed."),
+    LOG_ORDER_QUESTION_ADDED: _("Exhibition order form field created."),
+    LOG_ORDER_QUESTION_CHANGED: _("Exhibition order form field changed."),
+    LOG_ORDER_QUESTION_DELETED: _("Exhibition order form field deleted."),
 }
 
 
@@ -528,6 +681,15 @@ def exhibition_logentry_display(sender, logentry, **kwargs):
             subject=data.get("subject", "")
         )
 
+    if logentry.action_type == LOG_ORGANIZATION_ORDERED and logentry.parsed_data.get("created"):
+        return _("Organization profile created from paid exhibition order {code}.").format(
+            code=logentry.parsed_data.get("exhibition_order", "")
+        )
+    if logentry.action_type == LOG_ORGANIZATION_ORDER_CANCELLED:
+        return _("Organization profile hidden because exhibition order {code} was cancelled.").format(
+            code=logentry.parsed_data.get("exhibition_order", "")
+        )
+
     changed = changed_field_labels(logentry)
     if changed:
         return f"{label} {changed}"
@@ -570,12 +732,82 @@ def exhibition_logentry_object_link(sender, logentry, **kwargs):
             ),
             "val": escape(target.localized_question),
         }
+    elif isinstance(target, ExhibitionProduct):
+        a_text = _("Exhibition product {val}")
+        a_map = {
+            "href": reverse(
+                "plugins:exhibition:products.edit",
+                kwargs={"organizer": sender.organizer.slug, "event": sender.slug, "pk": target.pk},
+            ),
+            "val": escape(str(target)),
+        }
+    elif isinstance(target, ExhibitionProductCategory):
+        a_text = _("Exhibition product category {val}")
+        a_map = {
+            "href": reverse(
+                "plugins:exhibition:products.categories.edit",
+                kwargs={"organizer": sender.organizer.slug, "event": sender.slug, "pk": target.pk},
+            ),
+            "val": escape(target.backend_name),
+        }
+    elif isinstance(target, ExhibitionOrderQuestion):
+        a_text = _("Exhibition order form field {val}")
+        a_map = {
+            "href": reverse(
+                "plugins:exhibition:products.order_form.fields.edit",
+                kwargs={"organizer": sender.organizer.slug, "event": sender.slug, "pk": target.pk},
+            ),
+            "val": escape(target.localized_question),
+        }
+    elif isinstance(target, ExhibitionQuota):
+        a_text = _("Exhibition quota {val}")
+        a_map = {
+            "href": reverse(
+                "plugins:exhibition:products.quotas.edit",
+                kwargs={"organizer": sender.organizer.slug, "event": sender.slug, "pk": target.pk},
+            ),
+            "val": escape(target.name),
+        }
     elif isinstance(target, SponsorGroup):
         return _("Sponsor group {val}").format(val=escape(target.localized_name))
+    elif isinstance(target, ExhibitionOrder):
+        a_text = _("Exhibition order {val}")
+        a_map = {
+            "href": reverse(
+                "plugins:exhibition:orders.detail",
+                kwargs={"organizer": sender.organizer.slug, "event": sender.slug, "code": target.code},
+            ),
+            "val": escape(target.code),
+        }
 
     if a_text and a_map:
         a_map["val"] = '<a href="{href}">{val}</a>'.format_map(a_map)
         return a_text.format_map(a_map)
+
+
+@receiver(periodic_task, dispatch_uid="exhibition_expire_overdue_orders")
+@scopes_disabled()
+def expire_overdue_exhibition_orders(sender, **kwargs):
+    expire_overdue_orders()
+
+
+def exhibition_image_backfill_targets(sender, **kwargs):
+    return {
+        "exhibition_exhibitor_logo": (ExhibitorInfo, "logo", False),
+        "exhibition_exhibitor_banner": (ExhibitorInfo, "banner", False),
+        "exhibition_request_logo": (ExhibitionRequest, "logo", False),
+        "exhibition_request_banner": (ExhibitionRequest, "banner", False),
+        "exhibition_layout_image": (ExhibitorSettings, "layout_image", False),
+        # Answers can also be PDFs or documents, so only raster images are converted.
+        "exhibition_answer": (ExhibitionAnswer, "file", False, True),
+    }
+
+
+register_image_backfill_targets = getattr(core_signals, "register_image_backfill_targets", None)
+if register_image_backfill_targets is not None:
+    register_image_backfill_targets.connect(
+        exhibition_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets"
+    )
 
 
 def is_admin_page(request):
@@ -611,3 +843,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer

@@ -19,6 +19,9 @@ Features
   exhibitors.
 - Configure sponsor groups and show selected sponsor groups on the event front
   page.
+- Place exhibitors in the fixed Paid exhibitor and Non-paid exhibitor groups,
+  each with its own number of vouchers. Accepted exhibitor requests become
+  non-paid exhibitors; sponsors keep the vouchers of their sponsor group.
 - Publish public exhibitor lists and exhibitor detail pages for an event.
 - Enable a public call for exhibitor and sponsor applications.
 - Configure proposal fields and custom application questions.
@@ -123,6 +126,14 @@ Generate translation files::
 Run tests::
 
     pytest
+
+Backfill existing images to WebP. Core's ``backfill_images`` command also covers
+exhibitor and request logos, banners and image answers; pass ``--model`` to limit it
+to ``exhibition_exhibitor_logo``, ``exhibition_exhibitor_banner``,
+``exhibition_request_logo``, ``exhibition_request_banner`` or ``exhibition_answer``::
+
+    python manage.py backfill_images --dry-run
+    python manage.py backfill_images --backup-dir /path/to/backup
 
 Run formatting and lint checks::
 

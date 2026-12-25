@@ -20,6 +20,11 @@
 <form action="" method="post" class="form-horizontal exhibition-organization-form" enctype="multipart/form-data">
     {% csrf_token %}
     {% bootstrap_form_errors form %}
+    {% if object.missing_public_images %}
+        <div class="alert alert-warning">
+            {% trans "This exhibitor is missing a logo, so it does not appear on the public Exhibition page. Upload a logo before it can appear." %}
+        </div>
+    {% endif %}
 
     <fieldset>
         <legend>{% trans "Profile" %}</legend>
@@ -27,7 +32,7 @@
         {% include "exhibitors/_profile_fields.html" %}
     </fieldset>
 
-    {% if form.published or form.is_exhibitor or form.is_sponsor or form.sponsor_group or form.booth_number %}
+    {% if form.published or form.is_exhibitor or form.is_sponsor or form.sponsor_group or form.exhibitor_group or form.booth_number %}
     <fieldset>
         <legend>{% trans "Organizer only" %}</legend>
         {% if form.published %}
@@ -46,6 +51,11 @@
         {% if form.sponsor_group %}
         <div id="sponsor-group-wrapper">
             {% bootstrap_field form.sponsor_group layout="control" %}
+        </div>
+        {% endif %}
+        {% if form.exhibitor_group %}
+        <div id="exhibitor-group-wrapper">
+            {% bootstrap_field form.exhibitor_group layout="control" %}
         </div>
         {% endif %}
         {% if form.booth_number %}
@@ -90,16 +100,76 @@
                 {% trans "Save" %}
             {% endif %}
         </button>
-        {% if organization_type == 'sponsor' or request.GET.type == 'sponsor' %}
-            {% url 'plugins:exhibition:sponsors' organizer=request.event.organizer.slug event=request.event.slug as cancel_url %}
-        {% else %}
-            {% url 'plugins:exhibition:exhibitors' organizer=request.event.organizer.slug event=request.event.slug as cancel_url %}
+        {% if not cancel_url %}
+            {% if organization_type == 'sponsor' or request.GET.type == 'sponsor' %}
+                {% url 'plugins:exhibition:sponsors' organizer=request.event.organizer.slug event=request.event.slug as cancel_url %}
+            {% else %}
+                {% url 'plugins:exhibition:exhibitors' organizer=request.event.organizer.slug event=request.event.slug as cancel_url %}
+            {% endif %}
         {% endif %}
         <a class="btn btn-default btn-lg" href="{{ cancel_url }}">
             {% trans "Cancel" %}
         </a>
     </div>
 </form>
+{% if action == 'edit' and exhibition_orders %}
+    <div class="panel panel-default exhibition-orders">
+        <div class="panel-heading">
+            <h3 class="panel-title">{% trans "Exhibition orders" %}</h3>
+        </div>
+        <div class="panel-body">
+            {% for order in exhibition_orders %}
+                <h4>
+                    <a href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{{ order.code }}</a>
+                    {% include "exhibitors/_order_status.html" with order=order %}
+                    {% if order.pk == object.source_order_id %}
+                        <small>{% trans "Profile created from this order" %}</small>
+                    {% endif %}
+                </h4>
+                <div class="form-horizontal exhibition-order-detail">
+                    <div class="form-group">
+                        <label class="col-md-3 control-label">{% trans "Products" %}</label>
+                        <div class="col-md-9">
+                            <p class="form-control-static">
+                                {% for position in order.positions.all %}{{ position }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                            </p>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="col-md-3 control-label">{% trans "Contact person" %}</label>
+                        <div class="col-md-9">
+                            <p class="form-control-static">
+                                {{ order.name }} ({{ order.email }})
+                            </p>
+                        </div>
+                    </div>
+                    {% if order.phone %}
+                        <div class="form-group">
+                            <label class="col-md-3 control-label">{% trans "Phone number" %}</label>
+                            <div class="col-md-9">
+                                <p class="form-control-static">{{ order.phone }}</p>
+                            </div>
+                        </div>
+                    {% endif %}
+                    {% for answer in order.answers.all %}
+                        <div class="form-group">
+                            <label class="col-md-3 control-label">{{ answer.question.localized_question }}</label>
+                            <div class="col-md-9">
+                                <p class="form-control-static">
+                                    {% if answer.file %}
+                                        <a href="{{ answer.file_url }}" target="_blank" rel="noopener">{{ answer.answer_string }}</a>
+                                    {% else %}
+                                        {{ answer.answer_string|linebreaksbr }}
+                                    {% endif %}
+                                </p>
+                            </div>
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+{% endif %}
 {% if action == 'edit' %}
     <div class="panel panel-default exhibition-history">
         <div class="panel-heading">

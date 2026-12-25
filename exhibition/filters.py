@@ -1,10 +1,19 @@
 from django import forms
-from django.db.models import Q, Value
+from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.db.models.functions import NullIf, Trim
 from django.utils.translation import gettext_lazy as _
 from eventyay.control.forms.filter import FilterForm
 
-from .models import ExhibitionRequestState, OrganizationVoucherState, SponsorGroup
+from .models import (
+    ExhibitionOrderPosition,
+    ExhibitionOrderStatus,
+    ExhibitionProduct,
+    ExhibitionProductPurpose,
+    ExhibitionRequestState,
+    ExhibitorGroup,
+    OrganizationVoucherState,
+    SponsorGroup,
+)
 
 FLAG_CHOICES = (
     ("", _("Any")),
@@ -128,16 +137,9 @@ class ExhibitorFilterForm(ExhibitionFilterForm):
         "booth": "booth_number",
         "active": "active",
         "published": "published",
+        "group": "group_rank",
         "vouchers": "voucher_rank",
     }
-
-    def apply_ordering(self, queryset):
-        ordering = self.cleaned_data.get("ordering")
-        if ordering not in ("booth", "-booth"):
-            return super().apply_ordering(queryset)
-        booth = NullIf(Trim("booth_number"), Value(""))
-        booth = booth.desc(nulls_last=True) if ordering == "-booth" else booth.asc(nulls_last=True)
-        return queryset.order_by(booth, "name", "pk")
 
     query = forms.CharField(
         label=_("Search organizations…"),
@@ -168,6 +170,10 @@ class ExhibitorFilterForm(ExhibitionFilterForm):
         required=False,
         empty_label=_("All groups"),
     )
+    group = forms.ChoiceField(
+        label=_("Group"),
+        required=False,
+    )
     lead_scanning = forms.ChoiceField(
         label=_("Lead scanning"),
         choices=FLAG_CHOICES,
@@ -193,10 +199,58 @@ class ExhibitorFilterForm(ExhibitionFilterForm):
         self.event = event
         self.organization_type = organization_type
         super().__init__(*args, **kwargs)
-        if organization_type == "exhibitor":
-            del self.fields["sponsor_group"]
-        else:
+        if organization_type == "sponsor":
+            del self.fields["group"]
             self.fields["sponsor_group"].queryset = sponsor_group_queryset(event)
+        else:
+            del self.fields["sponsor_group"]
+            self.fields["group"].choices = self.group_choices(event)
+
+    @staticmethod
+    def group_choices(event):
+        """Every sponsor group, then the two exhibitor groups, as one filter."""
+        sponsor_groups = sponsor_group_queryset(event).order_by("level", "pk") if event else []
+        return [
+            ("", _("All groups")),
+            ("sponsors", _("All sponsors")),
+            *(
+                (f"sponsor-{group.pk}", _("Sponsor · {group}").format(group=group.localized_name))
+                for group in sponsor_groups
+            ),
+            *ExhibitorGroup.choices,
+            ("none", _("No group")),
+        ]
+
+    def filter_group(self, queryset, value):
+        if value == "sponsors":
+            return queryset.filter(is_sponsor=True)
+        if value.startswith("sponsor-"):
+            return queryset.filter(is_sponsor=True, sponsor_group_id=value.removeprefix("sponsor-"))
+        if value == "none":
+            return queryset.filter(is_sponsor=False, exhibitor_group="")
+        return queryset.filter(is_sponsor=False, exhibitor_group=value)
+
+    def apply_ordering(self, queryset):
+        """Booths sort with blank numbers last; groups list sponsors by level, then paid, non-paid and ungrouped."""
+        ordering = self.cleaned_data.get("ordering") or ""
+        if ordering in ("booth", "-booth"):
+            booth = NullIf(Trim("booth_number"), Value(""))
+            booth = booth.desc(nulls_last=True) if ordering == "-booth" else booth.asc(nulls_last=True)
+            return queryset.order_by(booth, "name", "pk")
+        if ordering.lstrip("-") != "group":
+            return super().apply_ordering(queryset)
+        queryset = queryset.annotate(
+            group_rank=Case(
+                When(is_sponsor=True, then=Value(0)),
+                When(exhibitor_group=ExhibitorGroup.PAID, then=Value(1)),
+                When(exhibitor_group=ExhibitorGroup.NON_PAID, then=Value(2)),
+                default=Value(3),
+                output_field=IntegerField(),
+            )
+        )
+        if ordering.startswith("-"):
+            return queryset.order_by("-group_rank", F("sponsor_group__level").desc(nulls_first=True), "name", "pk")
+        return queryset.order_by("group_rank", F("sponsor_group__level").asc(nulls_last=True), "name", "pk")
 
     def filter_qs(self, queryset):
         fdata = self.cleaned_data
@@ -218,6 +272,9 @@ class ExhibitorFilterForm(ExhibitionFilterForm):
         if fdata.get("sponsor_group"):
             queryset = queryset.filter(sponsor_group=fdata["sponsor_group"])
 
+        if fdata.get("group"):
+            queryset = self.filter_group(queryset, fdata["group"])
+
         queryset = apply_flag(queryset, "lead_scanning_enabled", fdata.get("lead_scanning"))
         queryset = apply_flag(queryset, "allow_lead_access", fdata.get("lead_access"))
         queryset = apply_flag(queryset, "allow_voucher_access", fdata.get("voucher_access"))
@@ -232,22 +289,10 @@ class PublicExhibitorFilterForm(forms.Form):
         widget=search_widget(_("Search exhibitors…"), _("Search exhibitors")),
         required=False,
     )
-    sponsor_group = forms.ModelChoiceField(
-        label=_("Sponsor group"),
-        queryset=SponsorGroup.objects.none(),
-        required=False,
-        empty_label=_("All groups"),
-        widget=forms.Select(attrs={"class": "form-control"}),
-    )
 
     def __init__(self, *args, event=None, **kwargs):
         self.event = event
         super().__init__(*args, **kwargs)
-        self.fields["sponsor_group"].queryset = sponsor_group_queryset(event)
-
-    @property
-    def has_group_choices(self):
-        return self.fields["sponsor_group"].queryset.exists()
 
     def filter_qs(self, queryset):
         if not self.is_valid():
@@ -257,9 +302,6 @@ class PublicExhibitorFilterForm(forms.Form):
         query = (fdata.get("query") or "").strip()
         if query:
             queryset = queryset.filter(Q(name__icontains=query) | Q(description__icontains=query))
-
-        if fdata.get("sponsor_group"):
-            queryset = queryset.filter(sponsor_group=fdata["sponsor_group"])
 
         return queryset
 
@@ -297,3 +339,69 @@ class EmailFilterForm(ExhibitionFilterForm):
             queryset = queryset.filter(lookup)
 
         return queryset
+
+
+class OrderFilterForm(ExhibitionFilterForm):
+    orders = {
+        "code": "code",
+        "organization": "organization_name",
+        "total": "total",
+        "status": "status",
+        "created": "created",
+    }
+
+    query = forms.CharField(
+        label=_("Search orders…"),
+        widget=search_widget(_("Search by organization or order code…"), _("Search orders")),
+        required=False,
+    )
+    status = forms.ChoiceField(
+        label=_("Order status"),
+        choices=(("", _("All statuses")),) + tuple(ExhibitionOrderStatus.choices),
+        required=False,
+    )
+    product = forms.ModelChoiceField(
+        label=_("Product"),
+        queryset=ExhibitionProduct.objects.none(),
+        required=False,
+        empty_label=_("All products"),
+    )
+    purpose = forms.ChoiceField(
+        label=_("Product purpose"),
+        choices=(("", _("All purposes")),) + tuple(ExhibitionProductPurpose.choices),
+        required=False,
+    )
+    includes_booth = forms.ChoiceField(
+        label=_("Includes exhibition booth"),
+        choices=(
+            ("", _("Any")),
+            ("1", _("Yes")),
+            ("0", _("No")),
+        ),
+        required=False,
+    )
+
+    def __init__(self, *args, event=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = ExhibitionProduct.objects.filter(event=event).in_sales_order()
+
+    def filter_qs(self, queryset):
+        fdata = self.cleaned_data
+
+        query = (fdata.get("query") or "").strip()
+        if query:
+            queryset = queryset.filter(Q(code__icontains=query) | Q(organization_name__icontains=query))
+
+        if fdata.get("status"):
+            queryset = queryset.filter(status=fdata["status"])
+
+        positions = ExhibitionOrderPosition.objects.all()
+        if fdata.get("product"):
+            positions = positions.filter(product=fdata["product"])
+        if fdata.get("purpose"):
+            positions = positions.filter(purpose=fdata["purpose"])
+        positions = apply_flag(positions, "includes_booth", fdata.get("includes_booth"))
+        if fdata.get("product") or fdata.get("purpose") or fdata.get("includes_booth"):
+            queryset = queryset.filter(pk__in=positions.values("order_id"))
+
+        return self.apply_ordering(queryset)

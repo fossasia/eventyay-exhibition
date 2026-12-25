@@ -53,6 +53,42 @@
       </ul>
     </li>
     <li>
+      <a href="{% url 'plugins:exhibition:products' organizer=request.event.organizer.slug event=request.event.slug %}" class="has-children">
+        <span class="fa fa-fw fa-cubes"></span>
+        <span class="sidebar-text">{% trans "Products" %}</span>
+      </a>
+      <a href="#" class="arrow">
+        <span class="fa arrow"></span>
+      </a>
+      <ul class="nav nav-second-level">
+        <li>
+          <a href="{% url 'plugins:exhibition:products' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'products' or url_name == 'products.add' or url_name == 'products.edit' or url_name == 'products.delete' %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Products" %}</span>
+          </a>
+        </li>
+        <li>
+          <a href="{% url 'plugins:exhibition:products.quotas' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'products.quotas' or url_name == 'products.quotas.add' or url_name == 'products.quotas.edit' or url_name == 'products.quotas.delete' %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Quotas" %}</span>
+          </a>
+        </li>
+        <li>
+          <a href="{% url 'plugins:exhibition:products.categories' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'products.categories' or url_name == 'products.categories.add' or url_name == 'products.categories.edit' or url_name == 'products.categories.delete' %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Categories" %}</span>
+          </a>
+        </li>
+        <li>
+          <a href="{% url 'plugins:exhibition:products.order_form' organizer=request.event.organizer.slug event=request.event.slug %}" {% if 'products.order_form' in url_name %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Order form" %}</span>
+          </a>
+        </li>
+        <li>
+          <a href="{% url 'plugins:exhibition:products.waitinglist' organizer=request.event.organizer.slug event=request.event.slug %}" {% if 'products.waitinglist' in url_name %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Waiting list" %}</span>
+          </a>
+        </li>
+      </ul>
+    </li>
+    <li>
       <a href="{% url 'plugins:exhibition:settings.call' organizer=request.event.organizer.slug event=request.event.slug %}" class="has-children">
         <span class="fa fa-fw fa-bullhorn"></span>
         <span class="sidebar-text">{% trans "Call for exhibitors" %}</span>
@@ -74,6 +110,14 @@
       </ul>
     </li>
   {% endif %}
+  {% if 'can_change_event_settings' in request.eventpermset or 'can_view_orders' in request.eventpermset %}
+    <li>
+      <a href="{% url 'plugins:exhibition:orders' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'orders' or url_name == 'orders.detail' or url_name == 'orders.mark_paid' or url_name == 'orders.cancel' or url_name == 'orders.add' %}class="active"{% endif %}>
+        <span class="fa fa-fw fa-shopping-cart"></span>
+        <span class="sidebar-text">{% trans "Orders" %}</span>
+      </a>
+    </li>
+  {% endif %}
   {% if 'can_change_event_settings' in request.eventpermset or 'can_change_exhibition_proposals' in request.eventpermset or 'is_exhibition_reviewer' in request.eventpermset %}
     <li>
       <a href="{% url 'plugins:exhibition:request.list' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'request.list' or url_name == 'request.detail' %}class="active"{% endif %}>
@@ -84,13 +128,13 @@
   {% endif %}
   {% if 'can_change_event_settings' in request.eventpermset or 'can_view_orders' in request.eventpermset %}
     <li>
-      <a href="{% url 'plugins:exhibition:exhibitors' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'exhibitors' or url_name == 'exhibitors.add' or url_name == 'add' or url_name == 'edit' and request.GET.type != 'sponsor' or url_name == 'delete' and request.GET.type != 'sponsor' %}class="active"{% endif %}>
+      <a href="{% url 'plugins:exhibition:exhibitors' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'exhibitors' or url_name == 'exhibitors.add' or url_name == 'add' or url_name == 'edit' and request.GET.type != 'sponsor' or url_name == 'delete' and request.GET.type != 'sponsor' or url_name == 'exhibitors.publish' or url_name == 'exhibitors.send_vouchers' or url_name == 'vouchers' and request.GET.type != 'sponsor' and exhibitor.is_exhibitor or url_name == 'devices' and request.GET.type != 'sponsor' %}class="active"{% endif %}>
         <span class="fa fa-fw fa-map-pin"></span>
         <span class="sidebar-text">{% trans "Exhibitors" %}</span>
       </a>
     </li>
     <li>
-      <a href="{% url 'plugins:exhibition:sponsors' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'sponsors' or url_name == 'sponsors.add' or url_name == 'edit' and request.GET.type == 'sponsor' or url_name == 'delete' and request.GET.type == 'sponsor' %}class="active"{% endif %}>
+      <a href="{% url 'plugins:exhibition:sponsors' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'sponsors' or url_name == 'sponsors.add' or url_name == 'edit' and request.GET.type == 'sponsor' or url_name == 'delete' and request.GET.type == 'sponsor' or url_name == 'sponsors.publish' or url_name == 'sponsors.send_vouchers' or url_name == 'vouchers' and request.GET.type == 'sponsor' or url_name == 'vouchers' and not exhibitor.is_exhibitor or url_name == 'devices' and request.GET.type == 'sponsor' %}class="active"{% endif %}>
         <span class="fa fa-fw fa-star"></span>
         <span class="sidebar-text">{% trans "Sponsors" %}</span>
       </a>
@@ -109,6 +153,12 @@
       </a>
       <ul class="nav nav-second-level">
         <li>
+          <a href="{% url 'plugins:exhibition:email.outbox' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'email.outbox' or url_name == 'email.edit' or url_name == 'email.delete' %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Outbox" %}</span>
+            {% if pending_emails %}<span class="badge">{{ pending_emails }}</span>{% endif %}
+          </a>
+        </li>
+        <li>
           <a href="{% url 'plugins:exhibition:email.compose' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'email.compose' %}class="active"{% endif %}>
             <span class="sidebar-text">{% trans "Compose" %}</span>
           </a>
@@ -116,12 +166,6 @@
         <li>
           <a href="{% url 'plugins:exhibition:email.drafts' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'email.drafts' or url_name == 'email.draft.delete' %}class="active"{% endif %}>
             <span class="sidebar-text">{% trans "Drafts" %}</span>
-          </a>
-        </li>
-        <li>
-          <a href="{% url 'plugins:exhibition:email.outbox' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'email.outbox' or url_name == 'email.edit' or url_name == 'email.delete' %}class="active"{% endif %}>
-            <span class="sidebar-text">{% trans "Outbox" %}</span>
-            {% if pending_emails %}<span class="badge">{{ pending_emails }}</span>{% endif %}
           </a>
         </li>
         <li>

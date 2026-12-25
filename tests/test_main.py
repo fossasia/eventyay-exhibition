@@ -590,7 +590,10 @@ def test_scoped_forms_set_type_flags(event, image_uploads):
     assert sponsor.is_exhibitor is False
 
     exhibitor_form = ExhibitorInfoForm(
-        data={"name_0": "Acme Exhibitor"}, files=image_uploads(), event=event, organization_type="exhibitor"
+        data={"name_0": "Acme Exhibitor", "exhibitor_group": "paid"},
+        files=image_uploads(),
+        event=event,
+        organization_type="exhibitor",
     )
     assert exhibitor_form.is_valid(), exhibitor_form.errors
     exhibitor = exhibitor_form.save(commit=False)
@@ -607,7 +610,7 @@ LONG_ORGANIZATION_NAME = "Indic Mediawiki Developers User Group(IMDUG) - affilia
 @pytest.mark.parametrize("organization_type", ["exhibitor", "sponsor"])
 def test_long_organization_name_can_be_created_with_images(event, image_uploads, organization_type):
     form = ExhibitorInfoForm(
-        data={"name_0": LONG_ORGANIZATION_NAME},
+        data={"name_0": LONG_ORGANIZATION_NAME, "exhibitor_group": "paid"},
         files=image_uploads(),
         event=event,
         organization_type=organization_type,
@@ -792,12 +795,14 @@ def test_invalid_voucher_settings_render_the_form_instead_of_crashing(event):
     settings = make_exhibitor_settings(event)
 
     with scopes_disabled():
-        response = _settings_post(event, {"action": "save_voucher_settings", "voucher_default_count": "3000000000"})
+        response = _settings_post(
+            event, {"action": "save_voucher_settings", "paid_voucher_default_count": "3000000000"}
+        )
         settings.refresh_from_db()
 
     assert response.status_code == 200
-    assert "voucher_default_count" in response.context_data["voucher_defaults_form"].errors
-    assert settings.voucher_default_count != 3000000000
+    assert "paid_voucher_default_count" in response.context_data["voucher_defaults_form"].errors
+    assert settings.paid_voucher_default_count != 3000000000
 
 
 @pytest.mark.django_db
@@ -849,7 +854,7 @@ def test_sponsor_only_organizations_cannot_open_the_devices_page(event):
 
 
 @pytest.mark.django_db
-def test_logo_and_banner_stay_required_even_when_stored_as_inactive(event):
+def test_locked_images_stay_on_the_form_even_when_stored_as_inactive(event):
     exhibitor_settings = ExhibitorSettings.objects.create(
         event=event,
         request_field_settings={
@@ -862,16 +867,17 @@ def test_logo_and_banner_stay_required_even_when_stored_as_inactive(event):
 
     for key in ("logo", "banner"):
         assert normalized[key]["active"] is True
-        assert normalized[key]["required"] is True
+    assert normalized["logo"]["required"] is True
+    assert normalized["banner"]["required"] is False
 
 
 @pytest.mark.django_db
-def test_exhibitor_form_requires_logo_and_banner(event):
+def test_exhibitor_form_requires_a_logo_but_not_a_banner(event):
     form = ExhibitorInfoForm(data={"name_0": "Acme"}, files={}, event=event, organization_type="exhibitor")
 
     assert not form.is_valid()
     assert "logo" in form.errors
-    assert "banner" in form.errors
+    assert "banner" not in form.errors
 
 
 @pytest.mark.django_db
@@ -901,6 +907,7 @@ def test_exhibitor_and_sponsor_forms_save_rich_text_description(event, image_upl
             data={
                 "name_0": f"Acme {org_type.title()}",
                 "description_0": "<p>Formatted <strong>rich description</strong></p>",
+                "exhibitor_group": "non_paid",
             },
             files=image_uploads(),
             event=event,
@@ -1090,3 +1097,73 @@ def test_sidebar_highlights_exhibitor_form_on_the_built_in_field_pages(client, e
     assert response.status_code == 200
     questions_url = reverse("plugins:exhibition:call.questions", kwargs=kwargs)
     assert f'href="{questions_url}" class="active"' in response.content.decode()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("page", "flags", "query", "highlighted"),
+    [
+        ("vouchers", {"is_exhibitor": True}, "", "exhibitors"),
+        ("vouchers", {"is_exhibitor": False, "is_sponsor": True}, "", "sponsors"),
+        ("vouchers", {"is_exhibitor": True, "is_sponsor": True}, "?type=sponsor", "sponsors"),
+        ("devices", {"is_exhibitor": True}, "", "exhibitors"),
+        ("devices", {"is_exhibitor": True, "is_sponsor": True}, "?type=sponsor", "sponsors"),
+    ],
+)
+def test_sidebar_highlights_the_list_on_the_organization_pages(
+    client, event, settings, page, flags, query, highlighted
+):
+    login_settings_user(client, event, settings)
+    with scopes_disabled():
+        organization = ExhibitorInfo.objects.create(event=event, name="Acme", **flags)
+    kwargs = {"organizer": event.organizer.slug, "event": event.slug}
+
+    response = client.get(reverse(f"plugins:exhibition:{page}", kwargs={**kwargs, "pk": organization.pk}) + query)
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    for name in ("exhibitors", "sponsors"):
+        list_url = reverse(f"plugins:exhibition:{name}", kwargs=kwargs)
+        assert (f'href="{list_url}" class="active"' in content) == (name == highlighted)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("action_url", "data", "highlighted"),
+    [
+        ("exhibitors.publish", {"action": "publish_all"}, "exhibitors"),
+        ("sponsors.publish", {"action": "publish_all"}, "sponsors"),
+        ("exhibitors.send_vouchers", {"selected": "{pk}"}, "exhibitors"),
+        ("sponsors.send_vouchers", {"selected": "{pk}"}, "sponsors"),
+    ],
+)
+def test_sidebar_highlights_the_list_on_its_confirmation_pages(client, event, settings, action_url, data, highlighted):
+    login_settings_user(client, event, settings)
+    with scopes_disabled():
+        organization = ExhibitorInfo.objects.create(event=event, name="Acme", is_exhibitor=True, is_sponsor=True)
+    kwargs = {"organizer": event.organizer.slug, "event": event.slug}
+
+    response = client.post(
+        reverse(f"plugins:exhibition:{action_url}", kwargs=kwargs),
+        {key: value.format(pk=organization.pk) for key, value in data.items()},
+    )
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    for name in ("exhibitors", "sponsors"):
+        list_url = reverse(f"plugins:exhibition:{name}", kwargs=kwargs)
+        assert (f'href="{list_url}" class="active"' in content) == (name == highlighted)
+
+
+@pytest.mark.django_db
+def test_sidebar_highlights_orders_on_the_new_order_page(client, event, settings):
+    login_settings_user(client, event, settings)
+    kwargs = {"organizer": event.organizer.slug, "event": event.slug}
+
+    response = client.get(reverse("plugins:exhibition:orders.add", kwargs=kwargs))
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    for name in ("orders", "exhibitors", "sponsors"):
+        url = reverse(f"plugins:exhibition:{name}", kwargs=kwargs)
+        assert (f'href="{url}" class="active"' in content) == (name == "orders")

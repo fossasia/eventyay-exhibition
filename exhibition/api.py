@@ -10,6 +10,8 @@ from rest_framework import serializers, status, views, viewsets
 from rest_framework.response import Response
 
 from .models import (
+    ExhibitionProduct,
+    ExhibitionProductCategory,
     ExhibitorExtraLink,
     ExhibitorInfo,
     ExhibitorSettings,
@@ -32,6 +34,15 @@ VOUCHER_ACCESS_DISABLED_ERROR = "This exhibitor is not allowed to access voucher
 
 def _forbidden(error):
     return Response({"success": False, "error": error}, status=status.HTTP_403_FORBIDDEN)
+
+
+def _exhibitor_belongs_to_event(exhibitor, organizer, event):
+    if not organizer or not event:
+        return False
+    exhibitor_event = exhibitor.event
+    if exhibitor_event is None or exhibitor_event.organizer is None:
+        return False
+    return str(exhibitor_event.slug) == str(event) and str(exhibitor_event.organizer.slug) == str(organizer)
 
 
 def _visible_attendee(attendee_data, exhibitor):
@@ -104,7 +115,7 @@ class SponsorGroupLevelField(serializers.IntegerField):
 
 
 class ExhibitorAuthView(views.APIView):
-    def post(self, request, *args, **kwargs):
+    def post(self, request, organizer=None, event=None, *args, **kwargs):
         key = request.data.get("key")
 
         if not key:
@@ -112,6 +123,9 @@ class ExhibitorAuthView(views.APIView):
 
         try:
             exhibitor = ExhibitorInfo.objects.get(key=key)
+            if not _exhibitor_belongs_to_event(exhibitor, organizer, event):
+                return _forbidden("Forbidden: API key does not belong to this event.")
+
             locale = _get_exhibitor_locale(exhibitor)
             return Response(
                 {
@@ -356,6 +370,60 @@ class ExhibitorInfoViewSet(viewsets.ModelViewSet):
         serializer.save()
 
 
+class ExhibitionProductCategorySerializer(I18nAwareModelSerializer):
+    class Meta:
+        model = ExhibitionProductCategory
+        fields = ("id", "name", "description", "position")
+        read_only_fields = fields
+
+
+class ExhibitionProductSerializer(I18nAwareModelSerializer):
+    class Meta:
+        model = ExhibitionProduct
+        fields = (
+            "id",
+            "name",
+            "description",
+            "category",
+            "purpose",
+            "includes_booth",
+            "price",
+            "active",
+            "available_from",
+            "available_until",
+            "position",
+        )
+        read_only_fields = fields
+
+
+class ExhibitionProductViewSet(viewsets.ReadOnlyModelViewSet):
+    """Exhibition and sponsorship products that are on sale right now.
+
+    Inactive products and those outside their availability window are left out, as they are
+    not on offer; organizers see every product on the Exhibition products page.
+    """
+
+    serializer_class = ExhibitionProductSerializer
+    queryset = ExhibitionProduct.objects.none()
+    lookup_field = "id"
+    permission = None
+
+    def get_queryset(self):
+        return ExhibitionProduct.objects.for_event(self.request.event).available().in_sales_order()
+
+
+class ExhibitionProductCategoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """Exhibition product categories in the order the organizer has set."""
+
+    serializer_class = ExhibitionProductCategorySerializer
+    queryset = ExhibitionProductCategory.objects.none()
+    lookup_field = "id"
+    permission = None
+
+    def get_queryset(self):
+        return ExhibitionProductCategory.objects.filter(event=self.request.event)
+
+
 class LeadCreateView(views.APIView):
     def get_allowed_attendee_data(self, order_position, settings, exhibitor):
         attendee_data = {"note": "", "tags": []}
@@ -396,7 +464,7 @@ class LeadCreateView(views.APIView):
 
         return attendee_data
 
-    def post(self, request, *args, **kwargs):
+    def post(self, request, organizer, event, *args, **kwargs):
         # Extract parameters from the request
         pseudonymization_id = request.data.get("lead")
         scanned = request.data.get("scanned")
@@ -417,6 +485,9 @@ class LeadCreateView(views.APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        if not _exhibitor_belongs_to_event(exhibitor, organizer, event):
+            return _forbidden("Forbidden: API key does not belong to this event.")
+
         if not exhibitor.lead_scanning_enabled:
             return _forbidden(LEAD_SCANNING_DISABLED_ERROR)
 
@@ -425,9 +496,15 @@ class LeadCreateView(views.APIView):
         # Get attendee details
         try:
             if open_event:
-                order_position = OrderPosition.objects.get(secret=pseudonymization_id)
+                order_position = OrderPosition.objects.get(
+                    secret=pseudonymization_id,
+                    order__event_id=exhibitor.event_id,
+                )
             else:
-                order_position = OrderPosition.objects.get(pseudonymization_id=pseudonymization_id)
+                order_position = OrderPosition.objects.get(
+                    pseudonymization_id=pseudonymization_id,
+                    order__event_id=exhibitor.event_id,
+                )
         except OrderPosition.DoesNotExist:
             return Response(
                 {"success": False, "error": "Attendee not found"},
@@ -469,7 +546,7 @@ class LeadCreateView(views.APIView):
 
 
 class LeadRetrieveView(views.APIView):
-    def get(self, request, *args, **kwargs):
+    def get(self, request, organizer, event, *args, **kwargs):
         # Authenticate the exhibitor using the key
         key = request.headers.get("Exhibitor")
         try:
@@ -479,6 +556,9 @@ class LeadRetrieveView(views.APIView):
                 {"success": False, "error": "Invalid exhibitor key"},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+
+        if not _exhibitor_belongs_to_event(exhibitor, organizer, event):
+            return _forbidden("Forbidden: API key does not belong to this event.")
 
         if not exhibitor.allow_lead_access:
             return _forbidden(LEAD_ACCESS_DISABLED_ERROR)
@@ -544,6 +624,9 @@ class TagListView(views.APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        if not _exhibitor_belongs_to_event(exhibitor, organizer, event):
+            return _forbidden("Forbidden: API key does not belong to this event.")
+
         if not exhibitor.lead_scanning_enabled:
             return _forbidden(LEAD_SCANNING_DISABLED_ERROR)
 
@@ -565,33 +648,39 @@ class LeadUpdateView(views.APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        if not _exhibitor_belongs_to_event(exhibitor, organizer, event):
+            return _forbidden("Forbidden: API key does not belong to this event.")
+
         if not exhibitor.lead_scanning_enabled:
             return _forbidden(LEAD_SCANNING_DISABLED_ERROR)
 
-        try:
-            lead = Lead.objects.get(pseudonymization_id=lead_id, exhibitor=exhibitor)
-        except Lead.DoesNotExist:
-            return Response(
-                {"success": False, "error": "Lead not found"},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        # Lock the lead for the whole read-modify-write so an anonymization running at the same time
+        # cannot be undone by this save, and this save cannot drop a newer change.
+        with transaction.atomic():
+            try:
+                lead = Lead.objects.select_for_update().get(pseudonymization_id=lead_id, exhibitor=exhibitor)
+            except Lead.DoesNotExist:
+                return Response(
+                    {"success": False, "error": "Lead not found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
-        # Update lead's attendee info
-        attendee_data = lead.attendee or {}
-        if note is not None:
-            attendee_data["note"] = note
-        if tags is not None:
-            attendee_data["tags"] = tags
+            # Update lead's attendee info
+            attendee_data = lead.attendee or {}
+            if note is not None:
+                attendee_data["note"] = note
+            if tags is not None:
+                attendee_data["tags"] = tags
 
-            # Update tag usage counts and create new tags
-            for tag_name in tags:
-                tag, created = ExhibitorTag.objects.get_or_create(exhibitor=exhibitor, name=tag_name)
-                if not created:
-                    tag.use_count += 1
-                    tag.save()
+                # Update tag usage counts and create new tags
+                for tag_name in tags:
+                    tag, created = ExhibitorTag.objects.get_or_create(exhibitor=exhibitor, name=tag_name)
+                    if not created:
+                        tag.use_count += 1
+                        tag.save()
 
-        lead.attendee = attendee_data
-        lead.save()
+            lead.attendee = attendee_data
+            lead.save()
 
         return Response(
             {"success": True, "lead_id": lead.id, "attendee": _visible_attendee(lead.attendee, exhibitor)},

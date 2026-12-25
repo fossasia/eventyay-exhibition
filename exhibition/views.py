@@ -1,14 +1,20 @@
 import json
 import logging
+import uuid
+from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Count, Max, Min, Q
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q
+from django.db.models.deletion import RestrictedError
+from django.forms.models import inlineformset_factory
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -27,10 +33,11 @@ from eventyay.control.permissions import EventPermissionRequiredMixin
 from eventyay.control.views import CreateView, PaginationMixin, UpdateView
 
 from . import mail as mail_helpers
-from .exports import EXPORT_FORMAT_XLSX, EXPORT_FORMATS, OrganizationsExporter
+from .exports import EXPORT_FORMAT_XLSX, EXPORT_FORMATS, OrganizationsExporter, RequestsExporter
 from .filters import (
     EmailFilterForm,
     ExhibitorFilterForm,
+    OrderFilterForm,
     PublicExhibitorFilterForm,
     RequestFilterForm,
 )
@@ -42,8 +49,22 @@ from .forms import (
     ExhibitionEmailQueueForm,
     ExhibitionLayoutForm,
     ExhibitionMailTemplatesForm,
+    ExhibitionOrderBookingForm,
+    ExhibitionOrderForm,
+    ExhibitionOrderMarkPaidForm,
+    ExhibitionOrderPricesForm,
+    ExhibitionOrderProductsForm,
+    ExhibitionOrderQuestionForm,
+    ExhibitionOrderQuestionOptionFormSet,
+    ExhibitionProductAddOnForm,
+    ExhibitionProductAddOnsFormSet,
+    ExhibitionProductCategoryForm,
+    ExhibitionProductForm,
+    ExhibitionProductVariationForm,
+    ExhibitionProductVariationsFormSet,
     ExhibitionQuestionForm,
     ExhibitionQuestionOptionFormSet,
+    ExhibitionQuotaForm,
     ExhibitionRequestExtraLinkFormSet,
     ExhibitionRequestForm,
     ExhibitionRequestReviewForm,
@@ -59,22 +80,38 @@ from .forms import (
     SponsorGroupForm,
     social_link_prefixes,
 )
+from .invoice import invoice_response
+from .mail import order_public_url
 from .models import (
     LOG_CALL_SETTINGS_CHANGED,
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_FORM_CHANGED,
+    LOG_ORDER_QUESTION_ADDED,
+    LOG_ORDER_QUESTION_CHANGED,
+    LOG_ORDER_QUESTION_DELETED,
     LOG_ORGANIZATION_ADDED,
     LOG_ORGANIZATION_CHANGED,
     LOG_ORGANIZATION_DELETED,
     LOG_ORGANIZATION_PUBLISHED,
     LOG_ORGANIZATION_UNPUBLISHED,
+    LOG_PRODUCT_ADDED,
+    LOG_PRODUCT_CATEGORY_ADDED,
+    LOG_PRODUCT_CATEGORY_CHANGED,
+    LOG_PRODUCT_CATEGORY_DELETED,
+    LOG_PRODUCT_CHANGED,
+    LOG_PRODUCT_DELETED,
     LOG_QUESTION_ADDED,
     LOG_QUESTION_CHANGED,
     LOG_QUESTION_DELETED,
+    LOG_QUOTA_ADDED,
+    LOG_QUOTA_CHANGED,
+    LOG_QUOTA_DELETED,
     LOG_REQUEST_CHANGED,
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
+    ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
     REQUEST_DEFAULT_FIELD_KEYS,
     REQUEST_DEFAULT_FIELDS,
@@ -82,8 +119,22 @@ from .models import (
     ExhibitionCustomEmailTemplate,
     ExhibitionEmailDraft,
     ExhibitionEmailQueue,
+    ExhibitionOrder,
+    ExhibitionOrderAnswer,
+    ExhibitionOrderError,
+    ExhibitionOrderPosition,
+    ExhibitionOrderQuestion,
+    ExhibitionOrderQuestionOption,
+    ExhibitionOrderStateError,
+    ExhibitionOrderStatus,
+    ExhibitionProduct,
+    ExhibitionProductAddOn,
+    ExhibitionProductCategory,
+    ExhibitionProductVariation,
     ExhibitionQuestion,
     ExhibitionQuestionOption,
+    ExhibitionQuota,
+    ExhibitionQuotaExceeded,
     ExhibitionRequest,
     ExhibitionRequestState,
     ExhibitorDevice,
@@ -94,6 +145,13 @@ from .models import (
     get_next_sponsor_group_level,
     storable_request_field_settings,
 )
+from .orders import (
+    paid_products_lack_payment_method,
+    payment_method_names,
+    place_exhibition_order,
+    send_order_email,
+)
+from .shop import checkout_session_key, group_by_category, shop_products
 from .social_links import serialize_social_link
 from .uploads import RetainedUploadsMixin
 from .utils import (
@@ -149,6 +207,34 @@ def organization_list_url(event, organization_type):
         "exhibitor": "plugins:exhibition:exhibitors",
     }.get(organization_type, "plugins:exhibition:exhibitors")
     return reverse(route, kwargs=event_kwargs(event))
+
+
+def organization_list_type(request, organization):
+    """The list a row action on ``organization`` came from: ``?type=`` first, else its own type."""
+    organization_type = request.POST.get("type") or request.GET.get("type")
+    if organization_type in ("sponsor", "exhibitor"):
+        return organization_type
+    return "sponsor" if organization.is_sponsor and not organization.is_exhibitor else "exhibitor"
+
+
+def organization_list_return_url(request, organization):
+    """The Exhibitors or Sponsors list page a row action on ``organization`` came from."""
+    organization_type = organization_list_type(request, organization)
+    return list_return_url(request, organization_list_url(request.event, organization_type))
+
+
+def with_list_state(request, url):
+    """``url`` carrying the ``type`` and ``next`` of the list the page was opened from."""
+    params = {key: request.GET[key] for key in ("type", "next") if request.GET.get(key)}
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def list_return_url(request, list_url):
+    """The ``next`` page of ``list_url`` a row action came from, so it keeps its page and filters."""
+    next_url = request.POST.get("next") or request.GET.get("next") or ""
+    if next_url.startswith(f"{list_url}?"):
+        return next_url
+    return list_url
 
 
 def send_request_confirmation(event, exhibition_request, requestor):
@@ -276,18 +362,51 @@ class PublicCallEnabledMixin:
             settings.call_is_open or (settings.call_private and self.has_private_call_access(settings))
         )
 
-    def dispatch(self, request, *args, **kwargs):
-        settings = self.get_exhibition_settings()
+    def call_is_visible(self, settings):
+        """Whether the call itself may be shown, going by its switch, its deadline and its privacy."""
         if self.require_call_enabled and not settings.call_enabled:
-            raise Http404()
+            return False
         if self.hide_after_deadline and settings.call_hide_after_deadline and not self.is_call_open(settings):
-            raise Http404()
+            return False
         if self.enforce_private and settings.call_private and not self.can_access_private_call(settings):
+            return False
+        return True
+
+    def page_is_visible(self, settings):
+        return self.call_is_visible(settings)
+
+    def dispatch(self, request, *args, **kwargs):
+        if not self.page_is_visible(self.get_exhibition_settings()):
             raise Http404()
         return super().dispatch(request, *args, **kwargs)
 
 
-class FilteredListMixin(PaginationMixin):
+def export_download_response(exporter, export_format):
+    filename, content_type, payload = exporter.render({"_format": export_format})
+    if content_type == "text/csv":
+        content_type += "; charset=utf-8"
+    response = HttpResponse(payload, content_type=content_type)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+class ClampedPaginationMixin(PaginationMixin):
+    """Shows the last page instead of a 404 when the requested page no longer exists."""
+
+    def paginate_queryset(self, queryset, page_size):
+        paginator = self.get_paginator(
+            queryset,
+            page_size,
+            orphans=self.get_paginate_orphans(),
+            allow_empty_first_page=self.get_allow_empty(),
+        )
+        number = self.kwargs.get(self.page_kwarg) or self.request.GET.get(self.page_kwarg)
+        page = paginator.get_page(paginator.num_pages if number == "last" else number)
+        return paginator, page, page.object_list, page.has_other_pages()
+
+
+class FilteredListMixin(ClampedPaginationMixin):
     """Wires a control-panel FilterForm and pagination into a ListView."""
 
     selection_field = None
@@ -671,13 +790,7 @@ class ExhibitorListView(EventPermissionRequiredMixin, FilteredListMixin, ListVie
         if selected_pks:
             queryset = queryset.filter(pk__in=selected_pks)
         exporter = OrganizationsExporter(self.request, queryset, self.organization_type)
-        filename, content_type, payload = exporter.render({"_format": export_format})
-        if content_type == "text/csv":
-            content_type += "; charset=utf-8"
-        response = HttpResponse(payload, content_type=content_type)
-        response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        response["Cache-Control"] = "no-store"
-        return response
+        return export_download_response(exporter, export_format)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -770,13 +883,6 @@ class PublicExhibitorListView(PublicExhibitorBrowsingMixin, ListView):
     template_name = "exhibitors/public_list.html"
     context_object_name = "exhibitors"
 
-    def get(self, request, *args, **kwargs):
-        if "clear" in request.GET:
-            # Clearing the filters keeps an organizer in the preview they were looking at.
-            query = self.navigation_query(filtered=False)
-            return redirect(f"{request.path}?{query}" if query else request.path)
-        return super().get(request, *args, **kwargs)
-
     def get_queryset(self):
         return self.filter_form.filter_qs(self.public_exhibitors())
 
@@ -866,17 +972,74 @@ class PublicExhibitorDetailView(PublicExhibitorBrowsingMixin, DetailView):
 
 
 class PublicCallView(PublicCallEnabledMixin, TemplateView):
+    """The call for exhibitors, and the sponsorship and exhibition packages on sale below it."""
+
     template_name = "exhibitors/public_call.html"
     hide_after_deadline = True
     enforce_private = True
+
+    @cached_property
+    def waiting_invite(self):
+        from .waitinglist import active_invite_for_code
+
+        return active_invite_for_code(self.request.event, self.request.GET.get("waiting_invite"))
+
+    @cached_property
+    def packages(self):
+        return shop_products(self.request.event, waiting_invite=self.waiting_invite)
+
+    def page_is_visible(self, settings):
+        return bool(self.packages) or self.call_is_visible(settings)
+
+    def get(self, request, *args, **kwargs):
+        if self.waiting_invite:
+            from .shop import ShopIndexView
+
+            return ShopIndexView.as_view()(request, *args, **kwargs)
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["event"] = self.request.event
         settings = self.get_exhibition_settings()
         context["settings"] = settings
+        context["show_call"] = self.call_is_visible(settings)
         context["call_is_open"] = self.is_call_open(settings)
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
+        cart = self.request.session.get(checkout_session_key(self.request.event), {})
+        context["products_by_category"] = group_by_category(self.packages)
+        cart_products = list(cart.get("products") or [])
+        cart_variations = list(cart.get("variations") or [])
+        if len(cart_variations) < len(cart_products):
+            cart_variations.extend([None] * (len(cart_products) - len(cart_variations)))
+        cart_prices = list(cart.get("prices") or [])
+        selected_prices = {}
+        for pk, variation_id, raw_price in zip(cart_products, cart_variations, cart_prices, strict=False):
+            if raw_price in (None, ""):
+                continue
+            try:
+                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
+            except (InvalidOperation, ValueError):
+                continue
+        context["selected"] = {
+            str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
+        }
+        selected_variations = {str(pk) for pk in cart_variations if pk}
+        context["selected_variations"] = selected_variations
+        for product in self.packages:
+            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            if product.free_price:
+                product.display_original_price = product.original_price_for_display(product.initial_price)
+            for variation in getattr(product, "shop_variations", []):
+                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
+                if product.free_price and variation.sales_state == "active":
+                    variation.display_original_price = product.original_price_for_display(
+                        variation.initial_price, variation
+                    )
+            product.has_selected_variation = any(
+                str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
+            )
+        context["waiting_invite"] = self.waiting_invite
         if self.request.user.is_authenticated:
             context["user_requests"] = ExhibitionRequest.objects.filter(
                 event=self.request.event,
@@ -1535,7 +1698,9 @@ class SponsorGroupReorderView(EventPermissionRequiredMixin, View):
         return JsonResponse({"levels": [{"id": group.pk, "level": group.level} for group in ordered_groups]})
 
 
-class OrganizationReorderMixin(EventPermissionRequiredMixin, View):
+class PositionReorderMixin(EventPermissionRequiredMixin, View):
+    """Store the order posted by ``dragsort.js`` in the position field of every object in scope."""
+
     permission = "can_change_event_settings"
     position_field = None
 
@@ -1554,27 +1719,28 @@ class OrganizationReorderMixin(EventPermissionRequiredMixin, View):
         if not ids or len(ids) != len(set(ids)):
             return HttpResponse(status=400)
 
-        organizations = {organization.pk: organization for organization in self.get_scope_queryset(request)}
-        if set(ids) != set(organizations):
+        queryset = self.get_scope_queryset(request)
+        objects_by_id = {obj.pk: obj for obj in queryset}
+        if set(ids) != set(objects_by_id):
             return HttpResponse(status=400)
 
-        ordered = [organizations[value] for value in ids]
+        ordered = [objects_by_id[value] for value in ids]
         with transaction.atomic():
-            for index, organization in enumerate(ordered):
-                setattr(organization, self.position_field, index)
-            ExhibitorInfo.objects.bulk_update(ordered, [self.position_field])
+            for index, obj in enumerate(ordered):
+                setattr(obj, self.position_field, index)
+            queryset.model.objects.bulk_update(ordered, [self.position_field])
 
         return HttpResponse(status=204)
 
 
-class ExhibitorReorderView(OrganizationReorderMixin):
+class ExhibitorReorderView(PositionReorderMixin):
     position_field = "exhibitor_position"
 
     def get_scope_queryset(self, request):
         return ExhibitorInfo.objects.filter(event=request.event, is_exhibitor=True)
 
 
-class SponsorReorderView(OrganizationReorderMixin):
+class SponsorReorderView(PositionReorderMixin):
     position_field = "sponsor_position"
 
     def get_scope_queryset(self, request):
@@ -1618,6 +1784,24 @@ class RequestListView(EventPermissionRequiredMixin, FilteredListMixin, ListView)
             ("can_change_event_settings", "can_change_exhibition_proposals"),
             request=self.request,
         )
+
+    def get(self, request, *args, **kwargs):
+        if request.GET.get("download") == "yes":
+            if not self.can_manage():
+                raise PermissionDenied()
+            return self.download()
+        return super().get(request, *args, **kwargs)
+
+    def download(self):
+        export_format = self.request.GET.get("_format", EXPORT_FORMAT_XLSX)
+        if export_format not in EXPORT_FORMATS:
+            return HttpResponseBadRequest(_("Unsupported export format."))
+        queryset = self.get_queryset()
+        selected_codes = self.request.GET.getlist("code")
+        if selected_codes:
+            queryset = queryset.filter(code__in=selected_codes)
+        exporter = RequestsExporter(self.request, queryset, hide_emails=self.hide_applicant_emails)
+        return export_download_response(exporter, export_format)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1870,6 +2054,835 @@ class RequestActionView(EventPermissionRequiredMixin, View):
         return redirect("plugins:exhibition:request.list", **event_kwargs(request.event))
 
 
+class ExhibitionProductMixin(EventPermissionRequiredMixin):
+    """Exhibition products belong to the exhibition setup, so they need the same permission as the rest of it."""
+
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        return ExhibitionProduct.objects.filter(event=self.request.event).select_related("category").in_sales_order()
+
+    def get_success_url(self):
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:products", kwargs=event_kwargs(self.request.event))
+        )
+
+
+class ExhibitionProductListView(ExhibitionProductMixin, ClampedPaginationMixin, ListView):
+    template_name = "exhibitors/products.html"
+    context_object_name = "products"
+
+    def get_queryset(self):
+        active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        return super().get_queryset().annotate(has_active_variations=Exists(active_variations))
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["reorder_enabled"] = not context["is_paginated"]
+        context["payment_method_missing"] = paid_products_lack_payment_method(self.request.event)
+        has_product_booth_quota = Exists(ExhibitionQuota.objects.filter(booth_capacity=True, products=OuterRef("pk")))
+        active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        uncovered_active_variation = ExhibitionProductVariation.objects.filter(
+            product=OuterRef("pk"), active=True
+        ).filter(~Exists(ExhibitionQuota.objects.filter(booth_capacity=True, variations=OuterRef("pk"))))
+        context["booth_products_without_quota"] = (
+            ExhibitionProduct.objects.filter(event=self.request.event, active=True, includes_booth=True)
+            .filter(~has_product_booth_quota)
+            .filter(~Exists(active_variations) | Exists(uncovered_active_variation))
+            .count()
+        )
+        context["payment_settings_url"] = reverse(
+            "control:event.settings.payment", kwargs=event_kwargs(self.request.event)
+        )
+        return context
+
+
+class ExhibitionProductReorderView(PositionReorderMixin):
+    position_field = "position"
+
+    def get_scope_queryset(self, request):
+        queryset = ExhibitionProduct.objects.filter(event=request.event)
+        category_id = request.GET.get("category_id")
+        if category_id in (None, "", "none"):
+            return queryset.filter(category__isnull=True)
+        try:
+            category_id = int(category_id)
+        except (TypeError, ValueError):
+            return queryset.none()
+        return queryset.filter(category_id=category_id)
+
+
+class ExhibitionProductFormMixin(ExhibitionProductMixin):
+    @contextmanager
+    def product_save_transaction(self, form):
+        uploaded = isinstance(form.cleaned_data.get("picture"), UploadedFile)
+        saved = False
+        try:
+            with transaction.atomic():
+                yield
+            saved = True
+        finally:
+            picture = form.instance.picture
+            if not saved and uploaded and picture and picture._committed:
+                picture.storage.delete(picture.name)
+
+    model = ExhibitionProduct
+    form_class = ExhibitionProductForm
+    template_name = "exhibitors/product_form.html"
+
+    def form_invalid(self, form):
+        messages.error(self.request, _("We could not save your changes. See below for details."))
+        return self.render_to_response(self.get_context_data(form=form))
+
+    @cached_property
+    def addons_formset(self):
+        formset_cls = inlineformset_factory(
+            ExhibitionProduct,
+            ExhibitionProductAddOn,
+            form=ExhibitionProductAddOnForm,
+            formset=ExhibitionProductAddOnsFormSet,
+            can_order=True,
+            can_delete=True,
+            extra=0,
+        )
+        return formset_cls(
+            self.request.POST if self.request.method == "POST" else None,
+            queryset=(
+                ExhibitionProductAddOn.objects.filter(base_product=self.object)
+                if getattr(self, "object", None) and self.object.pk
+                else ExhibitionProductAddOn.objects.none()
+            ),
+            event=self.request.event,
+            prefix="addons",
+        )
+
+    @cached_property
+    def variations_formset(self):
+        formset_cls = inlineformset_factory(
+            ExhibitionProduct,
+            ExhibitionProductVariation,
+            form=ExhibitionProductVariationForm,
+            formset=ExhibitionProductVariationsFormSet,
+            can_order=True,
+            can_delete=True,
+            extra=0,
+        )
+        return formset_cls(
+            self.request.POST if self.request.method == "POST" else None,
+            queryset=(
+                ExhibitionProductVariation.objects.filter(product=self.object)
+                if getattr(self, "object", None) and self.object.pk
+                else ExhibitionProductVariation.objects.none()
+            ),
+            event=self.request.event,
+            prefix="variations",
+        )
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["addons_formset"] = self.addons_formset
+        ctx["variations_formset"] = self.variations_formset
+        return ctx
+
+    def _remaining_active_variation_exists(self):
+        product = getattr(self, "object", None)
+        if "variations-TOTAL_FORMS" not in self.request.POST:
+            return bool(product and product.pk and product.has_variations)
+        if any(var_form.cleaned_data.get("active") for var_form in self.variations_formset.ordered_forms):
+            return True
+        if not (product and product.pk):
+            return False
+        handled_pks = {
+            var_form.instance.pk
+            for var_form in (self.variations_formset.ordered_forms + self.variations_formset.deleted_forms)
+            if var_form.instance.pk
+        }
+        return product.variations.filter(active=True).exclude(pk__in=handled_pks).exists()
+
+    def _lock_and_check_addon_variations(self, form):
+        category = form.cleaned_data.get("category")
+        locked_category = (
+            ExhibitionProductCategory.objects.select_for_update().filter(pk=category.pk).first() if category else None
+        )
+        if getattr(self, "object", None) and self.object.pk:
+            ExhibitionProduct.objects.select_for_update().filter(pk=self.object.pk).first()
+        if locked_category and locked_category.is_addon and self._remaining_active_variation_exists():
+            form.add_error("category", _("Add-on products cannot have active variations."))
+            return False
+        return True
+
+    def is_valid(self, form):
+        if not form.is_valid():
+            return False
+
+        category = form.cleaned_data.get("category")
+        becoming_addon = bool(category and category.is_addon)
+        formsets_ok = True
+
+        if "variations-TOTAL_FORMS" in self.request.POST and not self.variations_formset.is_valid():
+            formsets_ok = False
+        if formsets_ok and becoming_addon and self._remaining_active_variation_exists():
+            messages.error(
+                self.request,
+                _("Add-on products cannot have active variations."),
+            )
+            formsets_ok = False
+
+        if "addons-TOTAL_FORMS" in self.request.POST:
+            if not self.addons_formset.is_valid():
+                formsets_ok = False
+            elif becoming_addon and self.addons_formset.ordered_forms:
+                messages.error(
+                    self.request,
+                    _("You cannot add add-ons to a product that is only available as an add-on itself."),
+                )
+                formsets_ok = False
+        else:
+            # Formset omitted from POST: existing DB rules would stay attached to an add-on product.
+            product = getattr(self, "object", None)
+            if becoming_addon and product and product.pk and product.addons.exists():
+                messages.error(
+                    self.request,
+                    _("You cannot add add-ons to a product that is only available as an add-on itself."),
+                )
+                formsets_ok = False
+        return formsets_ok
+
+    def save_variations(self):
+        if "variations-TOTAL_FORMS" not in self.request.POST:
+            return
+        for form in self.variations_formset.deleted_forms:
+            if not form.instance.pk:
+                continue
+            form.instance.delete()
+            form.instance.pk = None
+        for i, form in enumerate(self.variations_formset.ordered_forms):
+            form.instance.position = i
+            form.instance.product = self.object
+            form.save()
+
+    def save_addons(self):
+        if "addons-TOTAL_FORMS" in self.request.POST:
+            for form in self.addons_formset.deleted_forms:
+                if not form.instance.pk:
+                    continue
+                form.instance.delete()
+                form.instance.pk = None
+
+            ordered_forms = list(self.addons_formset.ordered_forms)
+            # Move category-changing rules onto temporary categories first so a
+            # swap cannot collide with a sibling that still holds the target.
+            # Cart selections key off rule_id, so existing primary keys must stay.
+            # Compare against the DB value — form validation may already have
+            # written the new category onto form.instance in memory.
+            temp_categories = []
+            try:
+                for form in ordered_forms:
+                    instance = form.instance
+                    if not instance.pk:
+                        continue
+                    new_category = form.cleaned_data.get("addon_category")
+                    if not new_category:
+                        continue
+                    db_category_id = (
+                        ExhibitionProductAddOn.objects.filter(pk=instance.pk)
+                        .values_list("addon_category_id", flat=True)
+                        .first()
+                    )
+                    if db_category_id == new_category.pk:
+                        continue
+                    temp = ExhibitionProductCategory.objects.create(
+                        event=self.request.event,
+                        name={"en": f".addon-swap-{uuid.uuid4().hex}"},
+                        is_addon=True,
+                    )
+                    temp_categories.append(temp)
+                    ExhibitionProductAddOn.objects.filter(pk=instance.pk).update(addon_category=temp)
+
+                for i, form in enumerate(ordered_forms):
+                    form.instance.position = i
+                    form.instance.base_product = self.object
+                    new_category = form.cleaned_data.get("addon_category")
+                    if new_category:
+                        form.instance.addon_category = new_category
+                    form.save()
+            finally:
+                for temp in temp_categories:
+                    temp.delete()
+
+        self.clear_orphaned_addons()
+
+    def clear_orphaned_addons(self):
+        """Drop add-on rules if this product is itself only available as an add-on."""
+        category = self.object.category
+        if category is None or not category.is_addon:
+            return
+        orphaned = list(self.object.addons.values_list("pk", flat=True))
+        if not orphaned:
+            return
+        self.object.addons.all().delete()
+        self.object.log_action(
+            LOG_PRODUCT_CHANGED,
+            data={"cleared_addons": orphaned, "reason": "product_moved_to_addon_category"},
+            user=self.request.user,
+        )
+
+
+class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
+    def post(self, request, *args, **kwargs):
+        self.object = None
+        form = self.get_form()
+        if self.is_valid(form):
+            return self.form_valid(form)
+        return self.form_invalid(form)
+
+    def form_valid(self, form):
+        form.instance.event = self.request.event
+        blocked = False
+        with self.product_save_transaction(form):
+            if not self._lock_and_check_addon_variations(form):
+                blocked = True
+            else:
+                response = super().form_valid(form)
+                self.save_variations()
+                self.save_addons()
+                self.object.log_action(
+                    LOG_PRODUCT_ADDED,
+                    data={"name": self.object.localized_name},
+                    user=self.request.user,
+                )
+        if blocked:
+            return self.form_invalid(form)
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
+    def post(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        form = self.get_form()
+        if self.is_valid(form):
+            return self.form_valid(form)
+        return self.form_invalid(form)
+
+    def form_valid(self, form):
+        blocked = False
+        try:
+            with self.product_save_transaction(form):
+                if not self._lock_and_check_addon_variations(form):
+                    blocked = True
+                else:
+                    response = super().form_valid(form)
+                    self.save_variations()
+                    self.save_addons()
+                    if form.has_changed():
+                        self.object.log_action(
+                            LOG_PRODUCT_CHANGED,
+                            data={"changed": form.changed_data},
+                            user=self.request.user,
+                        )
+        except RestrictedError:
+            self.object = self.get_object()
+            self.__dict__.pop("variations_formset", None)
+            form.add_error(
+                None,
+                _(
+                    "A variation cannot be deleted because it has already been ordered. "
+                    "Please set it as inactive instead."
+                ),
+            )
+            return self.form_invalid(form)
+        if blocked:
+            return self.form_invalid(form)
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionProductDeleteView(ExhibitionProductMixin, DeleteView):
+    model = ExhibitionProduct
+    template_name = "exhibitors/product_delete.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["has_orders"] = self.object.order_positions.exists()
+        return context
+
+    def form_valid(self, form):
+        if self.object.order_positions.exists():
+            messages.error(
+                self.request,
+                _("This product has been ordered, so it cannot be deleted. You can deactivate it instead."),
+            )
+            return redirect(self.get_success_url())
+        self.object.log_action(
+            LOG_PRODUCT_DELETED,
+            data={"name": self.object.localized_name},
+            user=self.request.user,
+        )
+        return super().form_valid(form)
+
+
+class ExhibitionProductCategoryMixin(EventPermissionRequiredMixin):
+    """Product categories belong to the exhibition setup, like the products themselves."""
+
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        return ExhibitionProductCategory.objects.filter(event=self.request.event)
+
+    def get_success_url(self):
+        return reverse("plugins:exhibition:products.categories", kwargs=event_kwargs(self.request.event))
+
+
+class ExhibitionProductCategoryListView(ExhibitionProductCategoryMixin, ListView):
+    template_name = "exhibitors/product_categories.html"
+    context_object_name = "categories"
+
+    def get_queryset(self):
+        return super().get_queryset().annotate(product_count=Count("products"))
+
+
+class ExhibitionProductCategoryFormMixin(ExhibitionProductCategoryMixin):
+    model = ExhibitionProductCategory
+    form_class = ExhibitionProductCategoryForm
+    template_name = "exhibitors/product_category_form.html"
+
+    def form_invalid(self, form):
+        messages.error(self.request, _("We could not save your changes. See below for details."))
+        return super().form_invalid(form)
+
+
+class ExhibitionProductCategoryCreateView(ExhibitionProductCategoryFormMixin, CreateView):
+    def form_valid(self, form):
+        form.instance.event = self.request.event
+        with transaction.atomic():
+            response = super().form_valid(form)
+            self.object.log_action(
+                LOG_PRODUCT_CATEGORY_ADDED,
+                data={"name": self.object.localized_name},
+                user=self.request.user,
+            )
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, UpdateView):
+    def form_valid(self, form):
+        blocked = False
+        with transaction.atomic():
+            locked = ExhibitionProductCategory.objects.select_for_update().get(pk=self.object.pk)
+            if (
+                form.cleaned_data.get("is_addon")
+                and ExhibitionProductVariation.objects.filter(product__category=locked, active=True).exists()
+            ):
+                blocked = True
+                form.add_error(
+                    "is_addon",
+                    _("Categories containing products with active variations cannot be marked as add-on categories."),
+                )
+            else:
+                response = super().form_valid(form)
+                if form.has_changed():
+                    self.object.log_action(
+                        LOG_PRODUCT_CATEGORY_CHANGED,
+                        data={"changed": form.changed_data},
+                        user=self.request.user,
+                    )
+        if blocked:
+            return self.form_invalid(form)
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionProductCategoryDeleteView(ExhibitionProductCategoryMixin, DeleteView):
+    model = ExhibitionProductCategory
+    template_name = "exhibitors/product_category_delete.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["product_count"] = self.object.products.count()
+        return context
+
+    def form_valid(self, form):
+        if self.object.is_addon and self.object.products.exists():
+            messages.error(
+                self.request,
+                _(
+                    "You cannot delete an add-on category that still contains products. "
+                    "Move or delete those products first."
+                ),
+            )
+            return redirect(self.get_success_url())
+        self.object.log_action(
+            LOG_PRODUCT_CATEGORY_DELETED,
+            data={"name": self.object.localized_name, "uncategorised_products": self.object.products.count()},
+            user=self.request.user,
+        )
+        return super().form_valid(form)
+
+
+class ExhibitionProductCategoryReorderView(PositionReorderMixin):
+    position_field = "position"
+
+    def get_scope_queryset(self, request):
+        return ExhibitionProductCategory.objects.filter(event=request.event)
+
+
+class ExhibitionQuotaMixin(EventPermissionRequiredMixin):
+    """Quotas belong to the exhibition setup, like the products they limit."""
+
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        return ExhibitionQuota.objects.filter(event=self.request.event)
+
+    def get_success_url(self):
+        return reverse("plugins:exhibition:products.quotas", kwargs=event_kwargs(self.request.event))
+
+
+class ExhibitionQuotaListView(ExhibitionQuotaMixin, ListView):
+    template_name = "exhibitors/quotas.html"
+    context_object_name = "quotas"
+
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .with_usage()
+            .prefetch_related(
+                Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()),
+                Prefetch(
+                    "variations",
+                    queryset=ExhibitionProductVariation.objects.select_related("product").order_by(
+                        F("product__category__position").asc(nulls_last=True),
+                        "product__category_id",
+                        "product__position",
+                        "product_id",
+                        "position",
+                        "id",
+                    ),
+                ),
+            )
+        )
+
+
+class ExhibitionQuotaFormMixin(ExhibitionQuotaMixin):
+    model = ExhibitionQuota
+    form_class = ExhibitionQuotaForm
+    template_name = "exhibitors/quota_form.html"
+
+    def form_invalid(self, form):
+        messages.error(self.request, _("We could not save your changes. See below for details."))
+        return super().form_invalid(form)
+
+
+class ExhibitionQuotaCreateView(ExhibitionQuotaFormMixin, CreateView):
+    def form_valid(self, form):
+        form.instance.event = self.request.event
+        with transaction.atomic():
+            response = super().form_valid(form)
+            self.object.log_action(LOG_QUOTA_ADDED, data={"name": self.object.name}, user=self.request.user)
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionQuotaEditView(ExhibitionQuotaFormMixin, UpdateView):
+    def form_valid(self, form):
+        with transaction.atomic():
+            response = super().form_valid(form)
+            if form.has_changed():
+                self.object.log_action(
+                    LOG_QUOTA_CHANGED,
+                    data={"changed": form.changed_data},
+                    user=self.request.user,
+                )
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionQuotaDeleteView(ExhibitionQuotaMixin, DeleteView):
+    model = ExhibitionQuota
+    template_name = "exhibitors/quota_delete.html"
+
+    def form_valid(self, form):
+        self.object.log_action(LOG_QUOTA_DELETED, data={"name": self.object.name}, user=self.request.user)
+        return super().form_valid(form)
+
+
+class ExhibitionOrderMixin(EventPermissionRequiredMixin):
+    """Exhibition orders are visible to the same teams that can see the ticket orders."""
+
+    permission = ("can_change_event_settings", "can_view_orders")
+
+    def get_queryset(self):
+        return ExhibitionOrder.objects.filter(event=self.request.event).prefetch_related(
+            Prefetch("positions", queryset=ExhibitionOrderPosition.objects.select_related("product"))
+        )
+
+    @cached_property
+    def order(self):
+        return get_object_or_404(self.get_queryset(), code=self.kwargs["code"])
+
+    def get_order_url(self):
+        return reverse(
+            "plugins:exhibition:orders.detail",
+            kwargs={**event_kwargs(self.request.event), "code": self.order.code},
+        )
+
+    def can_change_orders(self):
+        return self.request.user.has_event_permission(
+            self.request.event.organizer,
+            self.request.event,
+            ("can_change_event_settings", "can_change_orders"),
+            request=self.request,
+        )
+
+
+class ExhibitionOrderListView(ExhibitionOrderMixin, FilteredListMixin, ListView):
+    template_name = "exhibitors/orders.html"
+    context_object_name = "orders"
+
+    def build_filter_form(self):
+        return OrderFilterForm(data=self.request.GET, event=self.request.event)
+
+    def get_queryset(self):
+        return self.apply_filters(super().get_queryset())
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["can_change_orders"] = self.can_change_orders()
+        names = payment_method_names(self.request.event)
+        for order in context["orders"]:
+            order.payment_method_name = names.get(order.payment_provider, order.payment_provider)
+        return context
+
+
+class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
+    template_name = "exhibitors/order_detail.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["order"] = self.order
+        context["positions"] = self.order.nested_positions()
+        context["can_change_orders"] = self.can_change_orders()
+        context["payment_method_name"] = payment_method_names(self.request.event).get(
+            self.order.payment_provider, self.order.payment_provider
+        )
+        context["answers"] = (
+            self.order.answers.select_related("question")
+            .prefetch_related("options")
+            .order_by("question__position", "question_id")
+        )
+        context["buyer_url"] = order_public_url(self.order)
+        return context
+
+
+class ExhibitionOrderInvoiceView(ExhibitionOrderMixin, View):
+    """Where an organizer downloads the invoice of a paid order."""
+
+    def get(self, request, *args, **kwargs):
+        if not self.order.can_download_invoice:
+            messages.error(request, _("An invoice is available once the order has been paid."))
+            return redirect(self.get_order_url())
+        return invoice_response(self.order)
+
+
+class ExhibitionOrderActionMixin(ExhibitionOrderMixin):
+    permission = ("can_change_event_settings", "can_change_orders")
+
+
+class ExhibitionOrderApproveView(ExhibitionOrderActionMixin, View):
+    def post(self, request, *args, **kwargs):
+        if not self.order.can_be_approved:
+            messages.error(request, _("This order is not awaiting approval."))
+            return redirect(self.get_order_url())
+        try:
+            self.order.approve(user=request.user)
+        except ExhibitionOrderStateError:
+            messages.error(request, _("This order is not awaiting approval."))
+            return redirect(self.get_order_url())
+        except ExhibitionQuotaExceeded:
+            messages.error(
+                request,
+                _(
+                    "This free order cannot be confirmed because its products have sold out. "
+                    "Free up room in their quotas first."
+                ),
+            )
+            return redirect(self.get_order_url())
+        if self.order.status == ExhibitionOrderStatus.PAID:
+            send_order_email(self.order, user=request.user)
+            messages.success(request, _("The order has been approved and confirmed."))
+        else:
+            send_order_email(self.order, user=request.user, role=mail_helpers.ORDER_APPROVED)
+            messages.success(request, _("The order has been approved. The buyer can now complete payment."))
+        return redirect(self.get_order_url())
+
+
+class ExhibitionOrderDenyView(ExhibitionOrderActionMixin, View):
+    def post(self, request, *args, **kwargs):
+        if not self.order.can_be_denied:
+            messages.error(request, _("This order is not awaiting approval."))
+            return redirect(self.get_order_url())
+        try:
+            self.order.deny(user=request.user)
+        except ExhibitionOrderStateError:
+            messages.error(request, _("This order is not awaiting approval."))
+            return redirect(self.get_order_url())
+        send_order_email(self.order, user=request.user, role=mail_helpers.ORDER_DENIED)
+        messages.success(request, _("The order has been denied and cancelled."))
+        return redirect(self.get_order_url())
+
+
+class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
+    """Organisers book an order themselves: first the products, then the order form and the payment status."""
+
+    template_name = "exhibitors/order_create.html"
+
+    def get_products_form(self):
+        if self.request.method == "POST":
+            data = self.request.POST
+        else:
+            data = self.request.GET if "products" in self.request.GET or "variations" in self.request.GET else None
+        return ExhibitionOrderProductsForm(data=data, event=self.request.event)
+
+    def get_details_forms(self, products, data=None, files=None):
+        order_form = ExhibitionOrderForm(data=data, files=files, event=self.request.event, products=products)
+        for name, field in order_form.question_fields():
+            field.required = False
+        booking_form = ExhibitionOrderBookingForm(data=data, event=self.request.event)
+        return order_form, booking_form
+
+    def get(self, request, *args, **kwargs):
+        products_form = self.get_products_form()
+        context = self.get_context_data(products_form=products_form)
+        if products_form.is_bound and products_form.is_valid():
+            products = list(products_form.cleaned_data["line_products"])
+            variations = list(products_form.cleaned_data["line_variations"])
+            context["products"] = products
+            context["line_items"] = list(zip(products, variations, strict=True))
+            context["order_form"], context["booking_form"] = self.get_details_forms(products)
+            context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
+        return self.render_to_response(context)
+
+    def post(self, request, *args, **kwargs):
+        products_form = self.get_products_form()
+        if not products_form.is_valid():
+            messages.error(request, _("Please select at least one product."))
+            return redirect("plugins:exhibition:orders.add", **event_kwargs(request.event))
+        products = list(products_form.cleaned_data["line_products"])
+        variations = list(products_form.cleaned_data["line_variations"])
+        order_form, booking_form = self.get_details_forms(products, request.POST, request.FILES)
+        prices_form = ExhibitionOrderPricesForm(
+            request.POST, event=request.event, line_items=list(zip(products, variations, strict=True))
+        )
+        context = self.get_context_data(
+            products_form=products_form,
+            products=products,
+            line_items=list(zip(products, variations, strict=True)),
+            order_form=order_form,
+            booking_form=booking_form,
+            prices_form=prices_form,
+        )
+        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
+            return self.render_to_response(context)
+        try:
+            order = place_exhibition_order(
+                request.event,
+                products,
+                variations=variations,
+                prices=prices_form.prices,
+                **order_form.order_details(),
+                order_form=order_form,
+                payment_provider=booking_form.cleaned_data["payment_provider"],
+                user=request.user,
+                check_availability=False,
+                paid=booking_form.paid,
+                payment_reference=booking_form.cleaned_data["payment_reference"],
+            )
+        except ExhibitionQuotaExceeded:
+            messages.error(request, _("One of the products is sold out. Free up room in its quotas first."))
+            return self.render_to_response(context)
+        except ExhibitionOrderError:
+            messages.error(request, _("The order could not be created."))
+            return self.render_to_response(context)
+        if booking_form.cleaned_data["send_email"]:
+            send_order_email(order, user=request.user)
+        messages.success(request, _("The order has been created."))
+        return redirect("plugins:exhibition:orders.detail", **event_kwargs(request.event), code=order.code)
+
+
+class ExhibitionOrderMarkPaidView(ExhibitionOrderActionMixin, FormView):
+    form_class = ExhibitionOrderMarkPaidForm
+    template_name = "exhibitors/order_mark_paid.html"
+
+    def get(self, request, *args, **kwargs):
+        if not self.order.can_be_marked_paid:
+            messages.error(request, _("This order cannot be marked as paid in its current state."))
+            return redirect(self.get_order_url())
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["order"] = self.order
+        return context
+
+    def form_valid(self, form):
+        try:
+            self.order.mark_paid(reference=form.cleaned_data["payment_reference"], user=self.request.user)
+        except ExhibitionOrderStateError:
+            messages.error(self.request, _("This order cannot be marked as paid in its current state."))
+        except ExhibitionQuotaExceeded:
+            messages.error(
+                self.request,
+                _(
+                    "This order has expired and its products have sold out since. Free up room in their quotas "
+                    "before marking it as paid."
+                ),
+            )
+        else:
+            if form.cleaned_data["send_email"]:
+                send_order_email(self.order, user=self.request.user)
+            messages.success(self.request, _("The order has been marked as paid."))
+        return redirect(self.get_order_url())
+
+
+class ExhibitionOrderResendView(ExhibitionOrderActionMixin, View):
+    """Send the buyer the current order email again, with the link to their order page."""
+
+    def post(self, request, *args, **kwargs):
+        if self.order.status == ExhibitionOrderStatus.CANCELLED:
+            messages.error(request, _("This order has been cancelled."))
+        else:
+            send_order_email(self.order, user=request.user)
+            messages.success(request, _("The email has been queued to be sent."))
+        return redirect(self.get_order_url())
+
+
+class ExhibitionOrderCancelView(ExhibitionOrderActionMixin, TemplateView):
+    template_name = "exhibitors/order_cancel.html"
+
+    def get(self, request, *args, **kwargs):
+        if not self.order.can_be_cancelled:
+            messages.error(request, _("This order has already been cancelled."))
+            return redirect(self.get_order_url())
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["order"] = self.order
+        return context
+
+    def post(self, request, *args, **kwargs):
+        try:
+            self.order.cancel(user=request.user)
+        except ExhibitionOrderStateError:
+            messages.error(request, _("This order has already been cancelled."))
+        else:
+            messages.success(request, _("The order has been cancelled."))
+        return redirect(self.get_order_url())
+
+
 class ExhibitionQuestionListView(EventPermissionRequiredMixin, ListView):
     model = ExhibitionQuestion
     permission = "can_change_settings"
@@ -2034,6 +3047,8 @@ class ExhibitionQuestionListView(EventPermissionRequiredMixin, ListView):
 
 class ExhibitionQuestionOptionFormSetMixin:
     option_formset_prefix = "options"
+    option_formset_class = ExhibitionQuestionOptionFormSet
+    option_model = ExhibitionQuestionOption
 
     @cached_property
     def option_formset(self):
@@ -2042,9 +3057,9 @@ class ExhibitionQuestionOptionFormSetMixin:
             if self.request.method == "POST"
             else self.object is not None and self.object.variant in QUESTION_OPTION_VARIANTS
         )
-        return ExhibitionQuestionOptionFormSet(
+        return self.option_formset_class(
             self.request.POST if self.request.method == "POST" else None,
-            queryset=self.object.options.all() if self.object else ExhibitionQuestionOption.objects.none(),
+            queryset=self.object.options.all() if self.object else self.option_model.objects.none(),
             event=self.request.event,
             prefix=self.option_formset_prefix,
             requires_option=requires_option,
@@ -2178,6 +3193,212 @@ class ExhibitionQuestionDeleteView(EventPermissionRequiredMixin, DeleteView):
             "plugins:exhibition:call.questions",
             kwargs=event_kwargs(self.request.event),
         )
+
+
+class ExhibitionOrderFormView(EventPermissionRequiredMixin, TemplateView):
+    """The questions buyers answer when they order, laid out like the exhibitor form page."""
+
+    permission = "can_change_event_settings"
+    template_name = "exhibitors/order_form.html"
+
+    @cached_property
+    def exhibitor_settings(self):
+        return ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
+
+    def get_questions(self):
+        return ExhibitionOrderQuestion.objects.filter(event=self.request.event)
+
+    def get_customer_answer_counts(self):
+        return ExhibitionOrder.objects.filter(event=self.request.event).aggregate(
+            **{key: Count("pk", filter=~Q(**{key: ""})) for key in ORDER_DEFAULT_FIELD_KEYS}
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        answer_counts = self.get_customer_answer_counts()
+        rows = [
+            {
+                **field,
+                "sort_position": field["position"],
+                "sort_kind": 0,
+                "dragsort_id": field["key"],
+                "input_prefix": field["key"],
+                "answer_count": answer_counts[field["key"]],
+                "is_custom": False,
+            }
+            for field in self.exhibitor_settings.normalized_order_field_settings
+        ]
+        questions = (
+            self.get_questions()
+            .annotate(answer_count=Count("answers", distinct=True))
+            .prefetch_related(Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()))
+        )
+        for question in questions:
+            rows.append(
+                {
+                    "sort_position": question.position,
+                    "sort_kind": 1,
+                    "dragsort_id": question.pk,
+                    "input_prefix": f"question_{question.pk}",
+                    "label": question.localized_question,
+                    "active": question.active,
+                    "required": question.required,
+                    "active_locked": False,
+                    "required_locked": False,
+                    "lock_notice": "",
+                    "answer_count": question.answer_count,
+                    "is_custom": True,
+                    "pk": question.pk,
+                    "has_dependency": bool(question.dependency_question_id),
+                    "products": list(question.products.all()),
+                }
+            )
+        rows.sort(key=lambda row: (row["sort_position"], row["sort_kind"]))
+        context["order_fields"] = rows
+        return context
+
+    def store_customer_fields(self, fields):
+        self.exhibitor_settings.order_field_settings = {
+            field["key"]: {"active": field["active"], "required": field["required"], "position": field["position"]}
+            for field in fields
+        }
+        self.exhibitor_settings.save(update_fields=["order_field_settings"])
+
+    def post(self, request, *args, **kwargs):
+        order_param = request.POST.get("order")
+        if order_param:
+            self.save_order(order_param)
+            return HttpResponse(status=204)
+
+        fields = self.exhibitor_settings.normalized_order_field_settings
+        for field in fields:
+            key = field["key"]
+            field["active"] = field["active_locked"] or request.POST.get(f"{key}_active") == "on"
+            field["required"] = field["active"] and (
+                field["required_locked"] or request.POST.get(f"{key}_required") == "required"
+            )
+        questions = list(self.get_questions())
+        for question in questions:
+            question.active = request.POST.get(f"question_{question.pk}_active") == "on"
+            question.required = request.POST.get(f"question_{question.pk}_required") == "required"
+        with transaction.atomic():
+            self.store_customer_fields(fields)
+            if questions:
+                ExhibitionOrderQuestion.objects.bulk_update(questions, ["active", "required"])
+            request.event.log_action(LOG_ORDER_FORM_CHANGED, user=request.user)
+
+        messages.success(request, _("Your changes have been saved."))
+        return redirect("plugins:exhibition:products.order_form", **event_kwargs(request.event))
+
+    def save_order(self, order_param):
+        """Store a drag-and-drop order of customer and custom fields; fields left out keep their order after them."""
+        fields = {field["key"]: field for field in self.exhibitor_settings.normalized_order_field_settings}
+        questions = {question.pk: question for question in self.get_questions()}
+        ordered = []
+        for token in (raw_token.strip() for raw_token in order_param.split(",")):
+            if token in fields:
+                item = fields.pop(token)
+            elif token.isdigit() and int(token) in questions:
+                item = questions.pop(int(token))
+            else:
+                continue
+            ordered.append(item)
+        remaining = [(field["position"], 0, field) for field in fields.values()]
+        remaining += [(question.position, 1, question) for question in questions.values()]
+        ordered += [item for position, kind, item in sorted(remaining, key=lambda entry: entry[:2])]
+        reordered_questions = []
+        for position, item in enumerate(ordered):
+            if isinstance(item, ExhibitionOrderQuestion):
+                item.position = position
+                reordered_questions.append(item)
+            else:
+                item["position"] = position
+        with transaction.atomic():
+            self.store_customer_fields([item for item in ordered if isinstance(item, dict)])
+            if reordered_questions:
+                ExhibitionOrderQuestion.objects.bulk_update(reordered_questions, ["position"])
+
+
+class ExhibitionOrderQuestionMixin(EventPermissionRequiredMixin):
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        return ExhibitionOrderQuestion.objects.filter(event=self.request.event)
+
+    def get_success_url(self):
+        return reverse("plugins:exhibition:products.order_form", kwargs=event_kwargs(self.request.event))
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["cancel_url"] = self.get_success_url()
+        return context
+
+
+class ExhibitionOrderQuestionFormMixin(ExhibitionOrderQuestionMixin, ExhibitionQuestionOptionFormSetMixin):
+    model = ExhibitionOrderQuestion
+    form_class = ExhibitionOrderQuestionForm
+    template_name = "exhibitors/call_question_form.html"
+    option_formset_class = ExhibitionOrderQuestionOptionFormSet
+    option_model = ExhibitionOrderQuestionOption
+
+    def form_invalid(self, form):
+        messages.error(self.request, _("We could not save your changes. See below for details."))
+        return super().form_invalid(form)
+
+
+class ExhibitionOrderQuestionCreateView(ExhibitionOrderQuestionFormMixin, CreateView):
+    def form_valid(self, form):
+        if not self.option_formset.is_valid():
+            return self.form_invalid(form)
+        with transaction.atomic():
+            response = super().form_valid(form)
+            self.save_option_formset()
+            self.object.log_action(
+                LOG_ORDER_QUESTION_ADDED,
+                data={"question": self.object.localized_question},
+                user=self.request.user,
+            )
+        return response
+
+
+class ExhibitionOrderQuestionEditView(ExhibitionOrderQuestionFormMixin, UpdateView):
+    def form_valid(self, form):
+        if not self.option_formset.is_valid():
+            return self.form_invalid(form)
+        with transaction.atomic():
+            response = super().form_valid(form)
+            self.save_option_formset()
+            self.object.log_action(
+                LOG_ORDER_QUESTION_CHANGED,
+                data={"changed": form.changed_data},
+                user=self.request.user,
+            )
+        return response
+
+
+class ExhibitionOrderQuestionDeleteView(ExhibitionOrderQuestionMixin, DeleteView):
+    model = ExhibitionOrderQuestion
+    template_name = "exhibitors/order_question_delete.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["has_answers"] = self.object.answers.exists()
+        context["dependent_questions"] = list(self.object.dependent_questions.all())
+        return context
+
+    def form_valid(self, form):
+        if self.object.answers.exists():
+            messages.error(
+                self.request,
+                _("Buyers have answered this field, so it cannot be deleted. You can deactivate it instead."),
+            )
+            return redirect(self.get_success_url())
+        self.object.log_action(
+            LOG_ORDER_QUESTION_DELETED,
+            data={"question": self.object.localized_question},
+            user=self.request.user,
+        )
+        return super().form_valid(form)
 
 
 class DefaultFieldMixin(EventPermissionRequiredMixin):
@@ -2353,14 +3574,20 @@ class ExhibitorEditView(RetainedUploadsMixin, ExhibitorLinkFormsetMixin, EventPe
             "exhibitor": _("Edit Exhibitor"),
             "both": _("Edit Exhibitor & Sponsor"),
         }.get(organization_type_of(self.object), _("Edit Exhibitor or Sponsor"))
+        context["cancel_url"] = self.get_success_url()
+        context["exhibition_orders"] = self.object.exhibition_orders.prefetch_related(
+            Prefetch("positions", queryset=ExhibitionOrderPosition.objects.select_related("product")),
+            Prefetch(
+                "answers",
+                queryset=ExhibitionOrderAnswer.objects.select_related("question")
+                .prefetch_related("options")
+                .order_by("question__position", "question_id"),
+            ),
+        )
         return context
 
     def get_success_url(self):
-        # Return to the list the organization was edited from; fall back to its type.
-        organization_type = self.request.GET.get("type")
-        if organization_type not in ("sponsor", "exhibitor"):
-            organization_type = "sponsor" if self.object.is_sponsor and not self.object.is_exhibitor else "exhibitor"
-        return organization_list_url(self.request.event, organization_type)
+        return organization_list_return_url(self.request, self.object)
 
 
 class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
@@ -2387,7 +3614,7 @@ class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
             "exhibitor": _("Delete Exhibitor"),
             "both": _("Delete Exhibitor & Sponsor"),
         }.get(organization_type, _("Delete Exhibitor or Sponsor"))
-        context["cancel_url"] = organization_list_url(self.request.event, organization_type)
+        context["cancel_url"] = self.get_success_url()
         returnable, deletable, kept = split_vouchers_for_deletion(self.object)
         context["vouchers_returned"] = len(returnable)
         context["vouchers_deleted"] = len(deletable)
@@ -2396,7 +3623,7 @@ class ExhibitorDeleteView(EventPermissionRequiredMixin, DeleteView):
         return context
 
     def get_success_url(self) -> str:
-        return organization_list_url(self.request.event, organization_type_of(self.object))
+        return organization_list_return_url(self.request, self.object)
 
 
 class ExhibitorCopyKeyView(EventPermissionRequiredMixin, View):
@@ -2431,6 +3658,7 @@ class ExhibitorVoucherManageView(EventPermissionRequiredMixin, DetailView):
         context = super().get_context_data(**kwargs)
         defaults = resolve_voucher_defaults(self.object)
         context.setdefault("form", ExhibitorVoucherBatchForm(initial={"count": defaults["count"]}))
+        context["cancel_url"] = organization_list_return_url(self.request, self.object)
         context["vouchers"] = self.voucher_links()
         context["pool_tag"] = defaults["pool_tag"]
         context["pool_remaining"] = pool_remaining(self.request.event, defaults["pool_tag"])
@@ -2448,9 +3676,9 @@ class ExhibitorVoucherManageView(EventPermissionRequiredMixin, DetailView):
         return response
 
     def get_success_url(self):
-        return reverse(
-            "plugins:exhibition:vouchers",
-            kwargs={**event_kwargs(self.request.event), "pk": self.object.pk},
+        return with_list_state(
+            self.request,
+            reverse("plugins:exhibition:vouchers", kwargs={**event_kwargs(self.request.event), "pk": self.object.pk}),
         )
 
     def post(self, request, *args, **kwargs):
@@ -2600,20 +3828,28 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
         return self.scoped_queryset().filter(active=True, published=False)
 
     def apply(self, queryset, published, requestor):
-        """Write the flag against the current database state, so a concurrent withdrawal still wins."""
+        """Write the flag against the current database state, so a concurrent withdrawal still wins.
+
+        Returns the changed organizations and the exhibitors left unpublished for lack of a logo.
+        """
         with transaction.atomic():
             rows = queryset.select_for_update().filter(published=not published)
             if published:
                 rows = rows.filter(active=True)
-            changed = list(rows)
+            changed, blocked = [], []
+            for organization in rows:
+                if published and organization.missing_public_images:
+                    blocked.append(organization)
+                else:
+                    changed.append(organization)
             if not changed:
-                return []
+                return [], blocked
             ExhibitorInfo.objects.filter(pk__in=[o.pk for o in changed]).update(published=published)
             action = LOG_ORGANIZATION_PUBLISHED if published else LOG_ORGANIZATION_UNPUBLISHED
             for organization in changed:
                 organization.published = published
                 organization.log_action(action, user=requestor)
-        return changed
+        return changed, blocked
 
     def post(self, request, *args, **kwargs):
         action = request.POST.get("action")
@@ -2626,32 +3862,64 @@ class ExhibitorPublishView(EventPermissionRequiredMixin, View):
 
     def publish_all(self, request):
         if not request.POST.get("confirmed"):
+            waiting = list(self.unpublished_approved())
             return TemplateResponse(
                 request,
                 "exhibitors/publish_confirm.html",
                 {
                     "organization_type": self.organization_type,
-                    "waiting": list(self.unpublished_approved()),
+                    "waiting": [o for o in waiting if not o.missing_public_images],
+                    "missing_images": [o for o in waiting if o.missing_public_images],
+                    "waiting_ids": ",".join(str(o.pk) for o in waiting if not o.missing_public_images),
                     "list_url": self.list_url(),
                     "query_string": request.GET.urlencode(),
                 },
             )
-        published = self.apply(self.unpublished_approved(), True, request.user)
-        if not published:
-            messages.info(request, _("Every approved organization is already published."))
-            return redirect(self.list_url())
-        messages.success(request, self.published_message(len(published)))
+        # Publish only what the confirmation page listed; apply() re-checks each row under the lock.
+        confirmed = self.scoped_queryset().filter(pk__in=self.confirmed_ids())
+        published, blocked = self.apply(confirmed, True, request.user)
+        self.report_blocked(request, blocked)
+        if published:
+            messages.success(request, self.published_message(len(published)))
+        elif not blocked:
+            messages.info(
+                request,
+                _(
+                    "None of the confirmed organizations can be published any more. "
+                    "Open the preview again to see the current list."
+                ),
+            )
         return redirect(self.list_url())
 
+    def confirmed_ids(self):
+        """IDs the confirmation page listed, sent as one field to stay under Django's POST field limit."""
+        values = self.request.POST.get("organizations", "").split(",")
+        ids = (int(value) for value in values if value.isascii() and value.isdigit() and len(value) <= 19)
+        return [pk for pk in ids if pk < 2**63]
+
     def publish_selected(self, request, *, published):
-        changed = self.apply(self.selected(), published, request.user)
-        if not changed:
+        changed, blocked = self.apply(self.selected(), published, request.user)
+        self.report_blocked(request, blocked)
+        if changed:
+            message = self.published_message if published else self.unpublished_message
+            messages.success(request, message(len(changed)))
+        elif not blocked:
             messages.info(request, _("Nothing changed: the selected organizations already had that status."))
-        elif published:
-            messages.success(request, self.published_message(len(changed)))
-        else:
-            messages.success(request, self.unpublished_message(len(changed)))
         return redirect(self.list_url())
+
+    @staticmethod
+    def report_blocked(request, blocked):
+        if not blocked:
+            return
+        messages.warning(
+            request,
+            ngettext(
+                "%(count)d exhibitor could not be published because it is missing a logo.",
+                "%(count)d exhibitors could not be published because they are missing a logo.",
+                len(blocked),
+            )
+            % {"count": len(blocked)},
+        )
 
     @staticmethod
     def published_message(count):
@@ -2881,12 +4149,13 @@ class ExhibitorDeviceManageView(EventPermissionRequiredMixin, DetailView):
         context.setdefault("form", ExhibitorDeviceProvisionForm())
         context["device_links"] = self.device_links()
         context["can_provision"] = self.can_provision()
+        context["cancel_url"] = organization_list_return_url(self.request, self.object)
         return context
 
     def get_success_url(self):
-        return reverse(
-            "plugins:exhibition:devices",
-            kwargs={**event_kwargs(self.request.event), "pk": self.object.pk},
+        return with_list_state(
+            self.request,
+            reverse("plugins:exhibition:devices", kwargs={**event_kwargs(self.request.event), "pk": self.object.pk}),
         )
 
     def post(self, request, *args, **kwargs):
@@ -2940,6 +4209,27 @@ EMAIL_MANAGE_PERMISSION = (
     "can_change_exhibition_proposals",
     "is_exhibition_reviewer",
 )
+
+
+class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
+    """The organizations the compose filters in the query string reach, resolved as sending would."""
+
+    permission = EMAIL_MANAGE_PERMISSION
+
+    def get(self, request, *args, **kwargs):
+        show_emails = not should_hide_applicant_emails(request.user, request.event, request=request)
+        form = ExhibitionComposeForm(data=request.GET, event=request.event, show_emails=show_emails, saving_draft=True)
+        if not form.is_valid():
+            return JsonResponse({"error": str(_("These filters are not valid."))}, status=400)
+        exhibition_requests, profiles = form.recipients()
+        entries = [
+            (localize_event_text(item.name) or str(item.name), mail_helpers.request_recipient(item))
+            for item in exhibition_requests
+        ]
+        entries += [(localize_event_text(item.name) or str(item.name), item.recipient_email) for item in profiles]
+        entries.sort(key=lambda entry: entry[0].lower())
+        recipients = [{"name": name, "email": email if show_emails else ""} for name, email in entries]
+        return JsonResponse({"count": len(recipients), "recipients": recipients})
 
 
 class EmailComposeView(EventPermissionRequiredMixin, FormView):
@@ -3032,10 +4322,20 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
                 draft = ExhibitionEmailDraft.objects.select_for_update().filter(pk=self.draft.pk).first()
                 if draft is None:
                     return self.draft_already_queued()
+            previous_attachment_id = draft.attachment_id
             draft.fill_from_form(form.cleaned_data)
+            if draft.attachment_id != previous_attachment_id:
+                mail_helpers.keep_attachment(draft.attachment)
             draft.save()
+            if previous_attachment_id != draft.attachment_id:
+                mail_helpers.release_attachment(previous_attachment_id)
         messages.success(self.request, _("The draft has been saved."))
-        return redirect("plugins:exhibition:email.drafts", **event_kwargs(self.request.event))
+        return redirect(self.drafts_url())
+
+    def drafts_url(self):
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        )
 
     def queue_emails(self, form, scheduled_at, send_now):
         """Queue the composed email, consuming the draft it came from so that draft is queued only once.
@@ -3046,6 +4346,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             exhibition_requests, profiles = [self.single_request], []
         else:
             exhibition_requests, profiles = form.recipients()
+        self.dropped = []
         with transaction.atomic():
             draft = None
             if self.draft is not None:
@@ -3062,10 +4363,23 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
                 scheduled_at=scheduled_at,
                 send_now=send_now,
                 requestor=self.request.user,
+                role=self.compose_role(form),
+                dropped=self.dropped,
+                attachment=form.cleaned_data.get("attachment") or None,
             )
-            if created and draft is not None:
+            if (created or self.dropped) and draft is not None:
                 draft.delete()
         return created
+
+    def compose_role(self, form):
+        """Tag emails for a group that is checked again at send time; picked organizations are not re-checked."""
+        if self.single_request is not None or form.cleaned_data.get("organizations"):
+            return ""
+        return mail_helpers.compose_role(
+            form.cleaned_data.get("states"),
+            form.cleaned_data.get("organization_type"),
+            form.cleaned_data.get("sponsor_group"),
+        )
 
     def form_valid(self, form):
         from .tasks import send_scheduled_email
@@ -3080,7 +4394,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         created = self.queue_emails(form, scheduled_at, send_now)
         if created is None:
             return self.draft_already_queued()
-        if not created:
+        if not created and not self.dropped:
             messages.warning(self.request, _("No applicants matched the selected filters."))
             return self.form_invalid(form)
 
@@ -3091,18 +4405,30 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         if self.single_request is not None:
             return self.single_request_done(created[0], scheduled_at)
 
+        count = len(created)
         if scheduled_at:
             messages.success(
                 self.request,
-                _("%(count)d emails have been scheduled.") % {"count": len(created)},
+                ngettext("%(count)d email has been scheduled.", "%(count)d emails have been scheduled.", count)
+                % {"count": count},
             )
             return redirect("plugins:exhibition:email.outbox", **event_kwargs(event))
         if send_now:
-            messages.success(self.request, _("%(count)d emails have been sent.") % {"count": len(created)})
+            report_sent_emails(
+                self.request,
+                len(created),
+                len(self.dropped),
+                _("No emails were sent."),
+            )
             return redirect("plugins:exhibition:email.sent", **event_kwargs(event))
         messages.success(
             self.request,
-            _("%(count)d emails have been placed in the outbox.") % {"count": len(created)},
+            ngettext(
+                "%(count)d email has been placed in the outbox.",
+                "%(count)d emails have been placed in the outbox.",
+                count,
+            )
+            % {"count": count},
         )
         return redirect("plugins:exhibition:email.outbox", **event_kwargs(event))
 
@@ -3151,6 +4477,41 @@ class ApplicantEmailVisibilityMixin:
         return context
 
 
+VOUCHER_REMINDER_LABEL = _("Vouchers not all used")
+
+
+def send_queued_emails(rows, requestor):
+    """Send ``rows``; returns how many went out and how many were dropped for leaving their group."""
+    sent = skipped = 0
+    for row in rows:
+        if row.send(requestor=requestor):
+            sent += 1
+        elif row.pk is None:
+            skipped += 1
+    return sent, skipped
+
+
+def report_sent_emails(request, sent, skipped, nothing_message):
+    """Tell the organizer what a send did, using ``nothing_message`` when no row was sent or dropped."""
+    if sent:
+        messages.success(
+            request,
+            ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", sent) % {"count": sent},
+        )
+    if skipped:
+        messages.warning(
+            request,
+            ngettext(
+                "%(count)d email was not sent: its recipient no longer belongs to the group it was written for.",
+                "%(count)d emails were not sent: their recipients no longer belong to the group they were written for.",
+                skipped,
+            )
+            % {"count": skipped},
+        )
+    if not sent and not skipped:
+        messages.info(request, nothing_message)
+
+
 def group_email_entries(emails):
     """Collapse rows that share a compose batch into one entry per message."""
     entries = []
@@ -3166,6 +4527,7 @@ def group_email_entries(emails):
                     "sent_at": email.sent_at,
                     "scheduled_at": email.scheduled_at,
                     "is_batch": False,
+                    "has_attachment": bool(email.attachment_id),
                 }
             )
             continue
@@ -3180,6 +4542,8 @@ def group_email_entries(emails):
                 "sent_at": email.sent_at,
                 "scheduled_at": email.scheduled_at,
                 "is_batch": True,
+                "group_label": VOUCHER_REMINDER_LABEL if mail_helpers.is_voucher_reminder(email.role) else "",
+                "has_attachment": bool(email.attachment_id),
             }
             by_batch[key] = entry
             entries.append(entry)
@@ -3288,7 +4652,7 @@ class EmailSentListView(EmailListMixin, EventPermissionRequiredMixin, ListView):
         return ExhibitionEmailQueue.objects.filter(event=self.request.event, sent_at__isnull=False)
 
 
-class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView):
+class EmailDraftListView(EventPermissionRequiredMixin, ClampedPaginationMixin, ListView):
     """Composed emails saved for later. They stay here, unsent, until queued from the compose screen."""
 
     permission = EMAIL_MANAGE_PERMISSION
@@ -3308,14 +4672,27 @@ class EmailDraftListView(EventPermissionRequiredMixin, PaginationMixin, ListView
             selection = (
                 draft.exhibition_request_id,
                 tuple(sorted(draft.organizations or ())),
-                draft.state,
+                tuple(sorted(draft.states or ())),
                 draft.organization_type,
                 draft.sponsor_group_id,
             )
             if selection not in counts:
                 counts[selection] = draft.recipient_count()
             draft.recipient_total = counts[selection]
+            picked = draft.exhibition_request_id or draft.organizations
+            reminder = not picked and mail_helpers.VOUCHERS_NOT_ALL_USED in (draft.states or ())
+            draft.group_label = VOUCHER_REMINDER_LABEL if reminder else ""
         return context
+
+
+def outbox_return_url(request):
+    """The outbox page a row action came from, without a finished bulk run's ``?bulk=done``."""
+    url, _sep, query = list_return_url(
+        request, reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(request.event))
+    ).partition("?")
+    params = QueryDict(query, mutable=True)
+    params.pop("bulk", None)
+    return f"{url}?{params.urlencode()}" if params else url
 
 
 class EmailDraftDeleteView(EventPermissionRequiredMixin, DeleteView):
@@ -3329,9 +4706,19 @@ class EmailDraftDeleteView(EventPermissionRequiredMixin, DeleteView):
     def get_queryset(self):
         return ExhibitionEmailDraft.objects.filter(event=self.request.event)
 
+    def drafts_url(self):
+        return list_return_url(
+            self.request, reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["cancel_url"] = self.drafts_url()
+        return context
+
     def get_success_url(self):
         messages.success(self.request, _("The draft has been discarded."))
-        return reverse("plugins:exhibition:email.drafts", kwargs=event_kwargs(self.request.event))
+        return self.drafts_url()
 
 
 class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin, UpdateView):
@@ -3383,32 +4770,80 @@ class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin,
         subject = form.cleaned_data["subject"]
         body = form.cleaned_data["body"]
         scheduled_at = form.cleaned_data["scheduled_at"]
+        attachment = form.cleaned_data.get("attachment") or None
         reschedule = "scheduled_at" in form.changed_data
 
         if self.object.batch:
-            rows = list(self.editable_batch_queryset())
-            self.editable_batch_queryset().update(subject=subject, body=body, scheduled_at=scheduled_at)
+            with transaction.atomic():
+                rows = list(self.editable_batch_queryset().select_for_update())
+                if not rows:
+                    return self.already_handled()
+                previous_ids = {row.attachment_id for row in rows}
+                self.keep_new_attachment(previous_ids, attachment)
+                ExhibitionEmailQueue.objects.filter(pk__in=[row.pk for row in rows]).update(
+                    subject=subject, body=body, scheduled_at=scheduled_at, attachment=attachment
+                )
+                self.release_replaced_attachments(previous_ids, attachment)
             if "_send" in self.request.POST:
                 for row in rows:
                     row.subject = subject
                     row.body = body
-                    row.send(requestor=self.request.user)
-                messages.success(self.request, _("The emails have been saved and sent."))
+                    row.attachment = attachment
+                sent, skipped = send_queued_emails(rows, self.request.user)
+                if sent == len(rows):
+                    messages.success(self.request, _("The emails have been saved and sent."))
+                else:
+                    report_sent_emails(self.request, sent, skipped, _("No emails were sent."))
             else:
                 if reschedule:
                     self.reschedule(rows, scheduled_at)
                 messages.success(self.request, _("The emails have been saved."))
             return redirect(self.get_success_url())
 
-        self.object.save()
+        with transaction.atomic():
+            locked = (
+                ExhibitionEmailQueue.objects.select_for_update().filter(pk=self.object.pk, sent_at__isnull=True).first()
+            )
+            if locked is None:
+                return self.already_handled()
+            previous_ids = {locked.attachment_id}
+            self.keep_new_attachment(previous_ids, attachment)
+            changed = [name for name in ("to_email", "subject", "body", "scheduled_at") if name in form.cleaned_data]
+            for name in changed:
+                setattr(locked, name, form.cleaned_data[name])
+            locked.attachment = attachment
+            locked.save(update_fields=[*changed, "attachment", "updated"])
+            self.release_replaced_attachments(previous_ids, attachment)
+            self.object = locked
         if "_send" in self.request.POST:
-            self.object.send(requestor=self.request.user)
-            messages.success(self.request, _("The email has been saved and sent."))
+            if not self.object.send(requestor=self.request.user) and self.object.pk is None:
+                messages.warning(
+                    self.request,
+                    _("The email was not sent: its recipient no longer belongs to the group it was written for."),
+                )
+            else:
+                messages.success(self.request, _("The email has been saved and sent."))
         else:
             if reschedule:
                 self.reschedule([self.object], scheduled_at)
             messages.success(self.request, _("The email has been saved."))
         return redirect(self.get_success_url())
+
+    def already_handled(self):
+        """Stop an edit whose email was sent or discarded while the organizer was editing it."""
+        messages.warning(self.request, _("This email was already sent or discarded, so your changes were not saved."))
+        return redirect(self.get_success_url())
+
+    @staticmethod
+    def keep_new_attachment(previous_ids, attachment):
+        """Keep a newly chosen file; an unchanged one, such as a voucher CSV, keeps its own expiry."""
+        if attachment is not None and attachment.pk not in previous_ids:
+            mail_helpers.keep_attachment(attachment)
+
+    @staticmethod
+    def release_replaced_attachments(previous_ids, attachment):
+        for previous_id in previous_ids - {getattr(attachment, "pk", None)}:
+            mail_helpers.release_attachment(previous_id)
 
     def post(self, request, *args, **kwargs):
         self.object = self.get_object()
@@ -3418,10 +4853,9 @@ class EmailEditView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin,
         return super().post(request, *args, **kwargs)
 
     def get_success_url(self):
-        self.object.refresh_from_db()
-        if self.object.sent_at is not None:
+        if ExhibitionEmailQueue.objects.filter(pk=self.object.pk, sent_at__isnull=False).exists():
             return reverse("plugins:exhibition:email.sent", kwargs=event_kwargs(self.request.event))
-        return reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(self.request.event))
+        return outbox_return_url(self.request)
 
 
 class EmailSendView(EventPermissionRequiredMixin, View):
@@ -3435,15 +4869,9 @@ class EmailSendView(EventPermissionRequiredMixin, View):
             rows = ExhibitionEmailQueue.objects.filter(event=request.event, batch=email.batch, sent_at__isnull=True)
         else:
             rows = [email]
-        count = 0
-        for row in rows:
-            row.send(requestor=request.user)
-            count += 1
-        messages.success(
-            request,
-            ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", count) % {"count": count},
-        )
-        return redirect("plugins:exhibition:email.outbox", **event_kwargs(request.event))
+        sent, skipped = send_queued_emails(rows, request.user)
+        report_sent_emails(request, sent, skipped, _("No emails were sent."))
+        return redirect(outbox_return_url(request))
 
 
 class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixin, DeleteView):
@@ -3465,6 +4893,7 @@ class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixi
             )
         else:
             context["recipients"] = [self.object.to_email]
+        context["cancel_url"] = outbox_return_url(self.request)
         return context
 
     def form_valid(self, form):
@@ -3478,7 +4907,7 @@ class EmailDeleteView(ApplicantEmailVisibilityMixin, EventPermissionRequiredMixi
 
     def get_success_url(self):
         messages.success(self.request, _("The email has been discarded."))
-        return reverse("plugins:exhibition:email.outbox", kwargs=event_kwargs(self.request.event))
+        return outbox_return_url(self.request)
 
 
 class EmailBulkActionView(EventPermissionRequiredMixin, View):
@@ -3535,19 +4964,9 @@ class EmailBulkActionView(EventPermissionRequiredMixin, View):
         rows = self.target_rows(request, scope)
 
         if action == "send":
-            count = 0
-            for row in rows:
-                row.send(requestor=request.user)
-                count += 1
-            if count:
-                messages.success(
-                    request,
-                    ngettext("%(count)d email has been sent.", "%(count)d emails have been sent.", count)
-                    % {"count": count},
-                )
-            else:
-                messages.info(request, _("No emails were selected."))
-            return self.outbox_redirect(request, done=bool(count))
+            sent, skipped = send_queued_emails(rows, request.user)
+            report_sent_emails(request, sent, skipped, _("No emails were selected."))
+            return self.outbox_redirect(request, done=bool(sent or skipped))
 
         if request.POST.get("confirmed"):
             count = rows.count()
@@ -3637,6 +5056,8 @@ class EmailTemplatesView(EventPermissionRequiredMixin, TemplateView):
                 (mail_helpers.EXHIBITOR_PROFILE, _("Profile created for the exhibitor (existing account)")),
                 (mail_helpers.EXHIBITOR_PROFILE_NEW_ACCOUNT, _("Profile created for the exhibitor (new account)")),
                 (mail_helpers.REQUEST_MESSAGE, _("Request more information")),
+                (mail_helpers.ORDER_PLACED, _("Order placed (awaiting payment)")),
+                (mail_helpers.ORDER_PAID, _("Order confirmed")),
             )
         ]
         context["custom_panels"] = custom_panels
@@ -3665,7 +5086,7 @@ class EmailTemplatePreviewView(EventPermissionRequiredMixin, View):
     per rendered locale.
     """
 
-    permission = "can_change_event_settings"
+    permission = EMAIL_MANAGE_PERMISSION
 
     def post(self, request, *args, **kwargs):
         role = request.GET.get("role", "")
