@@ -1029,7 +1029,15 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["show_call"] = self.call_is_visible(settings)
         context["call_is_open"] = self.is_call_open(settings)
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
+        from .models import get_exhibition_currency
+
+        currency = get_exhibition_currency(self.request.event)
+        context["exhibition_currency"] = currency
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
+        if cart.get("products") and cart.get("currency", self.request.event.currency) != currency:
+            # A currency change invalidates the old quote, including values
+            # restored into the product selector when returning to this page.
+            cart = {}
         context["products_by_category"] = group_by_category(self.packages)
         cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])

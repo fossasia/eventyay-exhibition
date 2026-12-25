@@ -147,6 +147,12 @@ def test_checkout_uses_exhibition_currency_and_rejects_stale_cart(shop_event):
     stale = client.get(_url(shop_event, "shop.checkout.details"))
     assert stale.status_code == 302
     assert "#exhibition-packages" in stale.url
+    refreshed_listing = client.get(_url(shop_event, "public_call"))
+    assert refreshed_listing.status_code == 200
+    assert not refreshed_listing.context["selected"]
+    refreshed_product = refreshed_listing.context["products_by_category"][0][1][0]
+    assert refreshed_product.initial_price == Decimal("50.00")
+    assert 'name="currency" value="USD"' in refreshed_listing.content.decode()
     with scopes_disabled():
         assert not ExhibitionOrder.objects.filter(event=shop_event).exists()
         with pytest.raises(ExhibitionOrderError, match="currency has changed"):

@@ -1,10 +1,8 @@
 {% load i18n %}
-{% load exhibition_currency %}
 {% load money %}
 {% load thumb %}
 {% load rich_text %}
 {% load presale_locale %}
-{% exhibition_currency_for event as exhibition_currency %}
 <input type="hidden" name="currency" value="{{ exhibition_currency }}">
 {% for category, products in products_by_category %}
     <section aria-labelledby="exhibition-category-{% if category %}{{ category.pk }}{% else %}none{% endif %}"{% if category.description %} aria-describedby="exhibition-category-info-{{ category.pk }}"{% endif %}>
