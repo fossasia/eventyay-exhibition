@@ -1,0 +1,380 @@
+"""Mocked Stripe Checkout tests: no real Stripe request or credentials."""
+
+from copy import deepcopy
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+import stripe
+from django.test import Client, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from django_scopes import scopes_disabled
+from eventyay.base.models import Order, User
+
+from exhibition import mail
+from exhibition.models import (
+    ExhibitionEmailQueue,
+    ExhibitionOrder,
+    ExhibitionOrderStateError,
+    ExhibitionOrderStatus,
+    ExhibitionProduct,
+    ExhibitionStripeCheckoutState as State,
+)
+from exhibition.orders import place_exhibition_order, usable_payment_providers
+from exhibition.signals import expire_overdue_exhibition_orders
+from exhibition.stripe_payments import (
+    StripeCheckoutError,
+    reconcile_order_checkout,
+    start_checkout,
+)
+
+pytestmark = pytest.mark.django_db
+
+
+def url(event, name, **kwargs):
+    return reverse(
+        "plugins:exhibition:" + name,
+        kwargs={"organizer": event.organizer.slug, "event": event.slug, **kwargs},
+    )
+
+
+def order_url(order, name="shop.order"):
+    return url(order.event, name, code=order.code, secret=order.secret)
+
+
+@pytest.fixture
+def stripe_event(event):
+    with scopes_disabled():
+        event.plugins = "exhibition,eventyay_stripe"
+        event.currency = "EUR"
+        event.save()
+    event.settings.set("payment_stripe__enabled", True)
+    event.settings.set("payment_stripe_method_card", True)
+    event.settings.set("payment_stripe_secret_key", "sk_test_not_a_real_key")
+    event.settings.set("payment_stripe_publishable_test_key", "pk_test_not_a_real_key")
+    event.settings.set("payment_manual__enabled", True)
+    return event
+
+
+class StripeMock:
+    def __init__(self):
+        self.sessions = {}
+        self.by_key = {}
+        self.calls = []
+        self.fail_after_create = False
+        self.reject_create = False
+        self.complete_on_expire = False
+
+    def create(self, **params):
+        self.calls.append(params)
+        if self.reject_create:
+            raise stripe.InvalidRequestError("Synthetic validation error", "line_items")
+        key = params["idempotency_key"]
+        if key not in self.by_key:
+            number = len(self.by_key) + 1
+            session_id = f"cs_test_{number}"
+            price = params["line_items"][0]["price_data"]
+            self.by_key[key] = session_id
+            self.sessions[session_id] = {
+                "id": session_id,
+                "client_reference_id": params["client_reference_id"],
+                "metadata": params["metadata"],
+                "mode": params["mode"],
+                "amount_total": price["unit_amount"],
+                "currency": price["currency"],
+                "livemode": False,
+                "status": "open",
+                "payment_status": "unpaid",
+                "url": f"https://checkout.stripe.com/pay/{session_id}",
+                "payment_intent": None,
+            }
+        if self.fail_after_create:
+            self.fail_after_create = False
+            raise stripe.APIConnectionError("Synthetic connection failure")
+        return deepcopy(self.sessions[self.by_key[key]])
+
+    def retrieve(self, session_id, **params):
+        assert params["api_key"].startswith("sk_test_")
+        return deepcopy(self.sessions[session_id])
+
+    def succeed(self, session_id):
+        session = self.sessions[session_id]
+        session.update(
+            status="complete",
+            payment_status="paid",
+            url=None,
+            payment_intent={
+                "id": "pi_" + session_id,
+                "status": "succeeded",
+                "amount_received": session["amount_total"],
+                "currency": session["currency"],
+                "livemode": session["livemode"],
+                "metadata": session["metadata"],
+            },
+        )
+
+    def expire(self, session_id, **params):
+        if self.complete_on_expire:
+            self.succeed(session_id)
+            raise stripe.InvalidRequestError("Checkout session is already complete", "id")
+        self.sessions[session_id].update(status="expired", payment_status="unpaid", url=None)
+        return deepcopy(self.sessions[session_id])
+
+
+@pytest.fixture
+def stripe_api(monkeypatch):
+    api = StripeMock()
+    from stripe._api_requestor import _APIRequestor
+
+    def forbid_network(*args, **kwargs):
+        pytest.fail("An unexpected real Stripe API request was attempted")
+
+    monkeypatch.setattr(_APIRequestor, "request", forbid_network)
+    monkeypatch.setattr(stripe.checkout.Session, "create", api.create)
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", api.retrieve)
+    monkeypatch.setattr(stripe.checkout.Session, "expire", api.expire)
+    return api
+
+
+def product(event, **kwargs):
+    return ExhibitionProduct.objects.create(event=event, name={"en": "Booth"}, price=Decimal("150.00"), **kwargs)
+
+
+def make_order(event, *, approval=False):
+    with scopes_disabled():
+        return place_exhibition_order(
+            event,
+            [product(event, require_approval=approval)],
+            name="Ada",
+            email="ada@example.invalid",
+            organization_name="Example",
+            payment_provider="stripe",
+        )
+
+
+def start(order):
+    return start_checkout(order, "https://testserver/success", "https://testserver/cancel")
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_public_stripe_checkout_and_verified_return(stripe_event, stripe_api, django_capture_on_commit_callbacks):
+    with scopes_disabled():
+        booth = product(stripe_event)
+        assert "stripe" in usable_payment_providers(stripe_event, booth.price)
+        ticket_order_count = Order.objects.count()
+    client = Client()
+    client.post(url(stripe_event, "shop"), {"product": [booth.pk]})
+    client.post(
+        url(stripe_event, "shop.checkout.details"),
+        {"name": "Ada", "organization_name": "Example", "email": "ada@example.invalid"},
+    )
+    payment_page = client.get(url(stripe_event, "shop.checkout.payment")).content.decode()
+    assert 'value="stripe"' in payment_page
+    assert "redirected to Stripe" in payment_page
+    assert "stripe_payment_method_id" not in payment_page
+    client.post(url(stripe_event, "shop.checkout.payment"), {"payment": "stripe"})
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post(url(stripe_event, "shop.checkout.confirm"))
+    assert response.url == "https://checkout.stripe.com/pay/cs_test_1"
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=stripe_event)
+        assert order.status == ExhibitionOrderStatus.PENDING
+        assert not order.can_download_invoice
+        assert order.organization is None
+        attempt = order.stripe_checkouts.get()
+        assert attempt.state == State.OPEN
+        assert attempt.currency == "EUR"
+        assert attempt.amount_minor == 15000
+        assert stripe_api.calls[0]["mode"] == "payment"
+        assert stripe_api.calls[0]["payment_method_types"] == ["card"]
+        assert stripe_api.calls[0]["success_url"] == "https://testserver" + order_url(order, "shop.order.stripe.return")
+        assert ExhibitionEmailQueue.objects.get(exhibition_order=order).role == mail.ORDER_PLACED
+
+    return_url = order_url(order, "shop.order.stripe.return")
+    # A fake browser success or supplied session id cannot mark an order as paid.
+    assert client.get(return_url + "?session_id=cs_test_fake&paid=1").url == order_url(order)
+    assert client.get(return_url.replace(order.secret, "wrong-secret")).status_code == 404
+    order.refresh_from_db()
+    assert order.status == ExhibitionOrderStatus.PENDING
+    stripe_api.succeed(attempt.session_id)
+    with django_capture_on_commit_callbacks(execute=True):
+        client.get(return_url)
+        client.get(return_url)
+    with scopes_disabled():
+        order.refresh_from_db()
+        attempt.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.PAID
+        assert order.payment_provider == "stripe"
+        assert order.payment_reference == attempt.payment_intent == "pi_cs_test_1"
+        assert order.organization is not None
+        assert order.can_download_invoice
+        assert attempt.state == State.PAID
+        assert ExhibitionEmailQueue.objects.filter(exhibition_order=order, role=mail.ORDER_PAID).count() == 1
+        assert Order.objects.count() == ticket_order_count
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_retry_transport_failure_reuses_idempotency_key(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.fail_after_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    assert order.stripe_checkouts.count() == 1
+    assert order.has_unresolved_stripe_checkout
+    assert start(order) == "https://checkout.stripe.com/pay/cs_test_1"
+    assert start(order) == "https://checkout.stripe.com/pay/cs_test_1"
+    assert len(stripe_api.by_key) == 1
+    assert len(stripe_api.calls) == 2
+    assert stripe_api.calls[0] == stripe_api.calls[1]
+    with pytest.raises(ExhibitionOrderStateError):
+        order.change_payment_provider("manual")
+    with pytest.raises(ExhibitionOrderStateError):
+        order.mark_paid(provider="manual")
+    with pytest.raises(ExhibitionOrderStateError):
+        order.cancel()
+    with pytest.raises(ExhibitionOrderStateError):
+        order.expire()
+    reconcile_order_checkout(order, cancel=True)
+    assert order.stripe_checkouts.get().state == State.EXPIRED
+    order.change_payment_provider("manual")
+    assert order.payment_provider == "manual"
+    order.change_payment_provider("stripe")
+    assert start(order) == "https://checkout.stripe.com/pay/cs_test_2"
+    assert order.stripe_checkouts.count() == 2
+
+
+def test_rejected_creation_allows_manual_retry(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.reject_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    assert order.stripe_checkouts.get().state == State.FAILED
+    order.change_payment_provider("manual")
+    assert order.payment_provider == "manual"
+
+
+@pytest.mark.parametrize("field,value", [("amount_total", 1), ("currency", "usd"), ("livemode", True)])
+def test_mismatched_api_session_never_marks_order_paid(stripe_event, stripe_api, field, value):
+    order = make_order(stripe_event)
+    start(order)
+    attempt = order.stripe_checkouts.get()
+    stripe_api.succeed(attempt.session_id)
+    stripe_api.sessions[attempt.session_id][field] = value
+    reconcile_order_checkout(order)
+    attempt.refresh_from_db()
+    assert order.status == ExhibitionOrderStatus.PENDING
+    assert attempt.state == State.REVIEW
+    assert order.has_unresolved_stripe_checkout
+
+
+def test_snapshot_currency_and_connected_account(stripe_event, stripe_api):
+    stripe_event.settings.set("payment_stripe_connect_client_id", "ca_test")
+    stripe_event.settings.set("payment_stripe_connect_user_id", "acct_test")
+    stripe_event.settings.set("payment_stripe_connect_test_secret_key", "sk_test_connect_not_real")
+    stripe_event.settings.set("payment_stripe_endpoint", "test")
+    order = make_order(stripe_event)
+    order.currency = "JPY"
+    order.save(update_fields=["currency"])
+    start(order)
+    call = stripe_api.calls[0]
+    assert call["stripe_account"] == "acct_test"
+    assert call["api_key"] == "sk_test_connect_not_real"
+    assert call["line_items"][0]["price_data"]["currency"] == "jpy"
+    assert call["line_items"][0]["price_data"]["unit_amount"] == 150
+    attempt = order.stripe_checkouts.get()
+    assert attempt.stripe_account == "acct_test"
+
+
+def test_approval_required_until_organizer_approves(stripe_event, stripe_api):
+    order = make_order(stripe_event, approval=True)
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    assert not stripe_api.calls
+    assert not order.stripe_checkouts.exists()
+    order.approve()
+    order.change_payment_provider("stripe")
+    assert start(order).startswith("https://checkout.stripe.com/")
+
+
+def test_periodic_task_reconciles_without_browser_return(stripe_event, stripe_api, django_capture_on_commit_callbacks):
+    order = make_order(stripe_event)
+    start(order)
+    attempt = order.stripe_checkouts.get()
+    stripe_api.succeed(attempt.session_id)
+    attempt.checked_at = timezone.now() - timedelta(minutes=3)
+    attempt.save(update_fields=["checked_at"])
+    with django_capture_on_commit_callbacks(execute=True):
+        expire_overdue_exhibition_orders(None)
+    order.refresh_from_db()
+    assert order.status == ExhibitionOrderStatus.PAID
+    assert order.payment_reference == "pi_cs_test_1"
+    assert ExhibitionEmailQueue.objects.filter(exhibition_order=order, role=mail.ORDER_PAID).count() == 1
+
+
+def test_periodic_expiry_closes_remote_session_before_releasing_order(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    start(order)
+    attempt = order.stripe_checkouts.get()
+    order.expires = timezone.now() - timedelta(minutes=1)
+    order.save(update_fields=["expires"])
+    attempt.checked_at = timezone.now() - timedelta(minutes=3)
+    attempt.save(update_fields=["checked_at"])
+    expire_overdue_exhibition_orders(None)
+    attempt.refresh_from_db()
+    order.refresh_from_db()
+    assert attempt.state == State.EXPIRED
+    assert stripe_api.sessions[attempt.session_id]["status"] == "expired"
+    assert order.status == ExhibitionOrderStatus.EXPIRED
+
+
+def test_completed_payment_wins_race_against_session_expiration(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    start(order)
+    stripe_api.complete_on_expire = True
+    reconcile_order_checkout(order, cancel=True)
+    assert order.status == ExhibitionOrderStatus.PAID
+    assert order.stripe_checkouts.get().state == State.PAID
+
+
+def test_provider_restriction_does_not_expose_stripe(stripe_event, stripe_api):
+    stripe_event.settings.set("payment_stripe__hidden", True)
+    assert "stripe" not in usable_payment_providers(stripe_event, Decimal("150.00"))
+    assert "manual" in usable_payment_providers(stripe_event, Decimal("150.00"))
+    assert not stripe_api.calls
+
+
+def test_nonzero_ticket_provider_fee_is_not_silently_ignored(stripe_event, stripe_api):
+    stripe_event.settings.set("payment_stripe__fee_abs", "1.00")
+    assert "stripe" not in usable_payment_providers(stripe_event, Decimal("150.00"))
+    assert "manual" in usable_payment_providers(stripe_event, Decimal("150.00"))
+    assert not stripe_api.calls
+
+
+def test_stripe_limits_and_country_restrictions_fail_closed(stripe_event, stripe_api):
+    stripe_event.settings.set("payment_stripe__total_max", "100.00")
+    assert "stripe" not in usable_payment_providers(stripe_event, Decimal("150.00"))
+    assert "stripe" in usable_payment_providers(stripe_event, Decimal("80.00"))
+    stripe_event.settings.set("payment_stripe__restricted_countries", ["DE"])
+    assert "stripe" not in usable_payment_providers(stripe_event, Decimal("80.00"))
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_organizer_checkout_cancellation_needs_change_permission(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    start(order)
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    with scopes_disabled():
+        viewer = User.objects.create_user(email="viewer@example.invalid", password="secret", fullname="Viewer")
+        team = stripe_event.organizer.teams.create(name="Viewers", all_events=True, can_view_orders=True)
+        team.members.add(viewer)
+        changer = User.objects.create_user(email="owner@example.invalid", password="secret", fullname="Owner")
+        team = stripe_event.organizer.teams.create(name="Owners", all_events=True, can_change_event_settings=True)
+        team.members.add(changer)
+    client = Client()
+    client.force_login(viewer)
+    assert client.post(endpoint).status_code in (302, 403, 404)
+    assert order.stripe_checkouts.get().state == State.OPEN
+    client.force_login(changer)
+    assert client.post(endpoint).status_code == 302
+    assert order.stripe_checkouts.get().state == State.EXPIRED

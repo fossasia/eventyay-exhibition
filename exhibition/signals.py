@@ -788,6 +788,9 @@ def exhibition_logentry_object_link(sender, logentry, **kwargs):
 @receiver(periodic_task, dispatch_uid="exhibition_expire_overdue_orders")
 @scopes_disabled()
 def expire_overdue_exhibition_orders(sender, **kwargs):
+    from .stripe_payments import reconcile_pending_checkouts
+
+    reconcile_pending_checkouts()
     expire_overdue_orders()
 
 

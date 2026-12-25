@@ -144,20 +144,51 @@ products is never asked.
 Payment
 -------
 
-Exhibition orders can be paid by **Manual payment**. Enable and configure it
-in the event's payment settings, the same as for tickets. Other payment
-methods are not offered for exhibition orders. If products with a price are
-on sale but manual payment is not enabled, the products page shows a warning.
+Exhibition orders can be paid by **Manual payment** or **Credit card via
+Stripe**. Enable and configure them under the event's Tickets payment
+settings, including the Stripe card method (and connected account, if
+applicable). Exhibition uses the same provider credentials and test/live
+mode. Its orders, totals, payment history and stored currency are independent
+from ticket orders. If no supported enabled payment method is usable, the
+products page shows a warning.
+
+For Stripe, the buyer selects the card method in the same payment choice
+step, reviews the order, and is redirected to the secure Stripe-hosted
+Checkout page to enter card details. Card data is never collected by the
+Exhibition plugin. The order becomes paid only after Exhibition retrieves
+and verifies the Checkout Session and PaymentIntent from Stripe. Closing
+the browser does not lose a successful payment: the periodic background
+task also checks unfinished sessions. No additional Stripe webhook endpoint
+or ticket payment record is required.
+
+While a Stripe checkout is unresolved, a buyer can resume it or use
+**Close Stripe checkout** on the order page. The organizer has a corresponding
+action on the order detail page. Exhibition verifies that the Stripe session
+is unpaid and expired before releasing the payment attempt or allowing
+another method, manual payment, cancellation or order expiration. If payment
+completes during expiration, it is recorded instead. If the Stripe account
+or mode changed or the charge does not match the stored order, restore the
+original Stripe configuration or review the listed Stripe references before
+accepting another payment. An ambiguous connection failure is retried with
+the same Stripe idempotency key, not a second checkout.
+
+Only Stripe's card method is supported. Exhibition does not yet implement
+ticket cart unlock codes, ticket-specific country restrictions or
+ticket-payment surcharges, so Stripe is not offered when these settings
+require unsupported behavior. The same enabled/web-channel, availability
+and min/max amount constraints apply to the Exhibition payment amount;
+where the underlying Stripe restriction relies on a Ticket subevent, the
+method is not offered. Stripe refunds are tracked separately in #443.
 
 Bank transfer used to be offered as well, but eventyay no longer provides it.
 An order placed with bank transfer before then can still be paid: the buyer
-moves it to manual payment with **Re-try payment or choose another payment
-method** on their order page.
+moves it to a currently supported method with **Re-try payment or choose
+another payment method** on their order page.
 
-A paid order stays pending until you receive the payment. The buyer has the
-event's payment term to pay. After that, the order expires and frees its
-quota. To record a payment, open the order and click **Mark as paid**. You can
-also mark an expired order as paid while its quotas still have room.
+A paid manual order stays pending until you receive the payment. The buyer
+has the event's payment term to pay. After that, the order expires and frees
+its quota. To record a payment, open the order and click **Mark as paid**.
+You can also mark an expired order as paid while its quotas still have room.
 
 While an order is pending, the buyer's order page shows how to pay and a
 **Choose a payment method** button when none is set yet (for example after a

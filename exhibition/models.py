@@ -2124,14 +2124,20 @@ class ExhibitionOrder(LoggedModel):
         return nested
 
     @property
+    def has_unresolved_stripe_checkout(self):
+        return bool(self.pk and self.stripe_checkouts.filter(state__in=UNRESOLVED_STRIPE_STATES).exists())
+
+    @property
     def can_be_marked_paid(self):
         return (
-            self.status in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.EXPIRED) and not self.require_approval
+            self.status in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.EXPIRED)
+            and not self.require_approval
+            and not self.has_unresolved_stripe_checkout
         )
 
     @property
     def can_be_cancelled(self):
-        return self.status != ExhibitionOrderStatus.CANCELLED
+        return self.status != ExhibitionOrderStatus.CANCELLED and not self.has_unresolved_stripe_checkout
 
     @property
     def can_be_approved(self):
@@ -2216,8 +2222,12 @@ class ExhibitionOrder(LoggedModel):
         """Switch a pending order to another payment method, as a buyer retrying the payment does."""
         with transaction.atomic():
             current = type(self).objects.select_for_update().get(pk=self.pk)
-            if current.status != ExhibitionOrderStatus.PENDING or current.require_approval:
-                raise ExhibitionOrderStateError(f"Order {self.code} is not awaiting payment.")
+            if (
+                current.status != ExhibitionOrderStatus.PENDING
+                or current.require_approval
+                or current.has_unresolved_stripe_checkout
+            ):
+                raise ExhibitionOrderStateError(f"Order {self.code} is not awaiting a new payment method.")
             previous = current.payment_provider
             self.payment_provider = provider
             self.save(update_fields=["payment_provider"])
@@ -2306,7 +2316,7 @@ class ExhibitionOrder(LoggedModel):
     def _transition(self, allowed_from, status, action, user, check=None, **fields):
         with transaction.atomic():
             current = type(self).objects.select_for_update().get(pk=self.pk)
-            if current.status not in allowed_from:
+            if current.status not in allowed_from or current.has_unresolved_stripe_checkout:
                 raise ExhibitionOrderStateError(f"Order {self.code} cannot change from {current.status} to {status}.")
             if check:
                 check(current)
@@ -2322,6 +2332,48 @@ class ExhibitionOrder(LoggedModel):
 
     def __str__(self):
         return self.code
+
+
+class ExhibitionStripeCheckoutState(models.TextChoices):
+    OPEN = "open", _("Awaiting Stripe payment")
+    PAID = "paid", _("Paid")
+    EXPIRED = "expired", _("Expired")
+    FAILED = "failed", _("Failed")
+    REVIEW = "review", _("Requires organizer review")
+
+
+UNRESOLVED_STRIPE_STATES = (ExhibitionStripeCheckoutState.OPEN, ExhibitionStripeCheckoutState.REVIEW)
+
+
+class ExhibitionStripeCheckout(models.Model):
+    """An independent Stripe Checkout attempt. No ticket OrderPayment or card details are stored."""
+
+    order = models.ForeignKey(ExhibitionOrder, on_delete=models.CASCADE, related_name="stripe_checkouts")
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    state = models.CharField(
+        max_length=16, choices=ExhibitionStripeCheckoutState.choices, default=ExhibitionStripeCheckoutState.OPEN
+    )
+    session_id = models.CharField(max_length=255, blank=True, null=True, unique=True)
+    payment_intent = models.CharField(max_length=255, blank=True, default="")
+    amount_minor = models.PositiveBigIntegerField()
+    currency = models.CharField(max_length=10)
+    stripe_account = models.CharField(max_length=255, blank=True, default="")
+    stripe_destination = models.CharField(max_length=255, blank=True, default="")
+    livemode = models.BooleanField()
+    success_url = models.URLField(max_length=2048)
+    cancel_url = models.URLField(max_length=2048)
+    created = models.DateTimeField(auto_now_add=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order"],
+                condition=Q(state__in=UNRESOLVED_STRIPE_STATES),
+                name="exhibition_stripe_checkout_one_unresolved",
+            ),
+        ]
+        indexes = [models.Index(fields=["state", "checked_at"], name="exhibition_stripe_check_idx")]
 
 
 class ExhibitionOrderPosition(models.Model):
