@@ -23,6 +23,7 @@ from .models import (
     ExhibitionProductVariation,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    exhibition_general_settings,
     reserve_quota_capacity,
 )
 from .waitinglist import active_invite_for_code, trigger_assignment
@@ -187,6 +188,11 @@ def place_exhibition_order(
     waiting_invite_code=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
+    settings_obj = exhibition_general_settings(event)
+    if check_availability and not settings_obj.web_sales_open:
+        raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+    if not check_availability and not settings_obj.organizer_sales_enabled:
+        raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
     items = normalize_order_items(products, variations)
     if not items:
         raise ExhibitionOrderError("An order needs at least one product.")

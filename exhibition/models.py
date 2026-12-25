@@ -331,8 +331,59 @@ class ExhibitorGroup(models.TextChoices):
     NON_PAID = "non_paid", _("Non-paid exhibitor")
 
 
+EXHIBITION_SALES_CHANNELS = (("web", _("Web shop")), ("organizer", _("Organizer-created orders")))
+
+
+def default_exhibition_sales_channels():
+    return ["web", "organizer"]
+
+
 class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
     event = models.ForeignKey("base.Event", on_delete=models.CASCADE)
+    sales_channels = models.JSONField(default=default_exhibition_sales_channels)
+    presale_start = models.DateTimeField(null=True, blank=True)
+    presale_end = models.DateTimeField(null=True, blank=True)
+    presale_start_show_date = models.BooleanField(default=True)
+    show_products_outside_presale_period = models.BooleanField(default=True)
+    redirect_to_checkout_directly = models.BooleanField(default=True)
+    general_settings_configured = models.BooleanField(default=False)
+    general_metadata = models.JSONField(default=dict, blank=True)
+
+    def presale_status(self, now=None):
+        """The independent Exhibition presale period; existing unconfigured shops keep their old behavior."""
+        now = now or timezone.now()
+        if self.presale_start and now < self.presale_start:
+            return "upcoming"
+        if self.presale_end:
+            if now > self.presale_end:
+                return "ended"
+        elif self.general_settings_configured:
+            if self.event.date_to and now > self.event.date_to:
+                return "ended"
+            if (
+                not self.event.date_to
+                and now.astimezone(self.event.timezone).date()
+                > self.event.date_from.astimezone(self.event.timezone).date()
+            ):
+                return "ended"
+        return "active"
+
+    @property
+    def web_sales_open(self):
+        return "web" in self.sales_channels and self.presale_status() == "active"
+
+    @property
+    def organizer_sales_enabled(self):
+        return "organizer" in self.sales_channels
+
+    @property
+    def exhibition_metadata(self):
+        """Effective organizer-defined metadata values, with independent Exhibition overrides."""
+        return {
+            prop.name: self.general_metadata.get(str(prop.pk), prop.default)
+            for prop in self.event.organizer.meta_properties.all()
+        }
+
     paid_voucher_default_count = models.PositiveIntegerField(
         default=1,
         db_default=1,
@@ -2497,10 +2548,19 @@ class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
     """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
 
 
+def exhibition_general_settings(event):
+    return ExhibitorSettings.objects.filter(event=event).first() or ExhibitorSettings(event=event)
+
+
 def waiting_list_sales_open(event):
     """Whether an exhibition invite can be sent for this event now."""
     if not event.live:
         return False
+    settings_obj = exhibition_general_settings(event)
+    if not settings_obj.web_sales_open:
+        return False
+    if settings_obj.general_settings_configured or settings_obj.presale_end:
+        return True
     now = timezone.now()
     if event.date_to:
         return now <= event.date_to

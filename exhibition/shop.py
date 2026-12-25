@@ -31,6 +31,7 @@ from .models import (
     ExhibitionProductVariation,
     ExhibitionQuotaCache,
     ExhibitionQuotaExceeded,
+    exhibition_general_settings,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
 from .waitinglist import active_invite_for_code, waiting_list_enabled
@@ -171,6 +172,13 @@ def delete_checkout_files(files):
 class ShopIndexView(View):
     """Starts the checkout with the packages picked on the call for exhibitors page."""
 
+    def dispatch(self, request, *args, **kwargs):
+        self.general_settings = exhibition_general_settings(request.event)
+        if not self.general_settings.web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
+        return super().dispatch(request, *args, **kwargs)
+
     @cached_property
     def waiting_invite(self):
         code = self.request.GET.get("waiting_invite") or self.request.POST.get("waiting_invite")
@@ -201,6 +209,14 @@ class ShopIndexView(View):
             if invite.product.addons.exists():
                 return redirect(shop_url(request.event, "shop.checkout.addons"))
             return redirect(shop_url(request.event, "shop.checkout.details"))
+        if request.GET.get("checkout") == "1":
+            cart = request.session.get(checkout_session_key(request.event), {})
+            if cart.get("products"):
+                if ExhibitionProduct.objects.filter(
+                    event=request.event, pk__in=cart["products"], addons__isnull=False
+                ).exists():
+                    return redirect(shop_url(request.event, "shop.checkout.addons"))
+                return redirect(shop_url(request.event, "shop.checkout.details"))
         return redirect(packages_url(request.event))
 
     def post(self, request, *args, **kwargs):
@@ -279,6 +295,9 @@ class ShopIndexView(View):
             cart.pop("waiting_invite", None)
         cart.pop("addons", None)
         request.session[key] = cart
+        if not self.general_settings.redirect_to_checkout_directly:
+            messages.success(request, _("The selected products have been added to your cart."))
+            return redirect(packages_url(request.event))
         if any(p.addons.exists() for p in chosen_products):
             return redirect(shop_url(request.event, "shop.checkout.addons"))
         return redirect(shop_url(request.event, "shop.checkout.details"))
@@ -499,6 +518,9 @@ class ShopCheckoutMixin:
         return any(product.require_approval for product in self.all_products)
 
     def dispatch(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
         if not self.cart.get("products"):
             messages.info(request, _("Please select the products you want to order."))
             return redirect(packages_url(request.event))

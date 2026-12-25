@@ -47,6 +47,7 @@ from .forms import (
     ExhibitionCustomEmailTemplateForm,
     ExhibitionDefaultFieldForm,
     ExhibitionEmailQueueForm,
+    ExhibitionGeneralSettingsForm,
     ExhibitionLayoutForm,
     ExhibitionMailTemplatesForm,
     ExhibitionOrderBookingForm,
@@ -142,6 +143,7 @@ from .models import (
     ExhibitorSettings,
     ExhibitorVoucher,
     SponsorGroup,
+    exhibition_general_settings,
     get_next_sponsor_group_level,
     storable_request_field_settings,
 )
@@ -502,12 +504,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     def get_active_tab(self):
         tab = self.request.GET.get("tab") or self.request.POST.get("tab") or self.active_tab
-        if tab not in {"exhibitors", "sponsors", "call", "vouchers", "leads"}:
+        if tab not in {"general", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
             return "exhibitors"
         return tab
 
     def get_settings_url(self, tab):
         route_names = {
+            "general": "plugins:exhibition:settings.general",
             "call": "plugins:exhibition:settings.call",
             "sponsors": "plugins:exhibition:settings.sponsors",
             "vouchers": "plugins:exhibition:settings.vouchers",
@@ -534,6 +537,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         allow_blob_image_previews(self.request)
         add_external_image_csp_sources(self.request, [settings.visible_layout_url] if settings.layout_image else [])
         ctx["active_tab"] = self.get_active_tab()
+        # Currency #489 can be merged independently: its provisional Exhibitors control
+        # disappears once this General page is present.
+        ctx["general_settings_available"] = True
+        if ctx["active_tab"] == "general":
+            ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
+                settings
+            )
 
         edit_group_forms = kwargs.get("edit_group_forms", {})
         sponsor_groups = list(
@@ -569,6 +579,17 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         ctx["show_add_group_form"] = kwargs.get("show_add_group_form", False)
         ctx["expanded_group_pk"] = kwargs.get("expanded_group_pk")
         return ctx
+
+    def get_general_settings_form(self, settings, data=None):
+        event = self.request.event
+        return ExhibitionGeneralSettingsForm(
+            data=data,
+            instance=settings,
+            event=event,
+            can_change_protected_metadata=self.request.user.has_organizer_permission(
+                event.organizer, "can_change_organizer_settings", request=self.request
+            ),
+        )
 
     SYSTEM_QUESTION_FIELD_LABELS = {
         "company": _("Company name"),
@@ -617,6 +638,15 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         active_tab = self.get_active_tab()
         # Any form below that fails validation renders the page again, and the list context needs this.
         self.object_list = self.get_queryset()
+
+        if action == "save_general_settings":
+            form = self.get_general_settings_form(settings, request.POST)
+            if not form.is_valid():
+                return self.render_to_response(self.get_context_data(general_settings_form=form))
+            form.save()
+            settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": form.changed_data}, user=request.user)
+            messages.success(request, _("Settings have been saved."))
+            return redirect(self.get_settings_url("general"))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")
@@ -985,13 +1015,15 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
 
     @cached_property
     def packages(self):
+        if "web" not in self.get_exhibition_settings().sales_channels:
+            return []
         return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def page_is_visible(self, settings):
         return bool(self.packages) or self.call_is_visible(settings)
 
     def get(self, request, *args, **kwargs):
-        if self.waiting_invite:
+        if self.waiting_invite and self.get_exhibition_settings().web_sales_open:
             from .shop import ShopIndexView
 
             return ShopIndexView.as_view()(request, *args, **kwargs)
@@ -1006,7 +1038,15 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["call_is_open"] = self.is_call_open(settings)
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
-        context["products_by_category"] = group_by_category(self.packages)
+        context["sale_status"] = settings.presale_status()
+        context["sale_open"] = settings.web_sales_open
+        context["has_packages"] = bool(self.packages)
+        context["products_by_category"] = (
+            group_by_category(self.packages)
+            if settings.web_sales_open or settings.show_products_outside_presale_period
+            else []
+        )
+        context["cart_has_products"] = bool(cart.get("products"))
         cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])
         if len(cart_variations) < len(cart_products):
@@ -2648,6 +2688,9 @@ class ExhibitionOrderListView(ExhibitionOrderMixin, FilteredListMixin, ListView)
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["can_change_orders"] = self.can_change_orders()
+        context["can_create_orders"] = (
+            context["can_change_orders"] and exhibition_general_settings(self.request.event).organizer_sales_enabled
+        )
         names = payment_method_names(self.request.event)
         for order in context["orders"]:
             order.payment_method_name = names.get(order.payment_provider, order.payment_provider)
@@ -2751,6 +2794,8 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         return order_form, booking_form
 
     def get(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         context = self.get_context_data(products_form=products_form)
         if products_form.is_bound and products_form.is_valid():
@@ -2763,6 +2808,8 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         if not products_form.is_valid():
             messages.error(request, _("Please select at least one product."))

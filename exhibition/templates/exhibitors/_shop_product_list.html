@@ -275,7 +275,7 @@
                     {% if product.sold_out %}
                         <div class="col-md-2 col-xs-6 availability-box gone">
                             <strong>{% trans "SOLD OUT" %}</strong>
-                            {% if product.show_waiting_list %}
+                            {% if product.show_waiting_list and sale_open %}
                                 <p>
                                     <a href="{% url 'plugins:exhibition:waitinglist' organizer=event.organizer.slug event=event.slug %}?product={{ product.pk }}">
                                         {% trans "Waiting list" %}
