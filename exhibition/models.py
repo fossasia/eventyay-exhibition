@@ -1,11 +1,14 @@
 import os
 import secrets
 import string
+import uuid
 from collections import defaultdict
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator, MaxValueValidator
+from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import Count, F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
@@ -15,6 +18,7 @@ from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from django_countries import Countries
 from eventyay.base.banlist import banned
+from eventyay.base.decimal import round_decimal
 from eventyay.base.models import Device, Event, Voucher
 from eventyay.base.models.base import LoggedModel
 from eventyay.base.models.fields import MultiStringField
@@ -114,6 +118,16 @@ LAYOUT_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
 
 def exhibition_layout_path(instance, filename):
     return os.path.join("exhibitors", "layouts", str(instance.event_id), filename)
+
+
+def exhibition_product_picture_path(instance, filename):
+    """Use a public, unique name, independent of translated product names."""
+    return os.path.join(
+        "pub",
+        instance.event.organizer.slug,
+        instance.event.slug,
+        f"exhibition-product-{uuid.uuid4().hex}{os.path.splitext(filename)[1].lower()}",
+    )
 
 
 def request_file_path(instance, filename, file_type):
@@ -396,6 +410,31 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
         blank=True,
         verbose_name=_("Layout caption"),
         help_text=_('Shown under the layout, such as "Hall 1, ground floor".'),
+    )
+    waiting_list_enabled = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Enable waiting list"),
+        help_text=_(
+            "Once an exhibition product is sold out, people can add themselves to a waiting list. "
+            "As soon as capacity frees up, a reserved invite can be sent to the next person on the list."
+        ),
+    )
+    waiting_list_auto = models.BooleanField(
+        default=True,
+        db_default=True,
+        verbose_name=_("Automatic waiting list assignment"),
+        help_text=_(
+            "When capacity becomes available, automatically send a reserved invite to the next person "
+            "on the waiting list."
+        ),
+    )
+    waiting_list_hours = models.PositiveIntegerField(
+        default=48,
+        db_default=48,
+        verbose_name=_("Waiting list reservation duration"),
+        validators=[MinValueValidator(1)],
+        help_text=_("Number of hours a waiting-list invite stays valid after it is sent (at least one hour)."),
     )
 
     @property
@@ -802,6 +841,8 @@ LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
 LOG_ORDER_APPROVED = f"{LOG_PREFIX}.order.approved"
 LOG_ORDER_DENIED = f"{LOG_PREFIX}.order.denied"
+LOG_WAITINGLIST_INVITE = f"{LOG_PREFIX}.waitinglist.invite"
+LOG_WAITINGLIST_DELETED = f"{LOG_PREFIX}.waitinglist.deleted"
 LOG_QUOTA_ADDED = f"{LOG_PREFIX}.quota.added"
 LOG_QUOTA_CHANGED = f"{LOG_PREFIX}.quota.changed"
 LOG_QUOTA_DELETED = f"{LOG_PREFIX}.quota.deleted"
@@ -1503,11 +1544,58 @@ class ExhibitionProduct(LoggedModel):
         null=True,
         blank=True,
     )
+    picture = models.ImageField(
+        verbose_name=_("Product picture"),
+        upload_to=exhibition_product_picture_path,
+        max_length=255,
+        blank=True,
+        null=True,
+    )
     price = models.DecimalField(
         verbose_name=_("Price"),
         max_digits=13,
         decimal_places=2,
         default=0,
+    )
+    original_price = models.DecimalField(
+        verbose_name=_("Original price"),
+        blank=True,
+        null=True,
+        max_digits=13,
+        decimal_places=2,
+        help_text=_(
+            "If set, this will be displayed next to the current price to show that the current price is a "
+            "discounted one. This is just a cosmetic setting and will not actually impact pricing."
+        ),
+    )
+    free_price = models.BooleanField(
+        default=False,
+        verbose_name=_("Free price input"),
+        help_text=_(
+            "If this option is active, your users can choose the price themselves. The minimum "
+            "and maximum prices can be configured below. If not configured, the product price is "
+            "used as the minimum. You could use this e.g. to collect additional donations for your "
+            "event. This is currently not supported for products that are bought as an add-on to "
+            "other products."
+        ),
+    )
+    free_price_min = models.DecimalField(
+        verbose_name=_("Minimum price"),
+        help_text=_(
+            "The minimum price a user has to enter. If left empty, the product price will be used as the minimum."
+        ),
+        max_digits=13,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    free_price_max = models.DecimalField(
+        verbose_name=_("Maximum price"),
+        help_text=_("The maximum price a user can enter. If left empty, there is no upper limit."),
+        max_digits=13,
+        decimal_places=2,
+        null=True,
+        blank=True,
     )
     active = models.BooleanField(default=True, verbose_name=_("Active"))
     available_from = models.DateTimeField(
@@ -1547,6 +1635,25 @@ class ExhibitionProduct(LoggedModel):
             "selected applicants should receive."
         ),
     )
+    allow_waitinglist = models.BooleanField(
+        default=True,
+        db_default=True,
+        verbose_name=_("Generate waiting list for this product"),
+        help_text=_(
+            "If the waiting list is enabled for the event and this product sells out, buyers can "
+            "join a waiting list for it."
+        ),
+    )
+    start_next_variation_on_sellout = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name=_("Start the next variation as soon as the current one sells out"),
+        help_text=_(
+            "If this is checked and variations have sales periods, the next variation "
+            "(by position) goes on sale immediately when the previous one is sold out, "
+            'even before its "Available from" date.'
+        ),
+    )
 
     class Meta:
         verbose_name = _("Exhibition product")
@@ -1582,10 +1689,105 @@ class ExhibitionProduct(LoggedModel):
         """Whether the product is on sale, going by its active flag and its availability window."""
         return self.active and self.is_available_by_time(now_dt)
 
-    def remaining_capacity(self):
-        """How many more can be sold going by the product's quotas, or None when nothing limits it."""
-        remaining = [quota.remaining for quota in self.quotas.with_usage() if quota.size is not None]
+    def remaining_capacity(self, quota_cache=None, *, count_waitinglist=True):
+        """How many more can be sold going by the product's quotas, or None when nothing limits it.
+
+        Products with variations are limited through each variation's quotas instead. When
+        ``count_waitinglist`` is True (shop display), unassigned waiters and active invites reserve
+        capacity. When False (invite assignment), only sold positions and active invites count,
+        matching ticket ``check_quotas(count_waitinglist=…)``. ``quota_cache`` always counts waiters.
+        """
+        if self.has_variations:
+            return None
+        if quota_cache is not None and count_waitinglist:
+            return quota_cache.product_remaining(self)
+        remaining = []
+        for quota in self.quotas.all():
+            if quota.size is None:
+                continue
+            used = quota.count_used(count_waitinglist=count_waitinglist)
+            remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
+
+    def original_price_for_display(self, price, variation=None):
+        """Return a cosmetic comparison price only when it is higher than the current price.
+
+        A variation's original price takes precedence over the product's original price,
+        which serves as the fallback for variations without their own comparison price.
+        """
+        original_price = (
+            variation.original_price if variation and variation.original_price is not None else self.original_price
+        )
+        if original_price is not None and price.is_finite() and original_price > price:
+            return original_price
+        return None
+
+    MAX_FREE_PRICE = Decimal("100000000")
+
+    @property
+    def effective_min_price(self):
+        """The lower bound for free-price input (product price when min is unset or lower)."""
+        return self._effective_min_price()
+
+    def _effective_min_price(self, variation=None):
+        base_price = variation.display_price if variation is not None else self.price
+        if self.free_price and self.free_price_min is not None:
+            return max(base_price, self.free_price_min)
+        return base_price
+
+    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
+        """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
+        if not self.free_price:
+            return variation.display_price if variation is not None else self.price
+        if custom_price is None or custom_price == "":
+            custom_price = self._effective_min_price(variation)
+        if not isinstance(custom_price, Decimal):
+            try:
+                custom_price = Decimal(str(custom_price).replace(",", ".").strip())
+            except (InvalidOperation, ValueError) as exc:
+                raise ExhibitionOrderError(_("Please enter a valid price.")) from exc
+        if not custom_price.is_finite() or custom_price < 0:
+            raise ExhibitionOrderError(_("Please enter a valid price."))
+        if custom_price > self.MAX_FREE_PRICE:
+            raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
+
+        currency = self.event.currency
+        effective_min = self._effective_min_price(variation)
+        effective_max = self.free_price_max
+        if validate_bounds:
+            if effective_max is not None and custom_price > effective_max:
+                raise ExhibitionOrderError(
+                    _(
+                        "The entered price exceeds the permitted maximum. "
+                        "The price range is %(min)s to %(max)s %(currency)s."
+                    )
+                    % {"min": effective_min, "max": effective_max, "currency": currency}
+                )
+            if custom_price < effective_min:
+                if effective_max is not None:
+                    raise ExhibitionOrderError(
+                        _(
+                            "The entered price is below the permitted minimum. "
+                            "The price range is %(min)s to %(max)s %(currency)s."
+                        )
+                        % {"min": effective_min, "max": effective_max, "currency": currency}
+                    )
+                raise ExhibitionOrderError(
+                    _("The entered price is below the permitted minimum. The minimum price is %(min)s %(currency)s.")
+                    % {"min": effective_min, "currency": currency}
+                )
+        return round_decimal(max(custom_price, effective_min), currency)
+
+    @property
+    def has_variations(self):
+        """Whether buyers must pick a variation (only active ones count)."""
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("variations")
+        if prefetched is not None:
+            return any(variation.active for variation in prefetched)
+        return self.active_variations().exists()
+
+    def active_variations(self):
+        return self.variations.filter(active=True)
 
     def save(self, *args, **kwargs):
         """Saving settles the booth rule, so no caller can store another answer."""
@@ -1600,6 +1802,131 @@ class ExhibitionProduct(LoggedModel):
 
     def __str__(self):
         return self.localized_name or str(self.name)
+
+
+class ExhibitionProductVariation(models.Model):
+    """A named option under an exhibition product, such as booth size or package tier."""
+
+    product = models.ForeignKey(
+        ExhibitionProduct,
+        on_delete=models.CASCADE,
+        related_name="variations",
+    )
+    value = I18nCharField(max_length=255, verbose_name=_("Variation name"))
+    description = I18nTextField(
+        verbose_name=_("Description"),
+        help_text=_("This is shown below the variation name in lists."),
+        null=True,
+        blank=True,
+    )
+    active = models.BooleanField(default=True, verbose_name=_("Active"))
+    position = models.PositiveIntegerField(default=0, verbose_name=_("Position"))
+    price = models.DecimalField(
+        decimal_places=2,
+        max_digits=13,
+        null=True,
+        blank=True,
+        verbose_name=_("Price"),
+        help_text=_("Leave empty to use the product's price."),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    original_price = models.DecimalField(
+        verbose_name=_("Original price"),
+        blank=True,
+        null=True,
+        max_digits=13,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+        help_text=_(
+            "If set, this will be displayed next to the current price to show that the current price is a "
+            "discounted one. This is just a cosmetic setting and will not actually impact pricing."
+        ),
+    )
+    available_from = models.DateTimeField(
+        verbose_name=_("Available from"),
+        null=True,
+        blank=True,
+        help_text=_("When this variation goes on sale. Leave empty to use the product's sales start."),
+    )
+    available_until = models.DateTimeField(
+        verbose_name=_("Available until"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "After this time the variation can no longer be bought. Leave empty to use the product's sales end."
+        ),
+    )
+
+    class Meta:
+        verbose_name = _("Exhibition product variation")
+        verbose_name_plural = _("Exhibition product variations")
+        ordering = ("position", "id")
+
+    @property
+    def localized_name(self):
+        return localize_event_text(self.value) or ""
+
+    @property
+    def display_price(self):
+        return self.price if self.price is not None else self.product.price
+
+    @property
+    def effective_min_price(self):
+        return self.product._effective_min_price(self)
+
+    def _previous_active_variation(self):
+        """Return the previous active variation of the same product by position, if any."""
+        siblings = getattr(self.product, "_prefetched_objects_cache", {}).get("variations")
+        if siblings is not None:
+            previous = None
+            for variation in sorted(siblings, key=lambda v: (v.position, v.pk or 0)):
+                if variation.pk == self.pk:
+                    return previous
+                if variation.active:
+                    previous = variation
+            return None
+        return (
+            self.product.variations.filter(active=True)
+            .filter(Q(position__lt=self.position) | Q(position=self.position, pk__lt=self.pk))
+            .order_by("-position", "-pk")
+            .first()
+        )
+
+    def _opened_early_by_sellout(self, quota_cache=None):
+        if not self.product.start_next_variation_on_sellout:
+            return False
+        previous = self._previous_active_variation()
+        if previous is None:
+            return False
+        return previous.remaining_capacity(quota_cache) == 0
+
+    def is_available_by_time(self, now_dt=None):
+        """Whether this variation is inside its sales period (or opened early on previous sellout)."""
+        now_dt = now_dt or timezone.now()
+        if self.available_until and self.available_until < now_dt:
+            return False
+        if self.available_from and self.available_from > now_dt:
+            return self._opened_early_by_sellout()
+        return True
+
+    def is_available(self, now_dt=None):
+        """Whether this variation is active and currently open for sale."""
+        if not self.active:
+            return False
+        return self.is_available_by_time(now_dt)
+
+    def remaining_capacity(self, quota_cache=None):
+        """How many more of this variation can be sold, or None when nothing limits it."""
+        if quota_cache is not None:
+            return quota_cache.variation_remaining(self)
+        quotas = (
+            ExhibitionQuota.objects.filter(Q(variations=self) | Q(products=self.product_id)).distinct().with_usage()
+        )
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
+        return min(remaining) if remaining else None
+
+    def __str__(self):
+        return self.localized_name or str(self.value)
 
 
 class ExhibitionProductAddOn(models.Model):
@@ -1881,6 +2208,9 @@ class ExhibitionOrder(LoggedModel):
                 self.require_approval = False
                 self.save(update_fields=["require_approval"])
             self.release_organization(user=user)
+        from .waitinglist import trigger_assignment
+
+        trigger_assignment(self.event, user=user)
 
     def change_payment_provider(self, provider, *, user=None):
         """Switch a pending order to another payment method, as a buyer retrying the payment does."""
@@ -1959,11 +2289,19 @@ class ExhibitionOrder(LoggedModel):
             LOG_ORDER_EXPIRED,
             None,
         )
+        from .waitinglist import trigger_assignment
+
+        trigger_assignment(self.event)
 
     def _reclaim_quota_capacity(self, current):
         """An expired order released its quota capacity, so reviving it needs that capacity back."""
         if current.status == ExhibitionOrderStatus.EXPIRED:
-            reserve_quota_capacity([position.product for position in self.positions.select_related("product")])
+            reserve_quota_capacity(
+                [
+                    (position.product, position.variation)
+                    for position in self.positions.select_related("product", "variation")
+                ]
+            )
 
     def _transition(self, allowed_from, status, action, user, check=None, **fields):
         with transaction.atomic():
@@ -2000,6 +2338,14 @@ class ExhibitionOrderPosition(models.Model):
         related_name="order_positions",
         verbose_name=_("Product"),
     )
+    variation = models.ForeignKey(
+        ExhibitionProductVariation,
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name="order_positions",
+        verbose_name=_("Variation"),
+    )
     name = I18nCharField(max_length=255, verbose_name=_("Product name"))
     purpose = models.CharField(
         max_length=16,
@@ -2021,14 +2367,38 @@ class ExhibitionOrderPosition(models.Model):
         ordering = ("order", "id")
 
     @classmethod
-    def for_product(cls, order, product, *, addon_to=None, price=None):
+    def _position_name(cls, product, variation=None):
+        if variation is None:
+            return product.name
+        product_data = getattr(product.name, "data", None) or {"en": str(product.name)}
+        variation_data = getattr(variation.value, "data", None) or {"en": str(variation.value)}
+        combined = {}
+        for locale in set(product_data) | set(variation_data):
+            product_label = product_data.get(locale) or product_data.get("en") or next(iter(product_data.values()), "")
+            variation_label = (
+                variation_data.get(locale) or variation_data.get("en") or next(iter(variation_data.values()), "")
+            )
+            combined[locale] = (
+                f"{product_label} – {variation_label}"
+                if product_label and variation_label
+                else (product_label or variation_label)
+            )
+        return LazyI18nString(combined)
+
+    @classmethod
+    def for_product(cls, order, product, *, variation=None, addon_to=None, price=None):
+        if variation is not None and variation.product_id != product.pk:
+            raise ExhibitionOrderError("Variation does not belong to the selected product.")
+        if price is None:
+            price = variation.display_price if variation is not None else product.price
         return cls(
             order=order,
             product=product,
-            name=product.name,
+            variation=variation,
+            name=cls._position_name(product, variation),
             purpose=product.purpose,
             includes_booth=product.includes_booth,
-            price=product.price if price is None else price,
+            price=price,
             addon_to=addon_to,
         )
 
@@ -2114,10 +2484,232 @@ def order_questions_for(products):
     )
 
 
+def generate_waiting_list_invite_code():
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return get_random_string(length=16, allowed_chars=alphabet)
+
+
+class ExhibitionWaitingListException(Exception):
+    """Raised when a waiting-list invite cannot be sent."""
+
+
+class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
+    """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
+
+
+def waiting_list_sales_open(event):
+    """Whether an exhibition invite can be sent for this event now."""
+    if not event.live:
+        return False
+    now = timezone.now()
+    if event.date_to:
+        return now <= event.date_to
+    # A one-day event without an explicit end date ends after its local event day.
+    return now.astimezone(event.timezone).date() <= event.date_from.astimezone(event.timezone).date()
+
+
+class ExhibitionWaitingListEntry(LoggedModel):
+    """Someone waiting for a sold-out exhibition product, mirroring ticket waiting lists."""
+
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.CASCADE,
+        related_name="exhibition_waitinglistentries",
+        verbose_name=_("Event"),
+    )
+    product = models.ForeignKey(
+        ExhibitionProduct,
+        on_delete=models.CASCADE,
+        related_name="waitinglistentries",
+        verbose_name=_("Product"),
+        help_text=_("The product the buyer is waiting for."),
+    )
+    created = models.DateTimeField(verbose_name=_("On waiting list since"), auto_now_add=True)
+    name = models.CharField(max_length=255, verbose_name=_("Name"), blank=True, default="")
+    email = models.EmailField(verbose_name=_("E-mail address"))
+    locale = models.CharField(max_length=190, default="en")
+    priority = models.IntegerField(default=0)
+    invite_code = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        unique=True,
+        verbose_name=_("Assigned invite code"),
+    )
+    invite_valid_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Invite valid until"),
+    )
+    invite_redeemed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name=_("Invite redeemed at"),
+    )
+    redeemed_order = models.ForeignKey(
+        "ExhibitionOrder",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="waitinglist_entries",
+        verbose_name=_("Redeemed order"),
+    )
+
+    class Meta:
+        verbose_name = _("Exhibition waiting list entry")
+        verbose_name_plural = _("Exhibition waiting list entries")
+        ordering = ("-priority", "created")
+
+    def __str__(self):
+        return f"{self.email} waits for {self.product}"
+
+    @property
+    def has_active_invite(self):
+        return bool(
+            self.invite_code
+            and self.invite_redeemed_at is None
+            and self.invite_valid_until
+            and self.invite_valid_until > timezone.now()
+        )
+
+    @property
+    def is_waiting(self):
+        return self.invite_code is None and self.invite_redeemed_at is None
+
+    def clean(self):
+        ExhibitionWaitingListEntry.clean_duplicate(self.email, self.product, self.pk)
+        ExhibitionWaitingListEntry.clean_product(self.event, self.product)
+
+    @staticmethod
+    def clean_product(event, product):
+        if product.event_id != event.pk:
+            raise ValidationError(_("The selected product does not belong to this event."))
+
+    @staticmethod
+    def clean_duplicate(email, product, pk=None):
+        qs = ExhibitionWaitingListEntry.objects.filter(
+            product=product,
+            email__iexact=email,
+            invite_code__isnull=True,
+            invite_redeemed_at__isnull=True,
+        )
+        if pk:
+            qs = qs.exclude(pk=pk)
+        if qs.exists():
+            raise ValidationError(
+                _(
+                    "You are already on this waiting list! We will notify you as soon as a "
+                    "package becomes available for you."
+                )
+            )
+
+    def send_invite(self, *, user=None, hours=None):
+        """Reserve capacity with an invite code and email the buyer, like a ticket waiting-list voucher."""
+        from eventyay.base.services.mail import mail
+
+        from . import mail as exhibition_mail
+
+        if self.invite_code or self.invite_redeemed_at:
+            raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+        if not waiting_list_sales_open(self.event):
+            raise ExhibitionWaitingListException(_("Sales are not currently running for this event."))
+        if not self.product.is_available():
+            raise ExhibitionWaitingListException(_("This product is not currently on sale."))
+        if self.product.has_variations:
+            raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
+        if self.product.remaining_capacity(count_waitinglist=False) == 0:
+            raise ExhibitionWaitingListException(_("This product is currently not available."))
+
+        settings_obj = ExhibitorSettings.objects.filter(event=self.event).first()
+        hours = hours if hours is not None else (settings_obj.waiting_list_hours if settings_obj else 48)
+        if hours < 1:
+            raise ExhibitionWaitingListException(_("Waiting-list invites must be valid for at least one hour."))
+
+        with transaction.atomic():
+            entry = type(self).objects.select_for_update().filter(pk=self.pk).first()
+            if entry is None:
+                raise ExhibitionWaitingListException(_("This waiting list entry no longer exists."))
+            self.refresh_from_db()
+            if self.invite_code or self.invite_redeemed_at:
+                raise ExhibitionWaitingListException(_("An invite has already been sent to this person."))
+            # Lock quotas before the capacity check so concurrent invites cannot oversell.
+            quota_ids = list(self.product.quotas.order_by("pk").values_list("pk", flat=True))
+            if quota_ids:
+                list(ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk"))
+            if not waiting_list_sales_open(self.event):
+                raise ExhibitionWaitingListException(_("Sales are not currently running for this event."))
+            if not self.product.is_available():
+                raise ExhibitionWaitingListException(_("This product is not currently on sale."))
+            if self.product.has_variations:
+                raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
+            if self.product.remaining_capacity(count_waitinglist=False) == 0:
+                raise ExhibitionWaitingListException(_("This product is currently not available."))
+
+            code = generate_waiting_list_invite_code()
+            while type(self).objects.filter(invite_code=code).exists():
+                code = generate_waiting_list_invite_code()
+            self.invite_code = code
+            self.invite_valid_until = timezone.now() + timedelta(hours=hours)
+            self.invite_redeemed_at = None
+            self.redeemed_order = None
+            self.save(update_fields=["invite_code", "invite_valid_until", "invite_redeemed_at", "redeemed_order"])
+            self.log_action(LOG_WAITINGLIST_INVITE, user=user, data={"invite_code": code, "hours": hours})
+
+        subject, body = exhibition_mail.rendered_waiting_list_invite(self)
+        try:
+            mail(
+                self.email,
+                subject,
+                LazyI18nString(body),
+                {},
+                self.event,
+                locale=self.locale,
+            )
+        except Exception:
+            # Release the reservation so auto-assign / manual retry can recover.
+            type(self).objects.filter(pk=self.pk, invite_code=code).update(
+                invite_code=None,
+                invite_valid_until=None,
+            )
+            self.invite_code = None
+            self.invite_valid_until = None
+            raise ExhibitionWaitingListMailError(_("The invite email could not be sent. Please try again.")) from None
+
+    def mark_redeemed(self, order):
+        updated = (
+            type(self)
+            .objects.filter(pk=self.pk, invite_redeemed_at__isnull=True)
+            .update(
+                invite_redeemed_at=timezone.now(),
+                redeemed_order=order,
+            )
+        )
+        if not updated:
+            raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
+        self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
+
+
+def waiting_list_capacity_filter():
+    """Active invites always count. Uninvited waiters count only while their queue is open."""
+    active_invite = Q(
+        invite_code__isnull=False,
+        invite_redeemed_at__isnull=True,
+        invite_valid_until__gt=timezone.now(),
+    )
+    enabled_events = ExhibitorSettings.objects.filter(waiting_list_enabled=True).values("event_id")
+    uninvited_open_queue = Q(
+        invite_code__isnull=True,
+        invite_redeemed_at__isnull=True,
+        product__allow_waitinglist=True,
+        product__event_id__in=enabled_events,
+    )
+    return active_invite | uninvited_open_queue
+
+
 class ExhibitionQuotaQuerySet(models.QuerySet):
     def with_usage(self):
-        """Annotate ``used``: the products sold against each quota by orders that still hold their place."""
-        sold = (
+        """Annotate real order positions, waiting-list reservations and total capacity used."""
+        product_sold = (
             ExhibitionOrderPosition.objects.filter(
                 product__quotas=OuterRef("pk"),
                 order__status__in=RESERVING_ORDER_STATUSES,
@@ -2127,7 +2719,35 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .annotate(count=Count("pk"))
             .values("count")
         )
-        return self.annotate(used=Coalesce(Subquery(sold), 0))
+        waiting = (
+            ExhibitionWaitingListEntry.objects.filter(product__quotas=OuterRef("pk"))
+            .filter(waiting_list_capacity_filter())
+            .order_by()
+            .values("product__quotas")
+            .annotate(count=Count("pk"))
+            .values("count")
+        )
+        # Exclude positions already covered by quota.products so a position matching both links counts once.
+        variation_sold = (
+            ExhibitionOrderPosition.objects.filter(
+                variation__quotas=OuterRef("pk"),
+                order__status__in=RESERVING_ORDER_STATUSES,
+            )
+            .exclude(product__quotas=OuterRef("pk"))
+            .order_by()
+            .values("variation__quotas")
+            .annotate(count=Count("pk"))
+            .values("count")
+        )
+        return self.annotate(
+            _product_used=Coalesce(Subquery(product_sold), 0),
+            _variation_used=Coalesce(Subquery(variation_sold), 0),
+            _waiting_used=Coalesce(Subquery(waiting), 0),
+        ).annotate(
+            sold=F("_product_used") + F("_variation_used"),
+            reserved=F("_waiting_used"),
+            used=F("_product_used") + F("_variation_used") + F("_waiting_used"),
+        )
 
 
 class ExhibitionQuota(LoggedModel):
@@ -2161,17 +2781,58 @@ class ExhibitionQuota(LoggedModel):
         blank=True,
         verbose_name=_("Products"),
     )
+    variations = models.ManyToManyField(
+        ExhibitionProductVariation,
+        related_name="quotas",
+        blank=True,
+        verbose_name=_("Variations"),
+    )
 
     class Meta:
         verbose_name = _("Exhibition quota")
         verbose_name_plural = _("Exhibition quotas")
         ordering = ("name", "id")
 
-    def count_used(self):
-        return ExhibitionOrderPosition.objects.filter(
+    def positions_against_quota(self):
+        """Positions that consume a place in this quota."""
+        return (
+            ExhibitionOrderPosition.objects.filter(
+                order__status__in=RESERVING_ORDER_STATUSES,
+            )
+            .filter(Q(product__in=self.products.all()) | Q(variation__in=self.variations.all()))
+            .distinct()
+        )
+
+    def count_used(self, *, count_waitinglist=True):
+        used = self.positions_against_quota().count()
+        if count_waitinglist:
+            used += self.count_waitinglist()
+        else:
+            used += self.count_active_invites()
+        return used
+
+    def count_waitinglist(self):
+        """Unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
+        return (
+            ExhibitionWaitingListEntry.objects.filter(product__quotas=self)
+            .filter(waiting_list_capacity_filter())
+            .count()
+        )
+
+    def count_active_invites(self):
+        """Active invites that already reserve capacity (like ticket vouchers with block_quota)."""
+        return ExhibitionWaitingListEntry.objects.filter(
             product__quotas=self,
-            order__status__in=RESERVING_ORDER_STATUSES,
+            invite_code__isnull=False,
+            invite_redeemed_at__isnull=True,
+            invite_valid_until__gt=timezone.now(),
         ).count()
+
+    def matches_item(self, product, variation=None):
+        """Whether a product/variation selection consumes a place in this quota."""
+        if variation is not None and self.variations.filter(pk=variation.pk).exists():
+            return True
+        return self.products.filter(pk=product.pk).exists()
 
     @property
     def remaining(self):
@@ -2185,14 +2846,63 @@ class ExhibitionQuota(LoggedModel):
         return self.name
 
 
-def reserve_quota_capacity(products):
-    """Lock the products' quotas inside the caller's transaction and raise if one lacks room for them."""
-    product_ids = [product.pk for product in products]
+class ExhibitionQuotaCache:
+    """Quota usage for one event, loaded once so a page can check many products and variations."""
+
+    def __init__(self, event):
+        quotas = {quota.pk: quota for quota in ExhibitionQuota.objects.filter(event=event).with_usage()}
+        self._by_product = defaultdict(list)
+        self._by_variation = defaultdict(list)
+        product_links = ExhibitionQuota.products.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, product_id in product_links.values_list("exhibitionquota_id", "exhibitionproduct_id"):
+            self._by_product[product_id].append(quotas[quota_id])
+        variation_links = ExhibitionQuota.variations.through.objects.filter(exhibitionquota_id__in=quotas)
+        for quota_id, variation_id in variation_links.values_list(
+            "exhibitionquota_id", "exhibitionproductvariation_id"
+        ):
+            self._by_variation[variation_id].append(quotas[quota_id])
+
+    @staticmethod
+    def _remaining(quotas):
+        remaining = [quota.remaining for quota in quotas if quota.size is not None]
+        return min(remaining) if remaining else None
+
+    def product_remaining(self, product):
+        return self._remaining(self._by_product.get(product.pk, ()))
+
+    def variation_remaining(self, variation):
+        quotas = {quota.pk: quota for quota in self._by_product.get(variation.product_id, ())}
+        quotas.update((quota.pk, quota) for quota in self._by_variation.get(variation.pk, ()))
+        return self._remaining(quotas.values())
+
+
+def reserve_quota_capacity(items, *, ignore_invite=None):
+    """Lock quotas for the selected products/variations and raise if one lacks room.
+
+    ``items`` is a sequence of products or ``(product, variation)`` pairs. A bare product
+    means no variation. Add-ons are passed as products without variations.
+    """
+    normalized = []
+    for item in items:
+        if isinstance(item, tuple):
+            product, variation = item
+        else:
+            product, variation = item, None
+        normalized.append((product, variation))
+
+    product_ids = [product.pk for product, _variation in normalized]
+    variation_ids = [variation.pk for _product, variation in normalized if variation is not None]
     quota_ids = set(
         ExhibitionQuota.products.through.objects.filter(exhibitionproduct_id__in=product_ids).values_list(
             "exhibitionquota_id", flat=True
         )
     )
+    if variation_ids:
+        quota_ids |= set(
+            ExhibitionQuota.variations.through.objects.filter(
+                exhibitionproductvariation_id__in=variation_ids
+            ).values_list("exhibitionquota_id", flat=True)
+        )
     if not quota_ids:
         return
     quotas = ExhibitionQuota.objects.select_for_update().filter(pk__in=quota_ids).order_by("pk")
@@ -2200,10 +2910,19 @@ def reserve_quota_capacity(products):
         if quota.size is None:
             continue
         quota_product_ids = set(quota.products.values_list("pk", flat=True))
-        needed = sum(1 for product_id in product_ids if product_id in quota_product_ids)
-        if quota.count_used() + needed > quota.size:
-            names = ", ".join(str(product) for product in products if product.pk in quota_product_ids)
-            raise ExhibitionQuotaExceeded(f"{names} is sold out.")
+        quota_variation_ids = set(quota.variations.values_list("pk", flat=True))
+        needed = 0
+        names = []
+        for product, variation in normalized:
+            matches = product.pk in quota_product_ids or (variation is not None and variation.pk in quota_variation_ids)
+            if matches:
+                needed += 1
+                names.append(f"{product} – {variation}" if variation is not None else str(product))
+        used = quota.count_used(count_waitinglist=False)
+        if ignore_invite and ignore_invite.product_id in quota_product_ids and ignore_invite.has_active_invite:
+            used = max(used - 1, 0)
+        if needed and used + needed > quota.size:
+            raise ExhibitionQuotaExceeded(f"{', '.join(names)} is sold out.")
 
 
 class ExhibitorTag(models.Model):
@@ -2394,7 +3113,7 @@ class ExhibitionEmailDraft(models.Model):
         blank=True,
         related_name="email_drafts",
     )
-    state = models.CharField(max_length=40, blank=True, default="")
+    states = models.JSONField(default=list, blank=True)
     organization_type = models.CharField(max_length=40, blank=True, default="")
     # Clearing the group would widen the draft's audience, so a group stays while drafts filter by it.
     sponsor_group = models.ForeignKey(
@@ -2421,7 +3140,7 @@ class ExhibitionEmailDraft(models.Model):
     updated = models.DateTimeField(auto_now=True)
 
     FORM_FIELDS = (
-        "state",
+        "states",
         "organization_type",
         "sponsor_group",
         "organizations",
@@ -2452,6 +3171,7 @@ class ExhibitionEmailDraft(models.Model):
                 setattr(self, name, cleaned_data[name])
         if "attachment" in cleaned_data:
             self.attachment = cleaned_data["attachment"] or None
+        self.states = list(self.states or [])
         self.organizations = list(self.organizations or [])
 
     def recipient_count(self):
@@ -2464,7 +3184,7 @@ class ExhibitionEmailDraft(models.Model):
             exhibition_requests, profiles = resolve_compose_recipients(
                 self.event,
                 organizations=self.organizations or (),
-                state=self.state,
+                states=self.states or (),
                 organization_type=self.organization_type,
                 sponsor_group=self.sponsor_group,
             )

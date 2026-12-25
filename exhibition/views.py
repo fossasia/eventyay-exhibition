@@ -1,14 +1,18 @@
 import json
 import logging
 import uuid
+from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
 from django.conf import settings as django_settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Count, Max, Min, Prefetch, Q
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q
+from django.db.models.deletion import RestrictedError
 from django.forms.models import inlineformset_factory
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
@@ -48,6 +52,7 @@ from .forms import (
     ExhibitionOrderBookingForm,
     ExhibitionOrderForm,
     ExhibitionOrderMarkPaidForm,
+    ExhibitionOrderPricesForm,
     ExhibitionOrderProductsForm,
     ExhibitionOrderQuestionForm,
     ExhibitionOrderQuestionOptionFormSet,
@@ -55,6 +60,8 @@ from .forms import (
     ExhibitionProductAddOnsFormSet,
     ExhibitionProductCategoryForm,
     ExhibitionProductForm,
+    ExhibitionProductVariationForm,
+    ExhibitionProductVariationsFormSet,
     ExhibitionQuestionForm,
     ExhibitionQuestionOptionFormSet,
     ExhibitionQuotaForm,
@@ -123,6 +130,7 @@ from .models import (
     ExhibitionProduct,
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
+    ExhibitionProductVariation,
     ExhibitionQuestion,
     ExhibitionQuestionOption,
     ExhibitionQuota,
@@ -970,11 +978,24 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
     enforce_private = True
 
     @cached_property
+    def waiting_invite(self):
+        from .waitinglist import active_invite_for_code
+
+        return active_invite_for_code(self.request.event, self.request.GET.get("waiting_invite"))
+
+    @cached_property
     def packages(self):
-        return shop_products(self.request.event)
+        return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def page_is_visible(self, settings):
         return bool(self.packages) or self.call_is_visible(settings)
+
+    def get(self, request, *args, **kwargs):
+        if self.waiting_invite:
+            from .shop import ShopIndexView
+
+            return ShopIndexView.as_view()(request, *args, **kwargs)
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -986,7 +1007,38 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
         context["products_by_category"] = group_by_category(self.packages)
-        context["selected"] = {str(pk) for pk in cart.get("products", [])}
+        cart_products = list(cart.get("products") or [])
+        cart_variations = list(cart.get("variations") or [])
+        if len(cart_variations) < len(cart_products):
+            cart_variations.extend([None] * (len(cart_products) - len(cart_variations)))
+        cart_prices = list(cart.get("prices") or [])
+        selected_prices = {}
+        for pk, variation_id, raw_price in zip(cart_products, cart_variations, cart_prices, strict=False):
+            if raw_price in (None, ""):
+                continue
+            try:
+                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
+            except (InvalidOperation, ValueError):
+                continue
+        context["selected"] = {
+            str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
+        }
+        selected_variations = {str(pk) for pk in cart_variations if pk}
+        context["selected_variations"] = selected_variations
+        for product in self.packages:
+            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            if product.free_price:
+                product.display_original_price = product.original_price_for_display(product.initial_price)
+            for variation in getattr(product, "shop_variations", []):
+                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
+                if product.free_price and variation.sales_state == "active":
+                    variation.display_original_price = product.original_price_for_display(
+                        variation.initial_price, variation
+                    )
+            product.has_selected_variation = any(
+                str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
+            )
+        context["waiting_invite"] = self.waiting_invite
         if self.request.user.is_authenticated:
             context["user_requests"] = ExhibitionRequest.objects.filter(
                 event=self.request.event,
@@ -2017,13 +2069,23 @@ class ExhibitionProductListView(ExhibitionProductMixin, ClampedPaginationMixin, 
     template_name = "exhibitors/products.html"
     context_object_name = "products"
 
+    def get_queryset(self):
+        active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        return super().get_queryset().annotate(has_active_variations=Exists(active_variations))
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["reorder_enabled"] = not context["is_paginated"]
         context["payment_method_missing"] = paid_products_lack_payment_method(self.request.event)
+        has_product_booth_quota = Exists(ExhibitionQuota.objects.filter(booth_capacity=True, products=OuterRef("pk")))
+        active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        uncovered_active_variation = ExhibitionProductVariation.objects.filter(
+            product=OuterRef("pk"), active=True
+        ).filter(~Exists(ExhibitionQuota.objects.filter(booth_capacity=True, variations=OuterRef("pk"))))
         context["booth_products_without_quota"] = (
             ExhibitionProduct.objects.filter(event=self.request.event, active=True, includes_booth=True)
-            .exclude(quotas__booth_capacity=True)
+            .filter(~has_product_booth_quota)
+            .filter(~Exists(active_variations) | Exists(uncovered_active_variation))
             .count()
         )
         context["payment_settings_url"] = reverse(
@@ -2048,6 +2110,19 @@ class ExhibitionProductReorderView(PositionReorderMixin):
 
 
 class ExhibitionProductFormMixin(ExhibitionProductMixin):
+    @contextmanager
+    def product_save_transaction(self, form):
+        uploaded = isinstance(form.cleaned_data.get("picture"), UploadedFile)
+        saved = False
+        try:
+            with transaction.atomic():
+                yield
+            saved = True
+        finally:
+            picture = form.instance.picture
+            if not saved and uploaded and picture and picture._committed:
+                picture.storage.delete(picture.name)
+
     model = ExhibitionProduct
     form_class = ExhibitionProductForm
     template_name = "exhibitors/product_form.html"
@@ -2078,10 +2153,60 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
             prefix="addons",
         )
 
+    @cached_property
+    def variations_formset(self):
+        formset_cls = inlineformset_factory(
+            ExhibitionProduct,
+            ExhibitionProductVariation,
+            form=ExhibitionProductVariationForm,
+            formset=ExhibitionProductVariationsFormSet,
+            can_order=True,
+            can_delete=True,
+            extra=0,
+        )
+        return formset_cls(
+            self.request.POST if self.request.method == "POST" else None,
+            queryset=(
+                ExhibitionProductVariation.objects.filter(product=self.object)
+                if getattr(self, "object", None) and self.object.pk
+                else ExhibitionProductVariation.objects.none()
+            ),
+            event=self.request.event,
+            prefix="variations",
+        )
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         ctx["addons_formset"] = self.addons_formset
+        ctx["variations_formset"] = self.variations_formset
         return ctx
+
+    def _remaining_active_variation_exists(self):
+        product = getattr(self, "object", None)
+        if "variations-TOTAL_FORMS" not in self.request.POST:
+            return bool(product and product.pk and product.has_variations)
+        if any(var_form.cleaned_data.get("active") for var_form in self.variations_formset.ordered_forms):
+            return True
+        if not (product and product.pk):
+            return False
+        handled_pks = {
+            var_form.instance.pk
+            for var_form in (self.variations_formset.ordered_forms + self.variations_formset.deleted_forms)
+            if var_form.instance.pk
+        }
+        return product.variations.filter(active=True).exclude(pk__in=handled_pks).exists()
+
+    def _lock_and_check_addon_variations(self, form):
+        category = form.cleaned_data.get("category")
+        locked_category = (
+            ExhibitionProductCategory.objects.select_for_update().filter(pk=category.pk).first() if category else None
+        )
+        if getattr(self, "object", None) and self.object.pk:
+            ExhibitionProduct.objects.select_for_update().filter(pk=self.object.pk).first()
+        if locked_category and locked_category.is_addon and self._remaining_active_variation_exists():
+            form.add_error("category", _("Add-on products cannot have active variations."))
+            return False
+        return True
 
     def is_valid(self, form):
         if not form.is_valid():
@@ -2089,27 +2214,49 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
         category = form.cleaned_data.get("category")
         becoming_addon = bool(category and category.is_addon)
+        formsets_ok = True
+
+        if "variations-TOTAL_FORMS" in self.request.POST and not self.variations_formset.is_valid():
+            formsets_ok = False
+        if formsets_ok and becoming_addon and self._remaining_active_variation_exists():
+            messages.error(
+                self.request,
+                _("Add-on products cannot have active variations."),
+            )
+            formsets_ok = False
 
         if "addons-TOTAL_FORMS" in self.request.POST:
             if not self.addons_formset.is_valid():
-                return False
-            if becoming_addon and self.addons_formset.ordered_forms:
+                formsets_ok = False
+            elif becoming_addon and self.addons_formset.ordered_forms:
                 messages.error(
                     self.request,
                     _("You cannot add add-ons to a product that is only available as an add-on itself."),
                 )
-                return False
-            return True
+                formsets_ok = False
+        else:
+            # Formset omitted from POST: existing DB rules would stay attached to an add-on product.
+            product = getattr(self, "object", None)
+            if becoming_addon and product and product.pk and product.addons.exists():
+                messages.error(
+                    self.request,
+                    _("You cannot add add-ons to a product that is only available as an add-on itself."),
+                )
+                formsets_ok = False
+        return formsets_ok
 
-        # Formset omitted from POST: existing DB rules would stay attached to an add-on product.
-        product = getattr(self, "object", None)
-        if becoming_addon and product and product.pk and product.addons.exists():
-            messages.error(
-                self.request,
-                _("You cannot add add-ons to a product that is only available as an add-on itself."),
-            )
-            return False
-        return True
+    def save_variations(self):
+        if "variations-TOTAL_FORMS" not in self.request.POST:
+            return
+        for form in self.variations_formset.deleted_forms:
+            if not form.instance.pk:
+                continue
+            form.instance.delete()
+            form.instance.pk = None
+        for i, form in enumerate(self.variations_formset.ordered_forms):
+            form.instance.position = i
+            form.instance.product = self.object
+            form.save()
 
     def save_addons(self):
         if "addons-TOTAL_FORMS" in self.request.POST:
@@ -2188,14 +2335,21 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
 
     def form_valid(self, form):
         form.instance.event = self.request.event
-        with transaction.atomic():
-            response = super().form_valid(form)
-            self.save_addons()
-            self.object.log_action(
-                LOG_PRODUCT_ADDED,
-                data={"name": self.object.localized_name},
-                user=self.request.user,
-            )
+        blocked = False
+        with self.product_save_transaction(form):
+            if not self._lock_and_check_addon_variations(form):
+                blocked = True
+            else:
+                response = super().form_valid(form)
+                self.save_variations()
+                self.save_addons()
+                self.object.log_action(
+                    LOG_PRODUCT_ADDED,
+                    data={"name": self.object.localized_name},
+                    user=self.request.user,
+                )
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 
@@ -2209,15 +2363,34 @@ class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
         return self.form_invalid(form)
 
     def form_valid(self, form):
-        with transaction.atomic():
-            response = super().form_valid(form)
-            self.save_addons()
-            if form.has_changed():
-                self.object.log_action(
-                    LOG_PRODUCT_CHANGED,
-                    data={"changed": form.changed_data},
-                    user=self.request.user,
-                )
+        blocked = False
+        try:
+            with self.product_save_transaction(form):
+                if not self._lock_and_check_addon_variations(form):
+                    blocked = True
+                else:
+                    response = super().form_valid(form)
+                    self.save_variations()
+                    self.save_addons()
+                    if form.has_changed():
+                        self.object.log_action(
+                            LOG_PRODUCT_CHANGED,
+                            data={"changed": form.changed_data},
+                            user=self.request.user,
+                        )
+        except RestrictedError:
+            self.object = self.get_object()
+            self.__dict__.pop("variations_formset", None)
+            form.add_error(
+                None,
+                _(
+                    "A variation cannot be deleted because it has already been ordered. "
+                    "Please set it as inactive instead."
+                ),
+            )
+            return self.form_invalid(form)
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 
@@ -2292,14 +2465,28 @@ class ExhibitionProductCategoryCreateView(ExhibitionProductCategoryFormMixin, Cr
 
 class ExhibitionProductCategoryEditView(ExhibitionProductCategoryFormMixin, UpdateView):
     def form_valid(self, form):
+        blocked = False
         with transaction.atomic():
-            response = super().form_valid(form)
-            if form.has_changed():
-                self.object.log_action(
-                    LOG_PRODUCT_CATEGORY_CHANGED,
-                    data={"changed": form.changed_data},
-                    user=self.request.user,
+            locked = ExhibitionProductCategory.objects.select_for_update().get(pk=self.object.pk)
+            if (
+                form.cleaned_data.get("is_addon")
+                and ExhibitionProductVariation.objects.filter(product__category=locked, active=True).exists()
+            ):
+                blocked = True
+                form.add_error(
+                    "is_addon",
+                    _("Categories containing products with active variations cannot be marked as add-on categories."),
                 )
+            else:
+                response = super().form_valid(form)
+                if form.has_changed():
+                    self.object.log_action(
+                        LOG_PRODUCT_CATEGORY_CHANGED,
+                        data={"changed": form.changed_data},
+                        user=self.request.user,
+                    )
+        if blocked:
+            return self.form_invalid(form)
         messages.success(self.request, _("Your changes have been saved."))
         return response
 
@@ -2359,7 +2546,20 @@ class ExhibitionQuotaListView(ExhibitionQuotaMixin, ListView):
             super()
             .get_queryset()
             .with_usage()
-            .prefetch_related(Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()))
+            .prefetch_related(
+                Prefetch("products", queryset=ExhibitionProduct.objects.in_sales_order()),
+                Prefetch(
+                    "variations",
+                    queryset=ExhibitionProductVariation.objects.select_related("product").order_by(
+                        F("product__category__position").asc(nulls_last=True),
+                        "product__category_id",
+                        "product__position",
+                        "product_id",
+                        "position",
+                        "id",
+                    ),
+                ),
+            )
         )
 
 
@@ -2540,7 +2740,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         if self.request.method == "POST":
             data = self.request.POST
         else:
-            data = self.request.GET if "products" in self.request.GET else None
+            data = self.request.GET if "products" in self.request.GET or "variations" in self.request.GET else None
         return ExhibitionOrderProductsForm(data=data, event=self.request.event)
 
     def get_details_forms(self, products, data=None, files=None):
@@ -2554,9 +2754,12 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         products_form = self.get_products_form()
         context = self.get_context_data(products_form=products_form)
         if products_form.is_bound and products_form.is_valid():
-            products = list(products_form.cleaned_data["products"])
+            products = list(products_form.cleaned_data["line_products"])
+            variations = list(products_form.cleaned_data["line_variations"])
             context["products"] = products
+            context["line_items"] = list(zip(products, variations, strict=True))
             context["order_form"], context["booking_form"] = self.get_details_forms(products)
+            context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
@@ -2564,17 +2767,28 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         if not products_form.is_valid():
             messages.error(request, _("Please select at least one product."))
             return redirect("plugins:exhibition:orders.add", **event_kwargs(request.event))
-        products = list(products_form.cleaned_data["products"])
+        products = list(products_form.cleaned_data["line_products"])
+        variations = list(products_form.cleaned_data["line_variations"])
         order_form, booking_form = self.get_details_forms(products, request.POST, request.FILES)
-        context = self.get_context_data(
-            products_form=products_form, products=products, order_form=order_form, booking_form=booking_form
+        prices_form = ExhibitionOrderPricesForm(
+            request.POST, event=request.event, line_items=list(zip(products, variations, strict=True))
         )
-        if not (order_form.is_valid() and booking_form.is_valid()):
+        context = self.get_context_data(
+            products_form=products_form,
+            products=products,
+            line_items=list(zip(products, variations, strict=True)),
+            order_form=order_form,
+            booking_form=booking_form,
+            prices_form=prices_form,
+        )
+        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
                 request.event,
                 products,
+                variations=variations,
+                prices=prices_form.prices,
                 **order_form.order_details(),
                 order_form=order_form,
                 payment_provider=booking_form.cleaned_data["payment_provider"],
@@ -4193,7 +4407,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         if self.single_request is not None or form.cleaned_data.get("organizations"):
             return ""
         return mail_helpers.compose_role(
-            form.cleaned_data.get("state"),
+            form.cleaned_data.get("states"),
             form.cleaned_data.get("organization_type"),
             form.cleaned_data.get("sponsor_group"),
         )
@@ -4491,7 +4705,7 @@ class EmailDraftListView(EventPermissionRequiredMixin, ClampedPaginationMixin, L
             selection = (
                 draft.exhibition_request_id,
                 tuple(sorted(draft.organizations or ())),
-                draft.state,
+                tuple(sorted(draft.states or ())),
                 draft.organization_type,
                 draft.sponsor_group_id,
             )
@@ -4499,7 +4713,7 @@ class EmailDraftListView(EventPermissionRequiredMixin, ClampedPaginationMixin, L
                 counts[selection] = draft.recipient_count()
             draft.recipient_total = counts[selection]
             picked = draft.exhibition_request_id or draft.organizations
-            reminder = not picked and draft.state == mail_helpers.VOUCHERS_NOT_ALL_USED
+            reminder = not picked and mail_helpers.VOUCHERS_NOT_ALL_USED in (draft.states or ())
             draft.group_label = VOUCHER_REMINDER_LABEL if reminder else ""
         return context
 
