@@ -2,6 +2,7 @@ import json
 import logging
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
 
@@ -9,6 +10,7 @@ from django.conf import settings as django_settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q
 from django.db.models.deletion import RestrictedError
@@ -2110,6 +2112,19 @@ class ExhibitionProductReorderView(PositionReorderMixin):
 
 
 class ExhibitionProductFormMixin(ExhibitionProductMixin):
+    @contextmanager
+    def product_save_transaction(self, form):
+        uploaded = isinstance(form.cleaned_data.get("picture"), UploadedFile)
+        saved = False
+        try:
+            with transaction.atomic():
+                yield
+            saved = True
+        finally:
+            picture = form.instance.picture
+            if not saved and uploaded and picture and picture._committed:
+                picture.storage.delete(picture.name)
+
     model = ExhibitionProduct
     form_class = ExhibitionProductForm
     template_name = "exhibitors/product_form.html"
@@ -2323,7 +2338,7 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
     def form_valid(self, form):
         form.instance.event = self.request.event
         blocked = False
-        with transaction.atomic():
+        with self.product_save_transaction(form):
             if not self._lock_and_check_addon_variations(form):
                 blocked = True
             else:
@@ -2352,7 +2367,7 @@ class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
     def form_valid(self, form):
         blocked = False
         try:
-            with transaction.atomic():
+            with self.product_save_transaction(form):
                 if not self._lock_and_check_addon_variations(form):
                     blocked = True
                 else:

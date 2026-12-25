@@ -1,10 +1,12 @@
 import re
 from datetime import timedelta
 from decimal import Decimal
+from io import BytesIO
 from zoneinfo import ZoneInfo
 
 import pytest
 from bs4 import BeautifulSoup
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -13,6 +15,7 @@ from django.utils import timezone
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 from eventyay.helpers.daterange import format_variation_sales_date
+from PIL import Image
 
 from exhibition.forms import ExhibitionOrderProductsForm, ExhibitionProductVariationsFormSet
 from exhibition.models import (
@@ -758,13 +761,18 @@ def test_organizer_order_products_form_filters_products_with_active_variations(e
 
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
-def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkeypatch):
+def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkeypatch, settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
     client = _organizer_client(event)
     with scopes_disabled():
         _enable_manual_payment(event)
         addon_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
         product = _product(event, "Modular Booth")
         active_var = _variation(product, "Standard", active=True)
+        image = BytesIO()
+        Image.new("RGB", (32, 32), "red").save(image, format="PNG")
+        product.picture.save("existing.png", SimpleUploadedFile("existing.png", image.getvalue()))
+        original_picture = product.picture.name
 
     stale_move = {
         "name_0": "Modular Booth",
@@ -788,6 +796,7 @@ def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkey
         place_exhibition_order(event, [product], variations=[active_var], payment_provider="manual", **CUSTOMER_DATA)
 
     monkeypatch.setattr(ExhibitionProductVariationsFormSet, "_should_delete_form", lambda self, form: True)
+    original_files = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
     delete_payload = {
         "name_0": "Renamed Booth",
         "purpose": "exhibition",
@@ -807,6 +816,7 @@ def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkey
         "variations-0-active": "on",
         "variations-0-ORDER": "0",
         "variations-0-DELETE": "on",
+        "picture": SimpleUploadedFile("replacement.png", image.getvalue(), content_type="image/png"),
     }
     delete_resp = client.post(_url(event, "products.edit", pk=product.pk), delete_payload)
     assert delete_resp.status_code == 200
@@ -814,7 +824,9 @@ def test_stale_addon_edit_and_ordered_variation_delete_are_handled(event, monkey
     with scopes_disabled():
         product.refresh_from_db()
         assert product.localized_name == "Modular Booth"
+        assert product.picture.name == original_picture
         assert ExhibitionProductVariation.objects.filter(pk=active_var.pk).exists()
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()} == original_files
 
 
 @pytest.mark.django_db

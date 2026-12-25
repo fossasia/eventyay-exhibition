@@ -6,6 +6,8 @@
 
 {% block custom_header %}
     {{ block.super }}
+    <link rel="stylesheet" href="{% static 'vendored/cropperjs/cropper.min.css' %}">
+    <link rel="stylesheet" href="{% static 'eventyay-common/css/settings.css' %}">
     <script defer src="{% static 'exhibition/js/exhibition-products.js' %}"></script>
 {% endblock %}
 
@@ -16,7 +18,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
-    <form action="" method="post" class="form-horizontal">
+    <form action="" method="post" class="form-horizontal" enctype="multipart/form-data">
         {% csrf_token %}
         <div class="row">
             <div class="col-xs-12 col-lg-10">
@@ -27,6 +29,7 @@
                         {% include 'exhibitors/_i18n_language_switcher.html' %}
                         {% bootstrap_field form.name layout="control" %}
                         {% bootstrap_field form.description layout="control" %}
+                        {% bootstrap_field form.picture layout="control" %}
                         {% bootstrap_field form.category layout="control" %}
                         {% bootstrap_field form.purpose layout="control" %}
                         {% bootstrap_field form.includes_booth layout="control" %}
@@ -241,4 +244,30 @@
             </div>
         </div>
     </form>
+
+    <div class="modal fade" id="cropperModal" tabindex="-1" role="dialog"
+         aria-labelledby="cropperModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{% trans 'Close' %}">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                    <h4 class="modal-title" id="cropperModalLabel">{% trans "Crop Image" %}</h4>
+                </div>
+                <div class="modal-body">
+                    <div class="img-container">
+                        <img id="cropperImage" alt="{% trans 'Product picture' %}">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal">{% trans "Cancel" %}</button>
+                    <button type="button" class="btn btn-primary" id="cropperSaveBtn">{% trans "Apply Crop" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="{% static 'vendored/cropperjs/cropper.min.js' %}"></script>
+    <script src="{% static 'eventyay-common/image_cropper.js' %}"></script>
+    <script src="{% static 'eventyay-common/js/event-settings-images.js' %}" type="module"></script>
 {% endblock %}

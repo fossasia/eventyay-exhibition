@@ -44,6 +44,7 @@ from eventyay.common.forms.widgets import (
     I18nRichTextWidget,
     RichTextWidget,
 )
+from eventyay.common.image import validate_image
 from eventyay.common.templatetags.filesize import filesize
 from eventyay.common.urls import normalize_url_scheme
 from eventyay.common.utils.language import localize_event_text
@@ -102,7 +103,7 @@ from .social_links import (
     build_social_link_url,
     get_social_link_value,
 )
-from .utils import localized_value_for, merge_localized_value, pool_tag_choices
+from .utils import delete_product_picture, localized_value_for, merge_localized_value, pool_tag_choices
 
 logger = logging.getLogger(__name__)
 
@@ -2927,12 +2928,21 @@ def clean_free_price_bounds(cleaned_data, form=None):
 class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
 
+    picture = ExtFileField(
+        label=_("Product picture"),
+        ext_whitelist=(".png", ".jpg", ".gif", ".jpeg", ".webp"),
+        max_size=django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE],
+        required=False,
+        help_text=_("Upload a product image. The image will be automatically optimized on save (max 1000 px wide)."),
+    )
+
     class Meta:
         model = ExhibitionProduct
         localized_fields = "__all__"
         fields = [
             "name",
             "description",
+            "picture",
             "category",
             "purpose",
             "includes_booth",
@@ -2963,12 +2973,56 @@ class ExhibitionProductForm(I18nModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["picture"].max_size = django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]
+        self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
+        self.fields["picture"].widget.attrs["data-event-settings-image-tools"] = "enabled"
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
         change_decimal_field(self.fields["original_price"], self.event.currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
+
+    def clean_picture(self):
+        picture = self.cleaned_data.get("picture")
+        if not isinstance(picture, UploadedFile):
+            return picture
+        validate_image(picture)
+        try:
+            optimized = optimize_uploaded_image(picture, "picture", self.picture_crop_box())
+        except (ValueError, OSError) as exc:
+            raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
+        return SimpleUploadedFile(
+            f"{Path(picture.name).stem}.{optimized.optimized_ext}",
+            optimized.optimized.read(),
+            content_type=f"image/{optimized.optimized_ext}",
+        )
+
+    def picture_crop_box(self):
+        # Core's product cropper supplies coordinates of the EXIF-oriented image.
+        prefix = self.add_prefix("picture")
+        try:
+            x, y, width, height = (int(float(self.data.get(f"{prefix}_crop_{key}"))) for key in ("x", "y", "w", "h"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if x >= 0 and y >= 0 and 0 < width <= 10000 and 0 < height <= 10000:
+            return x, y, x + width, y + height
+        return None
+
+    def save(self, commit=True):
+        previous_name = ""
+        if commit and self.instance.pk:
+            # Read the persisted value, not the instance changed by form validation.
+            previous_name = (
+                ExhibitionProduct.objects.filter(pk=self.instance.pk).values_list("picture", flat=True).first()
+            )
+            if "picture" not in self.changed_data:
+                self.instance.picture = previous_name
+        instance = super().save(commit=commit)
+        if commit and previous_name and previous_name != instance.picture.name:
+            storage = instance.picture.storage
+            transaction.on_commit(lambda: delete_product_picture(storage, previous_name), robust=True)
+        return instance
 
     def clean_price(self):
         price = self.cleaned_data.get("price")
