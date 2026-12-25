@@ -1,6 +1,7 @@
 import os
 import secrets
 import string
+import uuid
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
@@ -117,6 +118,16 @@ LAYOUT_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
 
 def exhibition_layout_path(instance, filename):
     return os.path.join("exhibitors", "layouts", str(instance.event_id), filename)
+
+
+def exhibition_product_picture_path(instance, filename):
+    """Use a public, unique name, independent of translated product names."""
+    return os.path.join(
+        "pub",
+        instance.event.organizer.slug,
+        instance.event.slug,
+        f"exhibition-product-{uuid.uuid4().hex}{os.path.splitext(filename)[1].lower()}",
+    )
 
 
 def request_file_path(instance, filename, file_type):
@@ -1532,6 +1543,13 @@ class ExhibitionProduct(LoggedModel):
         help_text=_("This is shown below the product name in lists."),
         null=True,
         blank=True,
+    )
+    picture = models.ImageField(
+        verbose_name=_("Product picture"),
+        upload_to=exhibition_product_picture_path,
+        max_length=255,
+        blank=True,
+        null=True,
     )
     price = models.DecimalField(
         verbose_name=_("Price"),
