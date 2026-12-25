@@ -1,0 +1,22 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+{% load money %}
+
+{% block title %}{% trans "Cancel refund" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Cancel refund" %}</h1>{% endblock %}
+
+{% block exhibitors_content %}
+    <p>{% blocktrans trimmed with amount=refund.amount|money:refund.currency %}
+        Do you really want to cancel this pending refund of {{ amount }}?
+    {% endblocktrans %}</p>
+    <div class="alert alert-info">
+        {% trans "Cancelling only removes the pending refund reservation; it does not stop a money transfer or reactivate a cancelled order. Cancel only if no money has been returned." %}
+    </div>
+    <form method="post" action="">
+        {% csrf_token %}
+        <div class="form-group submit-group">
+            <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "No, take me back" %}</a>
+            <button class="btn btn-danger btn-lg" type="submit">{% trans "Yes, cancel refund" %}</button>
+        </div>
+    </form>
+{% endblock %}

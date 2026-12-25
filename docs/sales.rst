@@ -243,6 +243,38 @@ It is not deleted, so a later payment, or reactivating it yourself, brings it
 back. A profile you created yourself, or one from an exhibitor request, is
 never hidden or reactivated by an order; its visibility stays as you set it.
 
+Refunds
+-------
+
+Open a paid Exhibition order under **Exhibition → Orders** and choose
+**Create a refund**. Refund the full remaining paid amount or a partial
+amount. Choose whether to keep the order and its products (for example, a
+goodwill refund) or cancel the order and release the booth. The order total
+and original currency remain unchanged; the payment panel displays the
+original paid amount, pending refunds, refunded amount, and net paid amount.
+A paid order cancelled without refund can still be refunded later.
+
+Manual refunds do not transfer money. They remain pending until the organizer
+returns the money outside Eventyay and confirms **Mark as done**. Pending
+refunds reserve their amount to prevent over-refunding. Cancel a pending
+manual refund only if the transfer has not occurred; this frees the refund
+amount but does not reactivate a cancelled order.
+
+When the Exhibition Stripe Checkout integration is installed and the
+original paid Stripe Checkout attempt can be verified with its account and
+currency, the refund form also offers the original Stripe payment method.
+The refund is submitted with a stable idempotency key. Use **Check Stripe
+refund** to reconcile a pending result. Successful or failed transfers are
+recorded only after confirmation by Stripe; uncertain responses remain
+pending rather than permit a duplicate refund. Manual refunds remain
+available for historical or externally settled payments.
+
+The buyer's order page displays the total refunded and pending amounts,
+without exposing organizer notes or transfer references. Refunds use an
+Exhibition-specific ledger and do not change Ticket refund settings or
+Ticket orders. Invoice credit notes and buyer-initiated refund policies are
+not part of this workflow.
+
 Emails
 ------
 

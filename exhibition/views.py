@@ -151,6 +151,7 @@ from .orders import (
     place_exhibition_order,
     send_order_email,
 )
+from .refunds import refund_summary
 from .shop import checkout_session_key, group_by_category, shop_products
 from .social_links import serialize_social_link
 from .utils import (
@@ -2671,6 +2672,8 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
             .order_by("question__position", "question_id")
         )
         context["buyer_url"] = order_public_url(self.order)
+        context["refund_summary"] = refund_summary(self.order)
+        context["refunds"] = self.order.refunds.all()
         return context
 
 
@@ -2868,6 +2871,7 @@ class ExhibitionOrderCancelView(ExhibitionOrderActionMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["order"] = self.order
+        context["refund_summary"] = refund_summary(self.order)
         return context
 
     def post(self, request, *args, **kwargs):

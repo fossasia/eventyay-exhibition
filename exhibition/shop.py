@@ -33,6 +33,7 @@ from .models import (
     ExhibitionQuotaExceeded,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
+from .refunds import refund_summary
 from .waitinglist import active_invite_for_code, waiting_list_enabled
 
 
@@ -968,6 +969,7 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["invoice_url"] = shop_url(
             self.request.event, "shop.order.invoice", code=order.code, secret=order.secret
         )
+        context["refund_summary"] = refund_summary(order)
         return context
 
 

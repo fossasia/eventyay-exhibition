@@ -841,6 +841,10 @@ LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
 LOG_ORDER_APPROVED = f"{LOG_PREFIX}.order.approved"
 LOG_ORDER_DENIED = f"{LOG_PREFIX}.order.denied"
+LOG_ORDER_REFUND_CREATED = f"{LOG_PREFIX}.order.refund.created"
+LOG_ORDER_REFUND_DONE = f"{LOG_PREFIX}.order.refund.done"
+LOG_ORDER_REFUND_CANCELLED = f"{LOG_PREFIX}.order.refund.cancelled"
+LOG_ORDER_REFUND_FAILED = f"{LOG_PREFIX}.order.refund.failed"
 LOG_WAITINGLIST_INVITE = f"{LOG_PREFIX}.waitinglist.invite"
 LOG_WAITINGLIST_DELETED = f"{LOG_PREFIX}.waitinglist.deleted"
 LOG_QUOTA_ADDED = f"{LOG_PREFIX}.quota.added"
@@ -2195,7 +2199,7 @@ class ExhibitionOrder(LoggedModel):
             self.log_action(LOG_ORDER_DENIED, user=user)
             self.release_organization(user=user)
 
-    def cancel(self, *, user=None):
+    def cancel(self, *, user=None, assign_waitinglist=True):
         with transaction.atomic():
             self._transition(
                 {ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID, ExhibitionOrderStatus.EXPIRED},
@@ -2208,9 +2212,10 @@ class ExhibitionOrder(LoggedModel):
                 self.require_approval = False
                 self.save(update_fields=["require_approval"])
             self.release_organization(user=user)
-        from .waitinglist import trigger_assignment
+        if assign_waitinglist:
+            from .waitinglist import trigger_assignment
 
-        trigger_assignment(self.event, user=user)
+            trigger_assignment(self.event, user=user)
 
     def change_payment_provider(self, provider, *, user=None):
         """Switch a pending order to another payment method, as a buyer retrying the payment does."""
@@ -2322,6 +2327,67 @@ class ExhibitionOrder(LoggedModel):
 
     def __str__(self):
         return self.code
+
+
+class ExhibitionRefundState(models.TextChoices):
+    PENDING = "pending", _("Pending")
+    DONE = "done", _("Done")
+    CANCELLED = "cancelled", _("Cancelled")
+    FAILED = "failed", _("Failed")
+
+
+class ExhibitionRefundMethod(models.TextChoices):
+    MANUAL = "manual", _("Manual refund")
+    STRIPE = "stripe", _("Refund to original payment method (Stripe)")
+
+
+class ExhibitionOrderRefund(models.Model):
+    """A refund recorded separately from Ticket payments and Exhibition order entitlements.
+
+    Manual refunds are transfers outside the system and stay pending until an
+    organizer confirms completion. The original payment is captured for history;
+    verified Stripe payments can also be refunded directly through the provider.
+    """
+
+    order = models.ForeignKey(ExhibitionOrder, on_delete=models.CASCADE, related_name="refunds")
+    request_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    amount = models.DecimalField(max_digits=13, decimal_places=2, verbose_name=_("Amount"))
+    currency = models.CharField(max_length=10, verbose_name=_("Currency"))
+    state = models.CharField(
+        max_length=16,
+        choices=ExhibitionRefundState.choices,
+        default=ExhibitionRefundState.PENDING,
+        verbose_name=_("Status"),
+    )
+    method = models.CharField(
+        max_length=16, choices=ExhibitionRefundMethod.choices, default=ExhibitionRefundMethod.MANUAL
+    )
+    provider_refund_id = models.CharField(max_length=255, blank=True)
+    provider_started_at = models.DateTimeField(null=True, blank=True)
+    original_provider = models.CharField(max_length=255, blank=True)
+    original_payment_reference = models.CharField(max_length=255, blank=True)
+    reference = models.CharField(max_length=255, blank=True, verbose_name=_("Refund reference"))
+    comment = models.TextField(blank=True, verbose_name=_("Refund reason"))
+    created = models.DateTimeField(auto_now_add=True, verbose_name=_("Created"))
+    execution_date = models.DateTimeField(null=True, blank=True, verbose_name=_("Completed"))
+    cancel_order = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ("created", "pk")
+        constraints = [
+            models.UniqueConstraint(fields=("order", "request_id"), name="exhibition_refund_request_unique_per_order"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="exhibition_refund_amount_positive"),
+        ]
+        verbose_name = _("Exhibition order refund")
+        verbose_name_plural = _("Exhibition order refunds")
+
+    @property
+    def can_be_processed(self):
+        return self.state == ExhibitionRefundState.PENDING and self.method == ExhibitionRefundMethod.MANUAL
+
+    @property
+    def can_check_provider(self):
+        return self.state == ExhibitionRefundState.PENDING and self.method == ExhibitionRefundMethod.STRIPE
 
 
 class ExhibitionOrderPosition(models.Model):
