@@ -1027,8 +1027,14 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["selected_variations"] = selected_variations
         for product in self.packages:
             product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            if product.free_price:
+                product.display_original_price = product.original_price_for_display(product.initial_price)
             for variation in getattr(product, "shop_variations", []):
                 variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
+                if product.free_price and variation.sales_state == "active":
+                    variation.display_original_price = product.original_price_for_display(
+                        variation.initial_price, variation
+                    )
             product.has_selected_variation = any(
                 str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
             )

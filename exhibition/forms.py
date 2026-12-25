@@ -2949,6 +2949,7 @@ class ExhibitionProductForm(I18nModelForm):
             "free_price",
             "free_price_min",
             "free_price_max",
+            "original_price",
             "active",
             "available_from",
             "available_until",
@@ -2975,6 +2976,7 @@ class ExhibitionProductForm(I18nModelForm):
         change_decimal_field(self.fields["price"], self.event.currency)
         change_decimal_field(self.fields["free_price_min"], self.event.currency)
         change_decimal_field(self.fields["free_price_max"], self.event.currency)
+        change_decimal_field(self.fields["original_price"], self.event.currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -3024,6 +3026,12 @@ class ExhibitionProductForm(I18nModelForm):
         if price is not None and price < 0:
             raise ValidationError(_("The price must not be negative."))
         return price
+
+    def clean_original_price(self):
+        original_price = self.cleaned_data.get("original_price")
+        if original_price is not None and original_price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return original_price
 
     def clean(self):
         cleaned_data = super().clean()

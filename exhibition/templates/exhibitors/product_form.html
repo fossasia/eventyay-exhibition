@@ -43,6 +43,7 @@
                             {% bootstrap_field form.free_price_min addon_after=request.event.currency layout="control" %}
                             {% bootstrap_field form.free_price_max addon_after=request.event.currency layout="control" %}
                         </div>
+                        {% bootstrap_field form.original_price addon_after=request.event.currency layout="control" %}
                     </fieldset>
                     <fieldset>
                         <legend>{% trans "Availability" %}</legend>
