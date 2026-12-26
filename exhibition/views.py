@@ -2865,7 +2865,7 @@ class ExhibitionOrderStripeCancelView(ExhibitionOrderActionMixin, View):
         elif self.order.status == ExhibitionOrderStatus.PAID:
             messages.success(request, _("Stripe payment has been received."))
         else:
-            messages.success(request, _("Stripe checkout is closed."))
+            messages.success(request, _("Stripe checkout is no longer payable."))
         return redirect(self.get_order_url())
 
 

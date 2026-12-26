@@ -67,6 +67,10 @@ class StripeMock:
         self.expirations = []
         self.accounts = {}
         self.fail_after_create = False
+        self.fail_before_create = False
+        self.session_list_responses = []
+        self.intent_list_responses = []
+        self.list_calls = []
         self.reject_create = False
         self.complete_on_expire = False
 
@@ -75,6 +79,9 @@ class StripeMock:
 
     def create(self, **params):
         self.calls.append(params)
+        if self.fail_before_create:
+            self.fail_before_create = False
+            raise stripe.APIConnectionError("Synthetic transport failure before creation")
         if self.reject_create:
             raise stripe.InvalidRequestError("Synthetic validation error", "line_items")
         key = params["idempotency_key"]
@@ -100,6 +107,20 @@ class StripeMock:
             self.fail_after_create = False
             raise stripe.APIConnectionError("Synthetic connection failure")
         return deepcopy(self.sessions[self.by_key[key]])
+
+    def _list(self, kind, responses, params):
+        self.list_calls.append((kind, params))
+        assert responses, "Unexpected Stripe list request"
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return deepcopy(response)
+
+    def list_sessions(self, **params):
+        return self._list("sessions", self.session_list_responses, params)
+
+    def list_intents(self, **params):
+        return self._list("intents", self.intent_list_responses, params)
 
     def retrieve(self, session_id, **params):
         assert params["api_key"].startswith("sk_test_")
@@ -146,6 +167,8 @@ def stripe_api(monkeypatch):
     monkeypatch.setattr(stripe.checkout.Session, "create", api.create)
     monkeypatch.setattr(stripe.checkout.Session, "retrieve", api.retrieve)
     monkeypatch.setattr(stripe.checkout.Session, "expire", api.expire)
+    monkeypatch.setattr(stripe.checkout.Session, "list", api.list_sessions)
+    monkeypatch.setattr(stripe.PaymentIntent, "list", api.list_intents)
     return api
 
 
@@ -378,6 +401,179 @@ def test_unknown_review_recovers_verified_original_only(stripe_event, stripe_api
     order.refresh_from_db()
     assert not order.has_unresolved_stripe_checkout
     order.change_payment_provider("manual")
+
+
+def stripe_list_page(records=(), *, has_more=False):
+    return {"object": "list", "data": list(records), "has_more": has_more}
+
+
+def stripe_list_record(attempt, identifier, *, matching=False, session=True, livemode=False):
+    record = {
+        "id": identifier,
+        "livemode": livemode,
+        "created": int(attempt.created.timestamp()) + 60,
+        "metadata": {"exhibition_checkout": str(attempt.token)} if matching else {},
+    }
+    if session:
+        record["client_reference_id"] = str(attempt.token) if matching else None
+    return record
+
+
+def make_unknown_review(event, api, *, created_remotely=False):
+    order = make_order(event)
+    api.fail_after_create = created_remotely
+    api.fail_before_create = not created_remotely
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt = order.stripe_checkouts.get()
+    assert attempt.session_id is None
+    attempt.created = timezone.now() - timedelta(hours=24)
+    attempt.save(update_fields=["created"])
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW
+    return order, attempt
+
+
+def age_unknown(attempt):
+    attempt.created = timezone.now() - timedelta(hours=49)
+    attempt.save(update_fields=["created"])
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_no_session_review_releases_only_after_both_complete_scans(stripe_event, stripe_api):
+    order, attempt = make_unknown_review(stripe_event, stripe_api)
+    client = Client()
+    organizer = organizer_user(stripe_event)
+    client.force_login(organizer)
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    # Even an organizer cannot infer absence during the possible payment window.
+    assert client.post(endpoint).status_code == 302
+    assert not stripe_api.list_calls
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW
+    age_unknown(attempt)
+    # Include an unrelated checkout on the first page and prove the second
+    # page is checked, as well as the separate PaymentIntent collection.
+    unrelated = stripe_list_record(attempt, "cs_test_unrelated")
+    stripe_api.session_list_responses = [
+        stripe_list_page([unrelated], has_more=True),
+        stripe_list_page(),
+    ]
+    stripe_api.intent_list_responses = [stripe_list_page()]
+    assert client.post(endpoint).status_code == 302
+    attempt.refresh_from_db()
+    order.refresh_from_db()
+    assert attempt.state == State.FAILED
+    assert attempt.session_id is None
+    assert not order.has_unresolved_stripe_checkout
+    assert len(stripe_api.calls) == 1
+    assert not stripe_api.retrieves and not stripe_api.expirations
+    assert [kind for kind, _ in stripe_api.list_calls] == ["sessions", "sessions", "intents"]
+    assert stripe_api.list_calls[1][1]["starting_after"] == unrelated["id"]
+    assert all(params["api_key"] == "sk_test_not_a_real_key" for _, params in stripe_api.list_calls)
+    entry = LogEntry.objects.filter(action_type=LOG_ORDER_STRIPE_RECONCILED, object_id=order.pk).latest("datetime")
+    assert entry.user == organizer
+    assert entry.parsed_data["lookup"] == "verified_absent"
+    assert entry.parsed_data["session_pages"] == 2
+    assert entry.parsed_data["intent_pages"] == 1
+    order.change_payment_provider("manual")
+
+
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize(
+    "result",
+    [
+        "failed_page",
+        "partial_page",
+        "repeated_page",
+        "wrong_mode",
+        "multiple",
+        "orphan_intent",
+        "intent_error",
+        "scan_limit",
+        "changed_account",
+    ],
+)
+def test_no_session_review_inconclusive_keeps_hold(stripe_event, stripe_api, monkeypatch, result):
+    order, attempt = make_unknown_review(stripe_event, stripe_api)
+    age_unknown(attempt)
+    client = Client()
+    client.force_login(organizer_user(stripe_event))
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    unrelated = stripe_list_record(attempt, "cs_test_unrelated")
+    if result == "failed_page":
+        stripe_api.session_list_responses = [
+            stripe_list_page([unrelated], has_more=True),
+            stripe.APIConnectionError("Synthetic page failure"),
+        ]
+    elif result == "partial_page":
+        stripe_api.session_list_responses = [stripe_list_page(has_more=True)]
+    elif result == "repeated_page":
+        stripe_api.session_list_responses = [
+            stripe_list_page([unrelated], has_more=True),
+            stripe_list_page([unrelated]),
+        ]
+    elif result == "wrong_mode":
+        stripe_api.session_list_responses = [
+            stripe_list_page([stripe_list_record(attempt, "cs_test_other", livemode=True)])
+        ]
+    elif result == "multiple":
+        stripe_api.session_list_responses = [
+            stripe_list_page(
+                [
+                    stripe_list_record(attempt, "cs_test_one", matching=True),
+                    stripe_list_record(attempt, "cs_test_two", matching=True),
+                ]
+            )
+        ]
+    elif result in ("orphan_intent", "intent_error"):
+        stripe_api.session_list_responses = [stripe_list_page()]
+        stripe_api.intent_list_responses = [
+            stripe_list_page([stripe_list_record(attempt, "pi_possible", matching=True, session=False)])
+            if result == "orphan_intent"
+            else stripe.APIConnectionError("Synthetic intent lookup failure")
+        ]
+    elif result == "scan_limit":
+        monkeypatch.setattr("exhibition.stripe_payments.REVIEW_SCAN_MAX_PAGES", 1)
+        stripe_api.session_list_responses = [stripe_list_page([unrelated], has_more=True)]
+    else:
+        key = "sk_test_changed_account_not_real"
+        stripe_api.accounts[key] = "acct_changed"
+        stripe_event.settings.set("payment_stripe_secret_key", key)
+    assert client.post(endpoint).status_code == 302
+    attempt.refresh_from_db()
+    order.refresh_from_db()
+    assert attempt.session_id is None and attempt.state == State.REVIEW
+    assert order.has_unresolved_stripe_checkout
+    with pytest.raises(ExhibitionOrderStateError):
+        order.change_payment_provider("manual")
+    assert not stripe_api.retrieves and not stripe_api.expirations
+    assert len(stripe_api.calls) == 1
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_no_session_lookup_finds_and_verifies_original_paid_session(stripe_event, stripe_api):
+    order, attempt = make_unknown_review(stripe_event, stripe_api, created_remotely=True)
+    age_unknown(attempt)
+    original = stripe_api.by_key[stripe_api.calls[0]["idempotency_key"]]
+    stripe_api.succeed(original)
+    stripe_api.session_list_responses = [
+        stripe_list_page([stripe_list_record(attempt, "cs_test_unrelated")], has_more=True),
+        stripe_list_page([stripe_list_record(attempt, original, matching=True)]),
+    ]
+    client = Client()
+    client.force_login(organizer_user(stripe_event))
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    assert client.post(endpoint).status_code == 302
+    attempt.refresh_from_db()
+    order.refresh_from_db()
+    assert attempt.session_id == original and attempt.state == State.PAID
+    assert order.status == ExhibitionOrderStatus.PAID
+    assert len(stripe_api.calls) == 1
+    assert stripe_api.retrieves == [original]
+    assert not stripe_api.expirations
 
 
 def test_unknown_attempt_cannot_retry_under_different_account(stripe_event, stripe_api):

@@ -33,6 +33,11 @@ from .models import (
 logger = logging.getLogger(__name__)
 STRIPE_PROVIDER = "stripe"
 State = ExhibitionStripeCheckoutState
+CREATE_RETRY_WINDOW = timedelta(hours=23)
+# Last possible create is within 23h, Checkout normally expires within 24h,
+# and we allow a further hour for network/clock lag before proving absence.
+ABSENCE_REVIEW_WAIT = timedelta(hours=48)
+REVIEW_SCAN_MAX_PAGES = 20
 
 
 class StripeCheckoutError(Exception):
@@ -179,6 +184,89 @@ def _retrieve_remote(attempt, config, *, session_id=None):
     )
 
 
+def _scan_attempt_records(list_remote, config, attempt, created, *, prefix, session_records=False):
+    """Return matching IDs only after an exhaustive, authenticated paginated scan."""
+    seen = set()
+    matching = set()
+    cursor = None
+    token = str(attempt.token)
+    for page_number in range(1, REVIEW_SCAN_MAX_PAGES + 1):
+        params = {"created": created, "limit": 100}
+        if cursor:
+            params["starting_after"] = cursor
+        page = stripe_object_to_dict(list_remote(**params, **config))
+        rows, more = page.get("data"), page.get("has_more")
+        if page.get("object") != "list" or not isinstance(rows, list) or not isinstance(more, bool):
+            raise StripeCheckoutError("Stripe review returned incomplete records.")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise StripeCheckoutError("Stripe review returned incomplete records.")
+            record_id, metadata = row.get("id"), row.get("metadata")
+            if (
+                not isinstance(record_id, str)
+                or not record_id.startswith(prefix)
+                or record_id in seen
+                or row.get("livemode") is not attempt.livemode
+                or type(row.get("created")) is not int
+                or not created["gte"] <= row["created"] <= created["lte"]
+                or not isinstance(metadata, dict)
+                or (session_records and "client_reference_id" not in row)
+            ):
+                raise StripeCheckoutError("Stripe review returned incomplete or conflicting records.")
+            seen.add(record_id)
+            # A partial identity match is also relevant. Never infer absence
+            # just because other identifying fields are inconsistent.
+            if metadata.get("exhibition_checkout") == token or (
+                session_records and row["client_reference_id"] == token
+            ):
+                matching.add(record_id)
+        if not more:
+            return matching, page_number
+        if not rows:
+            raise StripeCheckoutError("Stripe review pagination was incomplete.")
+        cursor = rows[-1]["id"]
+    # A high-volume account may exceed this bound. Keep the hold and let the
+    # organizer find the original reference instead of assuming absence.
+    raise StripeCheckoutError("Stripe review exceeded the safe scan limit.")
+
+
+def _discover_original_session(attempt, config, evidence):
+    """Find the original session or prove absence, without creating anything."""
+    now = timezone.now()
+    # No-session absence must not be inferred while an original creation
+    # request could still complete or its checkout could still be payable.
+    if now < attempt.created + ABSENCE_REVIEW_WAIT:
+        evidence["lookup"] = "too_early"
+        return None
+    if attempt.payment_intent:
+        evidence["lookup"] = "payment_reference_present"
+        return None
+    # Include clock skew on both ends of the create/payment window. Upper
+    # bound is the current time, not just the idempotency expiration time.
+    created = {
+        "gte": int((attempt.created - timedelta(hours=1)).timestamp()),
+        "lte": int(now.timestamp()),
+    }
+    evidence.update(lookup="incomplete", created=created)
+    sessions, pages = _scan_attempt_records(
+        stripe.checkout.Session.list, config, attempt, created, prefix="cs_", session_records=True
+    )
+    evidence["session_pages"] = pages
+    if len(sessions) > 1:
+        evidence["lookup"] = "multiple_sessions"
+        return None
+    if sessions:
+        evidence["lookup"] = "session_found"
+        return sessions.pop()
+    # Checkout creation also supplies the unique token on PaymentIntent
+    # metadata. An orphaned or partially created intent is still evidence
+    # of a possible payment; do not release the hold in that case.
+    intents, pages = _scan_attempt_records(stripe.PaymentIntent.list, config, attempt, created, prefix="pi_")
+    evidence["intent_pages"] = pages
+    evidence["lookup"] = "payment_intent_found" if intents else "verified_absent"
+    return None
+
+
 def _review(attempt):
     attempt.state = State.REVIEW
     attempt.save(update_fields=["state", "session_id", "payment_intent", "checked_at"])
@@ -278,8 +366,14 @@ def _locked_checkout(attempt_id, *, cancel=False, review_user=None, review_sessi
             return attempt, None
         if old_state not in UNRESOLVED_STRIPE_STATES:
             return attempt, None
+        review_evidence = {}
         result = _process_locked_checkout(
-            order, attempt, cancel=cancel, review_user=review_user, review_session_id=review_session_id
+            order,
+            attempt,
+            cancel=cancel,
+            review_user=review_user,
+            review_session_id=review_session_id,
+            review_evidence=review_evidence,
         )
         if review_user is not None:
             order.log_action(
@@ -290,13 +384,14 @@ def _locked_checkout(attempt_id, *, cancel=False, review_user=None, review_sessi
                     "to": attempt.state,
                     "session_id": attempt.session_id or "",
                     "payment_intent": attempt.payment_intent,
+                    **review_evidence,
                 },
                 user=review_user,
             )
         return result
 
 
-def _process_locked_checkout(order, attempt, *, cancel, review_user, review_session_id):
+def _process_locked_checkout(order, attempt, *, cancel, review_user, review_session_id, review_evidence):
     previously_checked = attempt.checked_at is not None
     attempt.checked_at = timezone.now()
     attempt.save(update_fields=["checked_at"])
@@ -309,6 +404,12 @@ def _process_locked_checkout(order, attempt, *, cancel, review_user, review_sess
             # persisted or used to expire anything until Stripe verifies every
             # binding to this exact attempt. Never create while in REVIEW.
             candidate = attempt.session_id or review_session_id
+            if not candidate and cancel:
+                candidate = _discover_original_session(attempt, config, review_evidence)
+                if review_evidence.get("lookup") == "verified_absent":
+                    attempt.state = State.FAILED
+                    attempt.save(update_fields=["state", "checked_at"])
+                    return attempt, None
             if not candidate or not re.fullmatch(r"cs_[A-Za-z0-9_]{1,252}", candidate):
                 return attempt, None
             session = _retrieve_remote(attempt, config, session_id=candidate)
@@ -317,7 +418,7 @@ def _process_locked_checkout(order, attempt, *, cancel, review_user, review_sess
             if not attempt.session_id:
                 # Stripe retains idempotency keys for at least 24 hours. Never
                 # re-create an unknown session after that window.
-                if attempt.created < timezone.now() - timedelta(hours=23):
+                if attempt.created < timezone.now() - CREATE_RETRY_WINDOW:
                     _review(attempt)
                     return attempt, None
                 session = _create_remote(attempt, config)

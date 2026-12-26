@@ -21,9 +21,9 @@
                     {% if stripe_review_attempt and not stripe_review_attempt.session_id %}
                         <div class="form-group">
                             <label for="stripe-session-id">{% trans "Original Stripe Checkout Session ID" %}</label>
-                            <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" required maxlength="255" autocomplete="off" placeholder="cs_…">
+                            <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" maxlength="255" autocomplete="off" placeholder="cs_…">
                         </div>
-                        <p class="help-block">{% trans "Find the original session in the existing Stripe account. Its identity and payment status will be verified before the order can change." %}</p>
+                        <p class="help-block">{% trans "Enter the original session if known. Otherwise, leave blank to check the existing Stripe account after 48 hours. The order stays blocked until the original session or absence of a payment is verified." %}</p>
                     {% endif %}
                     <button type="submit" class="btn btn-default btn-sm">{% trans "Check and close unpaid Stripe checkout" %}</button>
                 </form>

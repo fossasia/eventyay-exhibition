@@ -176,9 +176,17 @@ requires review. If its ID is missing, enter the original Checkout Session
 ID from the existing Stripe account, not a newly created session. Stripe
 must verify the attempt identity, account, amount, currency and payment
 status before recording payment or closing the unpaid session; otherwise
-the order remains blocked. The organizer action is recorded in the event
-log. An ambiguous connection failure is retried with the same Stripe
-idempotency key within its safe window, not a second checkout.
+the order remains blocked. If no session reference exists, leave the field
+blank and check again after 48 hours. Exhibition then lists the original
+account's Checkout Sessions and PaymentIntents in the possible creation
+window, including all pages. It verifies a unique matching session or
+releases the hold only when both complete scans contain no attempt match.
+Missing permissions, failed/incomplete scans, multiple matches or an
+orphaned payment intent leave the order blocked; a high-volume account
+may require the original dashboard reference. The organizer action and
+the evidence of absence are recorded in the event log. An ambiguous
+connection failure is retried with the same Stripe idempotency key within
+its safe window, not a second checkout.
 
 Only Stripe's card method is supported. Exhibition does not yet implement
 ticket cart unlock codes, ticket-specific country restrictions or
