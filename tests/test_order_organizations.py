@@ -6,6 +6,7 @@ from eventyay.base.models.auth import User
 
 from exhibition.forms import ExhibitionOrderForm
 from exhibition.models import (
+    ExhibitionOrder,
     ExhibitionOrderQuestion,
     ExhibitionProduct,
     ExhibitionProductPurpose,
@@ -260,3 +261,102 @@ def test_any_website_the_order_form_accepts_fits_on_the_profile(event):
         order = _paid_order(event, product, website=longest)
 
         assert order.organization.url == longest
+
+
+def _booth(event, name="Booth", **kwargs):
+    return _product(event, name, purpose=ExhibitionProductPurpose.EXHIBITION, **kwargs)
+
+
+def _profiles(event):
+    return list(ExhibitorInfo.objects.filter(event=event).order_by("pk"))
+
+
+@pytest.mark.django_db
+def test_every_booth_of_an_order_gets_its_own_profile(event):
+    with scopes_disabled():
+        booth = _booth(event)
+        order = _paid_order(event, booth, booth, _product(event, "Digital", includes_booth=False))
+
+        first, second = _profiles(event)
+        assert [position.organization for position in order.positions.all()] == [first, second, None]
+        assert order.organization == first
+        assert order.linked_organizations == [first, second]
+        assert first.is_exhibitor and second.is_exhibitor
+        # The product without a booth belongs to the first profile only.
+        assert first.is_sponsor and not second.is_sponsor
+        assert list(ExhibitionOrder.objects.for_organization(second)) == [order]
+
+
+@pytest.mark.django_db
+def test_several_products_without_a_booth_share_one_profile(event):
+    with scopes_disabled():
+        digital = _product(event, "Digital", includes_booth=False)
+        order = _paid_order(event, digital, digital)
+
+        assert _profiles(event) == [order.organization]
+
+
+@pytest.mark.django_db
+def test_an_add_on_belongs_to_the_profile_of_its_booth(event):
+    with scopes_disabled():
+        booth = _booth(event)
+        addon = _product(event, "Logo wall", includes_booth=True)
+        order = _paid_order(event, booth, booth, addons=[(1, addon, Decimal("0.00"))], check_availability=False)
+
+        first, second = order.linked_organizations
+        assert len(_profiles(event)) == 2
+        assert not first.is_sponsor and second.is_sponsor
+
+
+@pytest.mark.django_db
+def test_a_later_booth_of_the_same_organisation_gets_a_new_profile(event):
+    with scopes_disabled():
+        booth = _booth(event)
+        first = _paid_order(event, booth)
+        second = _paid_order(event, booth)
+
+        assert first.organization != second.organization
+        assert len(_profiles(event)) == 2
+
+
+@pytest.mark.django_db
+def test_an_order_paid_before_booths_had_profiles_keeps_its_profile(event):
+    with scopes_disabled():
+        booth = _booth(event)
+        old = _paid_order(event, booth)
+        old.positions.update(organization=None)
+
+        new = _paid_order(event, booth)
+
+        assert new.organization != old.organization
+
+
+@pytest.mark.django_db
+def test_an_existing_profile_is_used_for_the_first_booth(event):
+    with scopes_disabled():
+        existing = ExhibitorInfo.objects.create(event=event, name="Acme Inc")
+        booth = _booth(event)
+        order = _paid_order(event, booth, booth)
+
+        assert order.organization == existing
+        assert len(_profiles(event)) == 2
+
+
+@pytest.mark.django_db
+def test_cancelling_hides_every_profile_and_buying_again_reuses_them(event):
+    with scopes_disabled():
+        booth = _booth(event)
+        order = _paid_order(event, booth, booth)
+        other = _paid_order(event, booth)
+
+        order.cancel()
+
+        other.organization.refresh_from_db()
+        assert other.organization.active
+        assert [profile.active for profile in order.linked_organizations] == [False, False]
+
+        again = _paid_order(event, booth, booth)
+
+        assert again.linked_organizations == order.linked_organizations
+        assert all(profile.active for profile in again.linked_organizations)
+        assert len(_profiles(event)) == 3

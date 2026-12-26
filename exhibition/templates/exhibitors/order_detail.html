@@ -93,13 +93,13 @@
                     <dl class="dl-horizontal">
                         <dt>{% trans "Organization" %}</dt>
                         <dd>{{ order.organization_name|default:"—" }}</dd>
-                        {% if order.organization %}
+                        {% for organization in organizations %}
                             <dt>{% trans "Organization profile" %}</dt>
                             <dd>
-                                <a href="{% url 'plugins:exhibition:edit' organizer=request.event.organizer.slug event=request.event.slug pk=order.organization.pk %}">{{ order.organization }}</a>
-                                {% if not order.organization.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
+                                <a href="{% url 'plugins:exhibition:edit' organizer=request.event.organizer.slug event=request.event.slug pk=organization.pk %}">{{ organization }}</a>
+                                {% if not organization.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
                             </dd>
-                        {% endif %}
+                        {% endfor %}
                         <dt>{% trans "Contact person" %}</dt>
                         <dd>{{ order.name }}</dd>
                         <dt>{% trans "Email" %}</dt>

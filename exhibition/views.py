@@ -2663,6 +2663,7 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         context["order"] = self.order
         context["positions"] = self.order.nested_positions()
+        context["organizations"] = self.order.linked_organizations
         context["can_change_orders"] = self.can_change_orders()
         context["payment_method_name"] = payment_method_names(self.request.event).get(
             self.order.payment_provider, self.order.payment_provider
@@ -3587,7 +3588,7 @@ class ExhibitorEditView(ExhibitorLinkFormsetMixin, EventPermissionRequiredMixin,
             "both": _("Edit Exhibitor & Sponsor"),
         }.get(organization_type_of(self.object), _("Edit Exhibitor or Sponsor"))
         context["cancel_url"] = self.get_success_url()
-        context["exhibition_orders"] = self.object.exhibition_orders.prefetch_related(
+        context["exhibition_orders"] = ExhibitionOrder.objects.for_organization(self.object).prefetch_related(
             Prefetch("positions", queryset=ExhibitionOrderPosition.objects.select_related("product")),
             Prefetch(
                 "answers",

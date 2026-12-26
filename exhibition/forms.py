@@ -95,6 +95,7 @@ from .models import (
     SponsorGroup,
     get_next_sponsor_group_level,
     order_questions_for,
+    order_size_error,
 )
 from .orders import usable_payment_providers
 from .social_links import (
@@ -3196,6 +3197,9 @@ class ExhibitionOrderProductsForm(forms.Form):
         limit_errors = [
             str(error) for product, count in units_per_product.items() if (error := product.order_limit_error(count))
         ]
+        # The platform limit only applies to buyers, as in Tickets.
+        if size_error := order_size_error(units_per_product.total(), apply_platform_limit=False):
+            limit_errors.insert(0, str(size_error))
         if limit_errors:
             raise ValidationError(limit_errors)
         line_items = [item for item, count in chosen.items() for _unit in range(count)]

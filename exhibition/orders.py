@@ -24,6 +24,7 @@ from .models import (
     ExhibitionProductVariation,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    order_size_error,
     reserve_quota_capacity,
 )
 from .waitinglist import active_invite_for_code, trigger_assignment
@@ -251,6 +252,9 @@ def place_exhibition_order(
 
     all_items = items + [(addon_prod, None) for _base_idx, addon_prod, _price in addon_list]
     limit_errors = order_limit_errors([product for product, _variation in all_items])
+    size_error = order_size_error(len(items), addon_count=len(addon_list), apply_platform_limit=check_availability)
+    if size_error:
+        limit_errors.insert(0, str(size_error))
     if limit_errors:
         raise ExhibitionOrderLimitError(" ".join(limit_errors))
     base_total = sum(resolved_prices, Decimal("0.00"))

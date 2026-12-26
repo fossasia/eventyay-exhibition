@@ -23,6 +23,7 @@ from eventyay.helpers.daterange import format_variation_sales_date
 from .forms import ExhibitionOrderForm
 from .invoice import invoice_response
 from .models import (
+    MAX_UNITS_PER_ORDER,
     ExhibitionOrder,
     ExhibitionOrderError,
     ExhibitionOrderLimitError,
@@ -32,6 +33,8 @@ from .models import (
     ExhibitionProductVariation,
     ExhibitionQuotaCache,
     ExhibitionQuotaExceeded,
+    order_size_error,
+    platform_order_limit,
 )
 from .orders import (
     order_limit_errors,
@@ -64,6 +67,7 @@ def shop_products(event, *, waiting_invite=None):
         .prefetch_related("variations")
     )
     quota_cache = ExhibitionQuotaCache(event)
+    order_limit = platform_order_limit()
     list_enabled = waiting_list_enabled(event)
     visible_products = []
     for product in products:
@@ -116,7 +120,9 @@ def shop_products(event, *, waiting_invite=None):
                     variation.display_price, variation
                 )
                 variation.max_quantity = min(
-                    limit for limit in (product.effective_max_per_order, variation.remaining) if limit is not None
+                    limit
+                    for limit in (product.effective_max_per_order, order_limit, variation.remaining)
+                    if limit is not None
                 )
 
             # Headline range uses current phases (including sold out) and excludes upcoming unless nothing else exists.
@@ -141,7 +147,9 @@ def shop_products(event, *, waiting_invite=None):
                 product.sold_out and list_enabled and product.allow_waitinglist and product.is_available()
             )
             product.max_quantity = min(
-                limit for limit in (product.effective_max_per_order, product.remaining) if limit is not None
+                limit
+                for limit in (product.effective_max_per_order, order_limit, product.remaining)
+                if limit is not None
             )
         visible_products.append(product)
     return visible_products
@@ -203,7 +211,7 @@ class ShopIndexView(View):
             key = checkout_session_key(request.event)
             cart = request.session.get(key, {})
             # The invite reserves the product's smallest possible order, so start with that many.
-            units = invite.product.smallest_order
+            units = min(invite.product.smallest_order, MAX_UNITS_PER_ORDER)
             cart["products"] = [invite.product_id] * units
             # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
             cart["variations"] = [None] * units
@@ -321,6 +329,8 @@ class ShopIndexView(View):
             if (count > product.effective_max_per_order or not has_addon_step)
             and (error := product.order_limit_error(count))
         ]
+        if size_error := order_size_error(units_per_product.total()):
+            limit_errors.insert(0, size_error)
         if limit_errors:
             for error in limit_errors:
                 messages.error(request, error)
@@ -838,6 +848,9 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                 + [addon_products[item["product_id"]] for item in chosen_addons]
             )
         )
+        base_count = sum(1 for product in self.products if product)
+        if size_error := order_size_error(base_count, addon_count=len(chosen_addons)):
+            errors.append(size_error)
         if errors:
             for err in errors:
                 messages.error(request, err)

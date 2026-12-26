@@ -391,6 +391,8 @@ class ExhibitionProductSerializer(I18nAwareModelSerializer):
             "active",
             "available_from",
             "available_until",
+            "min_per_order",
+            "max_per_order",
             "position",
         )
         read_only_fields = fields
