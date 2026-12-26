@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
@@ -1020,23 +1021,24 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
                 selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
             except (InvalidOperation, ValueError):
                 continue
-        context["selected"] = {
-            str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
-        }
-        selected_variations = {str(pk) for pk in cart_variations if pk}
-        context["selected_variations"] = selected_variations
+        selected_products = Counter(
+            pk for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
+        )
+        selected_variations = Counter(pk for pk in cart_variations if pk)
         for product in self.packages:
+            product.selected_count = selected_products.get(product.pk, 0)
             product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
             if product.free_price:
                 product.display_original_price = product.original_price_for_display(product.initial_price)
             for variation in getattr(product, "shop_variations", []):
+                variation.selected_count = selected_variations.get(variation.pk, 0)
                 variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
                 if product.free_price and variation.sales_state == "active":
                     variation.display_original_price = product.original_price_for_display(
                         variation.initial_price, variation
                     )
             product.has_selected_variation = any(
-                str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
+                variation.selected_count for variation in getattr(product, "shop_variations", [])
             )
         context["waiting_invite"] = self.waiting_invite
         if self.request.user.is_authenticated:
@@ -2740,8 +2742,13 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         if self.request.method == "POST":
             data = self.request.POST
         else:
-            data = self.request.GET if "products" in self.request.GET or "variations" in self.request.GET else None
+            data = self.request.GET if ExhibitionOrderProductsForm.is_submitted(self.request.GET) else None
         return ExhibitionOrderProductsForm(data=data, event=self.request.event)
+
+    @staticmethod
+    def product_lines(line_items):
+        """The chosen ``(product, variation)`` pairs once each, in order, with how many of each were chosen."""
+        return list(Counter(line_items).items())
 
     def get_details_forms(self, products, data=None, files=None):
         order_form = ExhibitionOrderForm(data=data, files=files, event=self.request.event, products=products)
@@ -2758,6 +2765,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             variations = list(products_form.cleaned_data["line_variations"])
             context["products"] = products
             context["line_items"] = list(zip(products, variations, strict=True))
+            context["product_lines"] = self.product_lines(context["line_items"])
             context["order_form"], context["booking_form"] = self.get_details_forms(products)
             context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
         return self.render_to_response(context)
@@ -2765,7 +2773,13 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
     def post(self, request, *args, **kwargs):
         products_form = self.get_products_form()
         if not products_form.is_valid():
-            messages.error(request, _("Please select at least one product."))
+            field_errors = [
+                f"{products_form.fields[name].label}: {error}" if name in products_form.fields else error
+                for name, errors in products_form.errors.items()
+                for error in errors
+            ]
+            for error in field_errors or [_("Please select at least one product.")]:
+                messages.error(request, error)
             return redirect("plugins:exhibition:orders.add", **event_kwargs(request.event))
         products = list(products_form.cleaned_data["line_products"])
         variations = list(products_form.cleaned_data["line_variations"])
@@ -2777,6 +2791,7 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             products_form=products_form,
             products=products,
             line_items=list(zip(products, variations, strict=True)),
+            product_lines=self.product_lines(list(zip(products, variations, strict=True))),
             order_form=order_form,
             booking_form=booking_form,
             prices_form=prices_form,

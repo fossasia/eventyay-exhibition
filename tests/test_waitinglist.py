@@ -15,6 +15,7 @@ from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionQuota,
+    ExhibitionQuotaExceeded,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
 )
@@ -443,3 +444,58 @@ def test_quota_reports_order_positions_separately_from_waiting_list_reservations
     assert response.status_code == 200
     assert b'data-label="Sold">1</td>' in response.content
     assert b'data-label="Reserved (waiting list)">2</td>' in response.content
+
+
+@pytest.mark.django_db
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", SITE_URL="https://testserver")
+def test_an_invite_waits_for_and_reserves_the_minimum_per_order(event):
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        product = _product(event, price="0.00", min_per_order=2)
+        quota = _quota(event, product, size=1)
+        _enable_waiting_list(event)
+        entry = ExhibitionWaitingListEntry.objects.create(event=event, product=product, email="waiter@example.com")
+
+        # One released place cannot cover the minimum, so nobody is invited.
+        assert assign_automatically(event) == 0
+        with pytest.raises(ExhibitionWaitingListException):
+            entry.send_invite()
+
+        quota.size = 2
+        quota.save()
+        assert assign_automatically(event) == 1
+        entry.refresh_from_db()
+        assert quota.count_active_invites() == quota.count_waitinglist() == 2
+        assert ExhibitionQuota.objects.with_usage().get(pk=quota.pk).reserved == 2
+        with pytest.raises(ExhibitionQuotaExceeded):
+            place_exhibition_order(event, [product, product], name="Other", email="other@example.com")
+
+    client = Client()
+    response = client.get(_url(event, "public_call"), {"waiting_invite": entry.invite_code}, secure=True)
+    assert response.url == _url(event, "shop.checkout.details")
+    details = {"organization_name": "Acme Inc", "name": "Ada Lovelace", "email": "waiter@example.com"}
+    response = client.post(response.url, details, secure=True)
+    assert response.url == _url(event, "shop.checkout.confirm")
+    client.post(response.url, secure=True)
+
+    with scopes_disabled():
+        entry.refresh_from_db()
+        assert entry.redeemed_order.positions.count() == 2
+        assert product.remaining_capacity() == 0
+
+
+@pytest.mark.django_db
+def test_can_join_when_the_places_left_cannot_cover_the_minimum(event):
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        product = _product(event, min_per_order=2)
+        _quota(event, product, size=1)
+        _enable_waiting_list(event)
+
+    url = _url(event, "waitinglist") + f"?product={product.pk}"
+    Client().post(url, {"name": "Ada", "email": "ada@example.com"}, secure=True)
+
+    with scopes_disabled():
+        assert ExhibitionWaitingListEntry.objects.filter(event=event, email="ada@example.com").exists()

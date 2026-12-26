@@ -70,6 +70,15 @@
                                         </small>
                                     </p>
                                 {% endif %}
+                                {% if product.min_per_order > 1 %}
+                                    <p class="help-block">
+                                        <small>
+                                            {% blocktrans trimmed with num=product.min_per_order %}
+                                                minimum amount to order: {{ num }}
+                                            {% endblocktrans %}
+                                        </small>
+                                    </p>
+                                {% endif %}
                             </div>
                         </div>
                         {% if not event.settings.show_variations_expanded %}
@@ -176,11 +185,18 @@
                                         </div>
                                     {% else %}
                                         <div class="col-md-2 col-xs-6 availability-box available">
-                                            <label class="item-checkbox-label variation-selector-label">
-                                                <input type="checkbox" name="variation" value="{{ variation.pk }}"
-                                                       id="exhibition_variation_{{ variation.pk }}"
-                                                       {% if variation.pk|stringformat:"s" in selected_variations %}checked{% endif %}>
-                                            </label>
+                                            {% if variation.max_quantity == 1 %}
+                                                <label class="item-checkbox-label variation-selector-label">
+                                                    <input type="checkbox" name="variation" value="{{ variation.pk }}"
+                                                           id="exhibition_variation_{{ variation.pk }}"
+                                                           {% if variation.selected_count %}checked{% endif %}>
+                                                </label>
+                                            {% else %}
+                                                <input type="number" class="form-control input-item-count text-center"
+                                                       name="variation_quantity_{{ variation.pk }}" id="exhibition_variation_{{ variation.pk }}"
+                                                       min="0"{% if variation.max_quantity %} max="{{ variation.max_quantity }}"{% endif %}
+                                                       value="{{ variation.selected_count|default:0 }}" placeholder="0">
+                                            {% endif %}
                                         </div>
                                     {% endif %}
                                 {% endif %}
@@ -241,6 +257,15 @@
                                     </small>
                                 </p>
                             {% endif %}
+                            {% if product.min_per_order > 1 %}
+                                <p class="help-block">
+                                    <small>
+                                        {% blocktrans trimmed with num=product.min_per_order %}
+                                            minimum amount to order: {{ num }}
+                                        {% endblocktrans %}
+                                    </small>
+                                </p>
+                            {% endif %}
                         </div>
                     </div>
                     <div class="col-md-2 col-xs-6 price">
@@ -285,11 +310,18 @@
                         </div>
                     {% else %}
                         <div class="col-md-2 col-xs-6 availability-box available">
-                            <label class="item-checkbox-label">
-                                <input type="checkbox" name="product" value="{{ product.pk }}"
-                                       id="exhibition_product_{{ product.pk }}"
-                                       {% if product.pk|stringformat:"s" in selected %}checked{% endif %}>
-                            </label>
+                            {% if product.max_quantity == 1 %}
+                                <label class="item-checkbox-label">
+                                    <input type="checkbox" name="product" value="{{ product.pk }}"
+                                           id="exhibition_product_{{ product.pk }}"
+                                           {% if product.selected_count %}checked{% endif %}>
+                                </label>
+                            {% else %}
+                                <input type="number" class="form-control input-item-count text-center"
+                                       name="quantity_{{ product.pk }}" id="exhibition_product_{{ product.pk }}"
+                                       min="0"{% if product.max_quantity %} max="{{ product.max_quantity }}"{% endif %}
+                                       value="{{ product.selected_count|default:0 }}" placeholder="0">
+                            {% endif %}
                         </div>
                     {% endif %}
                     <div class="clearfix"></div>

@@ -1,5 +1,6 @@
 import json
 import logging
+from collections import Counter
 from html import unescape
 from io import BytesIO
 from pathlib import Path
@@ -2953,6 +2954,8 @@ class ExhibitionProductForm(I18nModelForm):
             "active",
             "available_from",
             "available_until",
+            "min_per_order",
+            "max_per_order",
             "require_approval",
             "allow_waitinglist",
             "start_next_variation_on_sellout",
@@ -3040,6 +3043,13 @@ class ExhibitionProductForm(I18nModelForm):
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:
             self.add_error("available_until", _("The end of the sales period must be after its start."))
+        min_per_order = cleaned_data.get("min_per_order")
+        max_per_order = cleaned_data.get("max_per_order")
+        if min_per_order and max_per_order and min_per_order > max_per_order:
+            self.add_error(
+                "max_per_order",
+                _("The maximum number per order can not be lower than the minimum number per order."),
+            )
         drops_booth = cleaned_data.get("purpose") == ExhibitionProductPurpose.SPONSORSHIP and not cleaned_data.get(
             "includes_booth"
         )
@@ -3107,53 +3117,91 @@ class ExhibitionOrderMarkPaidForm(forms.Form):
 
 
 class ExhibitionOrderProductsForm(forms.Form):
-    """The products an organiser books, whether or not they are on public sale."""
-
-    products = forms.ModelMultipleChoiceField(
-        queryset=ExhibitionProduct.objects.none(),
-        widget=forms.CheckboxSelectMultiple,
-        label=_("Products"),
-        required=False,
-    )
-    variations = forms.ModelMultipleChoiceField(
-        queryset=ExhibitionProductVariation.objects.none(),
-        widget=forms.CheckboxSelectMultiple,
-        label=_("Variations"),
-        required=False,
-        help_text=_("For products that have variations, select the variation instead of the product."),
-    )
+    """The products and variations an organiser books, whether or not they are on public sale, with how many."""
 
     def __init__(self, *args, event, **kwargs):
         super().__init__(*args, **kwargs)
         self.event = event
         has_active_variation = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
-        self.fields["products"].queryset = (
+        self.products = list(
             ExhibitionProduct.objects.filter(event=event)
             .annotate(_has_active_variation=Exists(has_active_variation))
             .filter(_has_active_variation=False)
             .in_sales_order()
         )
-        self.fields["products"].label_from_instance = lambda product: (
-            f"{product} ({money_filter(product.price, event.currency)})"
-        )
-        self.fields["variations"].queryset = (
+        self.variations = list(
             ExhibitionProductVariation.objects.filter(product__event=event, active=True)
             .select_related("product")
             .order_by("product__position", "product_id", "position", "id")
         )
-        self.fields["variations"].label_from_instance = lambda variation: (
-            f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})"
+        for product in self.products:
+            self.fields[self.quantity_field_name(product)] = self.quantity_field(
+                f"{product} ({money_filter(product.price, event.currency)})", product
+            )
+        for variation in self.variations:
+            self.fields[self.variation_quantity_field_name(variation)] = self.quantity_field(
+                f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})",
+                variation.product,
+            )
+
+    @staticmethod
+    def quantity_field(label, product):
+        return forms.IntegerField(
+            label=label,
+            min_value=0,
+            max_value=product.effective_max_per_order,
+            required=False,
+            widget=forms.NumberInput(attrs={"placeholder": "0"}),
+        )
+
+    @staticmethod
+    def quantity_field_name(product):
+        return f"quantity_{product.pk}"
+
+    @staticmethod
+    def variation_quantity_field_name(variation):
+        return f"variation_quantity_{variation.pk}"
+
+    @classmethod
+    def is_submitted(cls, data):
+        """Whether ``data`` carries a choice, from the quantity inputs or the chosen products and variations lists."""
+        return (
+            "products" in data
+            or "variations" in data
+            or any(key.startswith(("quantity_", "variation_quantity_")) for key in data)
         )
 
     def clean(self):
-        cleaned = super().clean()
-        products = list(cleaned.get("products") or [])
-        variations = list(cleaned.get("variations") or [])
-        if not products and not variations:
+        cleaned_data = super().clean()
+        chosen = {}
+        getlist = self.data.getlist if hasattr(self.data, "getlist") else lambda _key: []
+        options = [(product, None, "products", self.quantity_field_name(product)) for product in self.products] + [
+            (variation.product, variation, "variations", self.variation_quantity_field_name(variation))
+            for variation in self.variations
+        ]
+        for list_name, objects in (("products", self.products), ("variations", self.variations)):
+            known = {str(obj.pk) for obj in objects}
+            if any(pk not in known for pk in getlist(list_name)):
+                raise ValidationError(_("One of the selected products does not exist."))
+        for product, variation, list_name, field_name in options:
+            obj = variation or product
+            count = getlist(list_name).count(str(obj.pk)) + (cleaned_data.get(field_name) or 0)
+            if count:
+                chosen[(product, variation)] = count
+        if not chosen:
             raise ValidationError(_("Please select at least one product or variation."))
-        cleaned["line_products"] = products + [variation.product for variation in variations]
-        cleaned["line_variations"] = [None] * len(products) + variations
-        return cleaned
+        units_per_product = Counter()
+        for (product, _variation), count in chosen.items():
+            units_per_product[product] += count
+        limit_errors = [
+            str(error) for product, count in units_per_product.items() if (error := product.order_limit_error(count))
+        ]
+        if limit_errors:
+            raise ValidationError(limit_errors)
+        line_items = [item for item, count in chosen.items() for _unit in range(count)]
+        cleaned_data["line_products"] = [product for product, _variation in line_items]
+        cleaned_data["line_variations"] = [variation for _product, variation in line_items]
+        return cleaned_data
 
 
 class ExhibitionOrderPricesForm(forms.Form):

@@ -58,7 +58,7 @@ def assign_automatically(event, *, user=None, force=False):
             gone.add(product.pk)
             continue
         remaining = product.remaining_capacity(count_waitinglist=False)
-        if remaining == 0:
+        if not product.can_cover_smallest_order(remaining):
             gone.add(product.pk)
             continue
         try:

@@ -10,8 +10,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models, transaction
-from django.db.models import Count, F, Max, OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
+from django.db.models import Count, F, Max, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.utils.text import slugify
@@ -1514,6 +1514,11 @@ def get_next_product_position(event):
     return (max_position if max_position is not None else -1) + 1
 
 
+# Upper bound on units of one product per order when the organizer sets no maximum, so a crafted
+# request cannot make the checkout build an unbounded list of order positions.
+MAX_UNITS_PER_PRODUCT = 100
+
+
 class ExhibitionProduct(LoggedModel):
     """An exhibition or sponsorship package the event sells.
 
@@ -1625,6 +1630,26 @@ class ExhibitionProduct(LoggedModel):
             "digital package. Exhibition products always include one."
         ),
     )
+    min_per_order = models.PositiveIntegerField(
+        validators=[MaxValueValidator(MAX_UNITS_PER_PRODUCT)],
+        verbose_name=_("Minimum amount per order"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "This product can only be bought if it is added to the order at least this many times. If you keep "
+            "the field empty or set it to 0, there is no special limit for this product."
+        ),
+    )
+    max_per_order = models.PositiveIntegerField(
+        validators=[MaxValueValidator(MAX_UNITS_PER_PRODUCT)],
+        verbose_name=_("Maximum amount per order"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "This product can only be bought at most this many times within one order. If you keep the field "
+            "empty or set it to 0, there is no special limit for this product."
+        ),
+    )
     require_approval = models.BooleanField(
         default=False,
         db_default=False,
@@ -1708,6 +1733,34 @@ class ExhibitionProduct(LoggedModel):
             used = quota.count_used(count_waitinglist=count_waitinglist)
             remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
+
+    @property
+    def effective_max_per_order(self):
+        """The organizer's maximum per order, never above the platform ceiling."""
+        return min(self.max_per_order or MAX_UNITS_PER_PRODUCT, MAX_UNITS_PER_PRODUCT)
+
+    @property
+    def smallest_order(self):
+        """The fewest units one order can hold, which is also what a waiting-list invite reserves."""
+        return max(self.min_per_order or 1, 1)
+
+    def can_cover_smallest_order(self, remaining):
+        """Whether ``remaining`` places (None for unlimited) are enough for the smallest order."""
+        return remaining is None or remaining >= self.smallest_order
+
+    def order_limit_error(self, count):
+        """Why ``count`` of this product cannot be in one order, or None when the amount is allowed."""
+        if count and count > self.effective_max_per_order:
+            return _("You cannot select more than %(max)s products of the product %(product)s.") % {
+                "max": self.effective_max_per_order,
+                "product": self,
+            }
+        if count and self.min_per_order and count < self.min_per_order:
+            return _("You need to select at least %(min)s products of the product %(product)s.") % {
+                "min": self.min_per_order,
+                "product": self,
+            }
+        return None
 
     def original_price_for_display(self, price, variation=None):
         """Return a cosmetic comparison price only when it is higher than the current price.
@@ -2013,6 +2066,10 @@ class ExhibitionOrderError(Exception):
 
 class ExhibitionQuotaExceeded(ExhibitionOrderError):
     """A quota has no capacity left for the products asked for."""
+
+
+class ExhibitionOrderLimitError(ExhibitionOrderError):
+    """The order breaks a product's minimum or maximum amount per order; the message is shown to the buyer."""
 
 
 def generate_exhibition_order_code(event):
@@ -2617,7 +2674,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
             raise ExhibitionWaitingListException(_("This product is not currently on sale."))
         if self.product.has_variations:
             raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
-        if self.product.remaining_capacity(count_waitinglist=False) == 0:
+        if not self.product.can_cover_smallest_order(self.product.remaining_capacity(count_waitinglist=False)):
             raise ExhibitionWaitingListException(_("This product is currently not available."))
 
         settings_obj = ExhibitorSettings.objects.filter(event=self.event).first()
@@ -2642,7 +2699,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
                 raise ExhibitionWaitingListException(_("This product is not currently on sale."))
             if self.product.has_variations:
                 raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
-            if self.product.remaining_capacity(count_waitinglist=False) == 0:
+            if not self.product.can_cover_smallest_order(self.product.remaining_capacity(count_waitinglist=False)):
                 raise ExhibitionWaitingListException(_("This product is currently not available."))
 
             code = generate_waiting_list_invite_code()
@@ -2689,6 +2746,11 @@ class ExhibitionWaitingListEntry(LoggedModel):
         self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
 
 
+def waiting_list_units():
+    """Places held by waiting-list entries: each one takes its product's smallest possible order."""
+    return Coalesce(Sum(Greatest(Coalesce("product__min_per_order", Value(1)), Value(1))), 0)
+
+
 def waiting_list_capacity_filter():
     """Active invites always count. Uninvited waiters count only while their queue is open."""
     active_invite = Q(
@@ -2724,7 +2786,7 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .filter(waiting_list_capacity_filter())
             .order_by()
             .values("product__quotas")
-            .annotate(count=Count("pk"))
+            .annotate(count=waiting_list_units())
             .values("count")
         )
         # Exclude positions already covered by quota.products so a position matching both links counts once.
@@ -2812,21 +2874,21 @@ class ExhibitionQuota(LoggedModel):
         return used
 
     def count_waitinglist(self):
-        """Unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
+        """Places held by unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
         return (
             ExhibitionWaitingListEntry.objects.filter(product__quotas=self)
             .filter(waiting_list_capacity_filter())
-            .count()
+            .aggregate(units=waiting_list_units())["units"]
         )
 
     def count_active_invites(self):
-        """Active invites that already reserve capacity (like ticket vouchers with block_quota)."""
+        """Places held by active invites (like ticket vouchers with block_quota)."""
         return ExhibitionWaitingListEntry.objects.filter(
             product__quotas=self,
             invite_code__isnull=False,
             invite_redeemed_at__isnull=True,
             invite_valid_until__gt=timezone.now(),
-        ).count()
+        ).aggregate(units=waiting_list_units())["units"]
 
     def matches_item(self, product, variation=None):
         """Whether a product/variation selection consumes a place in this quota."""
@@ -2920,7 +2982,7 @@ def reserve_quota_capacity(items, *, ignore_invite=None):
                 names.append(f"{product} – {variation}" if variation is not None else str(product))
         used = quota.count_used(count_waitinglist=False)
         if ignore_invite and ignore_invite.product_id in quota_product_ids and ignore_invite.has_active_invite:
-            used = max(used - 1, 0)
+            used = max(used - ignore_invite.product.smallest_order, 0)
         if needed and used + needed > quota.size:
             raise ExhibitionQuotaExceeded(f"{', '.join(names)} is sold out.")
 
