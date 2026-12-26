@@ -7,6 +7,7 @@ closes the tab before returning.
 """
 
 import logging
+import re
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from django.utils import timezone
 from eventyay.helpers.stripe_utils import stripe_object_to_dict
 
 from .models import (
+    LOG_ORDER_STRIPE_RECONCILED,
     UNRESOLVED_STRIPE_STATES,
     ExhibitionOrder,
     ExhibitionOrderStateError,
@@ -98,6 +100,20 @@ def stripe_provider_usable(provider, total=None):
     return True
 
 
+def _api_account_identity(config):
+    """Identify the account owning Checkout Sessions without storing a credential."""
+    # With a Connect header, Stripe scopes requests to the explicit account.
+    account = config.get("stripe_account")
+    if not account:
+        try:
+            account = stripe_object_to_dict(stripe.Account.retrieve(**config)).get("id")
+        except stripe.StripeError:
+            raise StripeCheckoutError("Could not verify the configured Stripe account.") from None
+    if not isinstance(account, str) or not account.startswith("acct_") or len(account) > 255:
+        raise StripeCheckoutError("Could not verify the configured Stripe account.")
+    return account
+
+
 def _config_for_attempt(attempt):
     provider = attempt.order.event.get_payment_providers().get(STRIPE_PROVIDER)
     if provider is None:
@@ -110,7 +126,11 @@ def _config_for_attempt(attempt):
         except ImportError:
             raise StripeCheckoutError("Stripe is no longer available.") from None
     config, account, destination, livemode = _provider_config(provider)
-    if (account, destination, livemode) != (attempt.stripe_account, attempt.stripe_destination, attempt.livemode):
+    if (
+        (account, destination, livemode) != (attempt.stripe_account, attempt.stripe_destination, attempt.livemode)
+        or not attempt.stripe_api_account
+        or _api_account_identity(config) != attempt.stripe_api_account
+    ):
         raise StripeCheckoutError("Stripe account or mode changed; reconcile using the original configuration.")
     return config
 
@@ -153,9 +173,9 @@ def _create_remote(attempt, config):
     )
 
 
-def _retrieve_remote(attempt, config):
+def _retrieve_remote(attempt, config, *, session_id=None):
     return stripe_object_to_dict(
-        stripe.checkout.Session.retrieve(attempt.session_id, expand=["payment_intent"], **config)
+        stripe.checkout.Session.retrieve(session_id or attempt.session_id, expand=["payment_intent"], **config)
     )
 
 
@@ -165,14 +185,16 @@ def _review(attempt):
     logger.warning("Exhibition Stripe checkout %s needs reconciliation", attempt.pk)
 
 
-def _inspect_session(order, attempt, session):
-    """Called only with the order row locked, using a response from the Stripe API."""
+def _inspect_session(order, attempt, session, *, expected_session_id=None, user=None):
+    """Apply verified Stripe evidence; return True only for a verified open, unpaid session."""
     attempt.checked_at = timezone.now()
     session_id = session.get("id")
     if (
         not isinstance(session_id, str)
-        or not session_id.startswith("cs_")
+        or not re.fullmatch(r"cs_[A-Za-z0-9_]{1,252}", session_id)
         or (attempt.session_id and attempt.session_id != session_id)
+        or (expected_session_id and expected_session_id != session_id)
+        or ExhibitionStripeCheckout.objects.filter(session_id=session_id).exclude(pk=attempt.pk).exists()
         or session.get("client_reference_id") != str(attempt.token)
         or session.get("metadata") != _metadata(attempt)
         or session.get("mode") != "payment"
@@ -223,13 +245,13 @@ def _inspect_session(order, attempt, session):
         attempt.save(update_fields=["state", "session_id", "payment_intent", "checked_at"])
         try:
             with transaction.atomic():
-                order.mark_paid(provider=STRIPE_PROVIDER, reference=intent_id)
+                order.mark_paid(provider=STRIPE_PROVIDER, reference=intent_id, user=user)
         except (ExhibitionOrderStateError, ExhibitionQuotaExceeded):
             _review(attempt)
         else:
             from .orders import send_order_email
 
-            send_order_email(order)
+            send_order_email(order, user=user)
         return
     if session.get("status") == "expired" and session.get("payment_status") == "unpaid":
         attempt.state = State.EXPIRED
@@ -237,10 +259,13 @@ def _inspect_session(order, attempt, session):
         _review(attempt)
         return
     attempt.save(update_fields=["state", "session_id", "checked_at"])
+    return session.get("status") == "open"
 
 
-def _locked_checkout(attempt_id, *, cancel=False):
-    """Retrieve/create idempotently, reconcile, and optionally expire the session."""
+def _locked_checkout(attempt_id, *, cancel=False, review_user=None, review_session_id=""):
+    """Serialize remote effects and local transitions for this one order."""
+    # Keep the lock through create/expire and verification: state rechecks
+    # alone cannot undo a remotely executed side effect from a competing worker.
     with transaction.atomic():
         snapshot = ExhibitionStripeCheckout.objects.get(pk=attempt_id)
         order = (
@@ -248,12 +273,47 @@ def _locked_checkout(attempt_id, *, cancel=False):
         )
         attempt = ExhibitionStripeCheckout.objects.get(pk=attempt_id)
         attempt.order = order
-        if attempt.state != State.OPEN:
+        old_state = attempt.state
+        if old_state == State.REVIEW and review_user is None:
             return attempt, None
-        attempt.checked_at = timezone.now()
-        attempt.save(update_fields=["checked_at"])
-        try:
-            config = _config_for_attempt(attempt)
+        if old_state not in UNRESOLVED_STRIPE_STATES:
+            return attempt, None
+        result = _process_locked_checkout(
+            order, attempt, cancel=cancel, review_user=review_user, review_session_id=review_session_id
+        )
+        if review_user is not None:
+            order.log_action(
+                LOG_ORDER_STRIPE_RECONCILED,
+                data={
+                    "attempt": str(attempt.token),
+                    "from": old_state,
+                    "to": attempt.state,
+                    "session_id": attempt.session_id or "",
+                    "payment_intent": attempt.payment_intent,
+                },
+                user=review_user,
+            )
+        return result
+
+
+def _process_locked_checkout(order, attempt, *, cancel, review_user, review_session_id):
+    previously_checked = attempt.checked_at is not None
+    attempt.checked_at = timezone.now()
+    attempt.save(update_fields=["checked_at"])
+    reviewing = attempt.state == State.REVIEW
+    try:
+        config = _config_for_attempt(attempt)
+        if reviewing:
+            # Only an organizer may recover a quarantined attempt. A missing
+            # session ID can be supplied from Stripe's dashboard, but is not
+            # persisted or used to expire anything until Stripe verifies every
+            # binding to this exact attempt. Never create while in REVIEW.
+            candidate = attempt.session_id or review_session_id
+            if not candidate or not re.fullmatch(r"cs_[A-Za-z0-9_]{1,252}", candidate):
+                return attempt, None
+            session = _retrieve_remote(attempt, config, session_id=candidate)
+            verified_open = _inspect_session(order, attempt, session, expected_session_id=candidate, user=review_user)
+        else:
             if not attempt.session_id:
                 # Stripe retains idempotency keys for at least 24 hours. Never
                 # re-create an unknown session after that window.
@@ -261,33 +321,36 @@ def _locked_checkout(attempt_id, *, cancel=False):
                     _review(attempt)
                     return attempt, None
                 session = _create_remote(attempt, config)
-                _inspect_session(order, attempt, session)
+                _inspect_session(order, attempt, session, user=review_user)
                 if attempt.state != State.OPEN:
                     return attempt, None
             session = _retrieve_remote(attempt, config)
-            _inspect_session(order, attempt, session)
-            if cancel and attempt.state == State.OPEN and session.get("status") == "open":
-                try:
-                    stripe.checkout.Session.expire(attempt.session_id, **config)
-                except stripe.StripeError:
-                    # Completion may have won the race to expire; query Stripe
-                    # again rather than assuming that no funds were collected.
-                    pass
-                session = _retrieve_remote(attempt, config)
-                _inspect_session(order, attempt, session)
-        except stripe.InvalidRequestError:
-            # On creation, Stripe's validation error means no checkout was
-            # created. Never classify an existing session as unpaid on failure.
-            if not attempt.session_id:
+            verified_open = _inspect_session(order, attempt, session, user=review_user)
+        if cancel and verified_open:
+            try:
+                stripe.checkout.Session.expire(attempt.session_id, **config)
+            except stripe.StripeError:
+                # Completion may have won the race to expire; query Stripe
+                # again rather than assuming that no funds were collected.
+                pass
+            session = _retrieve_remote(attempt, config)
+            _inspect_session(order, attempt, session, user=review_user)
+    except stripe.InvalidRequestError:
+        # On a new create, Stripe's validation error means no checkout was
+        # created. Never classify a reviewed or existing session as unpaid.
+        if not reviewing and not attempt.session_id:
+            if previously_checked:
+                _review(attempt)
+            else:
                 attempt.state = State.FAILED
                 attempt.save(update_fields=["state", "checked_at"])
-            return attempt, None
-        except (stripe.StripeError, StripeCheckoutError):
-            # A transport failure can hide a successful create/charge. Retain
-            # the attempt and its stable key; do not allow a second payment.
-            logger.warning("Stripe API unavailable for Exhibition checkout %s", attempt.pk)
-            return attempt, None
-        return attempt, session.get("url") if attempt.state == State.OPEN and session.get("status") == "open" else None
+        return attempt, None
+    except (stripe.StripeError, StripeCheckoutError):
+        # A transport failure can hide a successful create/charge. Retain
+        # the attempt and its stable key; do not allow a second payment.
+        logger.warning("Stripe API unavailable for Exhibition checkout %s", attempt.pk)
+        return attempt, None
+    return attempt, session.get("url") if attempt.state == State.OPEN and session.get("status") == "open" else None
 
 
 def start_checkout(order, success_url, cancel_url):
@@ -307,12 +370,14 @@ def start_checkout(order, success_url, cancel_url):
             raise StripeCheckoutError("This order cannot be paid by Stripe.")
         attempt = current.stripe_checkouts.filter(state__in=UNRESOLVED_STRIPE_STATES).first()
         if attempt is None:
-            _config, account, destination, livemode = _provider_config(provider)
+            config, account, destination, livemode = _provider_config(provider)
+            api_account = _api_account_identity(config)
             attempt = current.stripe_checkouts.create(
                 amount_minor=amount_in_minor_units(current.total, current.currency),
                 currency=current.currency,
                 stripe_account=account,
                 stripe_destination=destination,
+                stripe_api_account=api_account,
                 livemode=livemode,
                 success_url=success_url,
                 cancel_url=cancel_url,
@@ -330,10 +395,11 @@ def start_checkout(order, success_url, cancel_url):
     return url
 
 
-def reconcile_order_checkout(order, *, cancel=False):
-    attempt = order.stripe_checkouts.filter(state=State.OPEN).first()
+def reconcile_order_checkout(order, *, cancel=False, review_user=None, review_session_id=""):
+    states = UNRESOLVED_STRIPE_STATES if review_user is not None else (State.OPEN,)
+    attempt = order.stripe_checkouts.filter(state__in=states).first()
     if attempt is not None:
-        _locked_checkout(attempt.pk, cancel=cancel)
+        _locked_checkout(attempt.pk, cancel=cancel, review_user=review_user, review_session_id=review_session_id)
     order.refresh_from_db()
 
 

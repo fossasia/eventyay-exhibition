@@ -148,7 +148,7 @@ Exhibition orders can be paid by **Manual payment** or **Credit card via
 Stripe**. Enable and configure them under the event's Tickets payment
 settings, including the Stripe card method (and connected account, if
 applicable). Exhibition uses the same provider credentials and test/live
-mode. Its orders, totals, payment history and stored currency are independent
+mode; no second Stripe connection or setup is needed. Its orders, totals, payment history and stored currency are independent
 from ticket orders. If no supported enabled payment method is usable, the
 products page shows a warning.
 
@@ -168,9 +168,17 @@ is unpaid and expired before releasing the payment attempt or allowing
 another method, manual payment, cancellation or order expiration. If payment
 completes during expiration, it is recorded instead. If the Stripe account
 or mode changed or the charge does not match the stored order, restore the
-original Stripe configuration or review the listed Stripe references before
-accepting another payment. An ambiguous connection failure is retried with
-the same Stripe idempotency key, not a second checkout.
+original Stripe configuration. Each attempt binds the authenticated Stripe
+account, including standalone credentials; key rotation within the same
+account can be verified. On the order detail page, an organizer with order
+change permission can re-check the original session even when a checkout
+requires review. If its ID is missing, enter the original Checkout Session
+ID from the existing Stripe account, not a newly created session. Stripe
+must verify the attempt identity, account, amount, currency and payment
+status before recording payment or closing the unpaid session; otherwise
+the order remains blocked. The organizer action is recorded in the event
+log. An ambiguous connection failure is retried with the same Stripe
+idempotency key within its safe window, not a second checkout.
 
 Only Stripe's card method is supported. Exhibition does not yet implement
 ticket cart unlock codes, ticket-specific country restrictions or

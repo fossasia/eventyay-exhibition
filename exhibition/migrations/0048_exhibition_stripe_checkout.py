@@ -24,6 +24,7 @@ class Migration(migrations.Migration):
                 ('currency', models.CharField(max_length=10)),
                 ('stripe_account', models.CharField(blank=True, default='', max_length=255)),
                 ('stripe_destination', models.CharField(blank=True, default='', max_length=255)),
+                ('stripe_api_account', models.CharField(max_length=255)),
                 ('livemode', models.BooleanField()),
                 ('success_url', models.URLField(max_length=2048)),
                 ('cancel_url', models.URLField(max_length=2048)),

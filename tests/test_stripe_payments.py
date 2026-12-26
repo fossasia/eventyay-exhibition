@@ -10,10 +10,11 @@ from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django_scopes import scopes_disabled
-from eventyay.base.models import Order, User
+from eventyay.base.models import LogEntry, Order, User
 
 from exhibition import mail
 from exhibition.models import (
+    LOG_ORDER_STRIPE_RECONCILED,
     ExhibitionEmailQueue,
     ExhibitionOrder,
     ExhibitionOrderStateError,
@@ -62,9 +63,15 @@ class StripeMock:
         self.sessions = {}
         self.by_key = {}
         self.calls = []
+        self.retrieves = []
+        self.expirations = []
+        self.accounts = {}
         self.fail_after_create = False
         self.reject_create = False
         self.complete_on_expire = False
+
+    def account(self, **params):
+        return {"id": self.accounts.get(params["api_key"], "acct_original")}
 
     def create(self, **params):
         self.calls.append(params)
@@ -96,6 +103,9 @@ class StripeMock:
 
     def retrieve(self, session_id, **params):
         assert params["api_key"].startswith("sk_test_")
+        self.retrieves.append(session_id)
+        if session_id not in self.sessions:
+            raise stripe.InvalidRequestError("Synthetic missing session", "id")
         return deepcopy(self.sessions[session_id])
 
     def succeed(self, session_id):
@@ -115,6 +125,7 @@ class StripeMock:
         )
 
     def expire(self, session_id, **params):
+        self.expirations.append(session_id)
         if self.complete_on_expire:
             self.succeed(session_id)
             raise stripe.InvalidRequestError("Checkout session is already complete", "id")
@@ -131,6 +142,7 @@ def stripe_api(monkeypatch):
         pytest.fail("An unexpected real Stripe API request was attempted")
 
     monkeypatch.setattr(_APIRequestor, "request", forbid_network)
+    monkeypatch.setattr(stripe.Account, "retrieve", api.account)
     monkeypatch.setattr(stripe.checkout.Session, "create", api.create)
     monkeypatch.setattr(stripe.checkout.Session, "retrieve", api.retrieve)
     monkeypatch.setattr(stripe.checkout.Session, "expire", api.expire)
@@ -254,6 +266,7 @@ def test_rejected_creation_allows_manual_retry(stripe_event, stripe_api):
     assert order.payment_provider == "manual"
 
 
+@override_settings(SITE_URL="https://testserver")
 @pytest.mark.parametrize("field,value", [("amount_total", 1), ("currency", "usd"), ("livemode", True)])
 def test_mismatched_api_session_never_marks_order_paid(stripe_event, stripe_api, field, value):
     order = make_order(stripe_event)
@@ -265,6 +278,144 @@ def test_mismatched_api_session_never_marks_order_paid(stripe_event, stripe_api,
     attempt.refresh_from_db()
     assert order.status == ExhibitionOrderStatus.PENDING
     assert attempt.state == State.REVIEW
+    assert order.has_unresolved_stripe_checkout
+    with pytest.raises(ExhibitionOrderStateError):
+        order.mark_paid(provider="manual")
+    with pytest.raises(ExhibitionOrderStateError):
+        order.cancel()
+    organizer = organizer_user(stripe_event)
+    client = Client()
+    client.force_login(organizer)
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    # The still-invalid response must not release the hold.
+    assert client.post(endpoint).status_code == 302
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW
+    assert not stripe_api.expirations
+    # Correct the Stripe response without creating a second Checkout Session.
+    stripe_api.sessions[attempt.session_id][field] = {
+        "amount_total": attempt.amount_minor,
+        "currency": attempt.currency.lower(),
+        "livemode": attempt.livemode,
+    }[field]
+    client.get(order_url(order, "shop.order.stripe.return"))
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW  # Buyer cannot recover REVIEW.
+    assert client.post(endpoint).status_code == 302
+    attempt.refresh_from_db()
+    order.refresh_from_db()
+    assert attempt.state == State.PAID
+    assert order.status == ExhibitionOrderStatus.PAID
+    assert order.payment_reference == "pi_cs_test_1"
+    assert order.stripe_checkouts.count() == 1
+    assert len(stripe_api.calls) == 1
+    assert (
+        LogEntry.objects.filter(action_type=LOG_ORDER_STRIPE_RECONCILED, object_id=order.pk, user=organizer).count()
+        == 2
+    )
+    recovery = LogEntry.objects.filter(action_type=LOG_ORDER_STRIPE_RECONCILED, object_id=order.pk).latest("datetime")
+    assert recovery.parsed_data["from"] == State.REVIEW
+    assert recovery.parsed_data["to"] == State.PAID
+    assert recovery.parsed_data["session_id"] == attempt.session_id
+
+
+def organizer_user(event):
+    with scopes_disabled():
+        user = User.objects.create_user(email="reconciler@example.invalid", password="secret", fullname="Organizer")
+        team = event.organizer.teams.create(name="Reconcile", all_events=True, can_change_event_settings=True)
+        team.members.add(user)
+    return user
+
+
+@override_settings(SITE_URL="https://testserver")
+def test_unknown_review_recovers_verified_original_only(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.fail_after_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt = order.stripe_checkouts.get()
+    assert attempt.session_id is None
+    # Simulate an unknown original session beyond Stripe's idempotency window.
+    attempt.created = timezone.now() - timedelta(hours=24)
+    attempt.save(update_fields=["created"])
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW
+    client = Client()
+    client.force_login(organizer_user(stripe_event))
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    detail = client.get(url(stripe_event, "orders.detail", code=order.code))
+    assert 'name="stripe_session_id"' in detail.content.decode()
+    correct = stripe_api.by_key[stripe_api.calls[0]["idempotency_key"]]
+    foreign = "cs_test_other"
+    stripe_api.sessions[foreign] = deepcopy(stripe_api.sessions[correct])
+    stripe_api.sessions[foreign].update(id=foreign, client_reference_id="another-attempt")
+    # Neither a buyer-provided reference nor an invalid organizer reference
+    # is proof of non-payment or allows another charge.
+    public = Client()
+    assert public.post(order_url(order, "shop.order.stripe.cancel"), {"stripe_session_id": correct}).status_code == 302
+    with scopes_disabled():
+        viewer = User.objects.create_user(email="readonly@example.invalid", password="secret", fullname="Viewer")
+        team = stripe_event.organizer.teams.create(name="Read-only", all_events=True, can_view_orders=True)
+        team.members.add(viewer)
+    public.force_login(viewer)
+    assert public.post(endpoint, {"stripe_session_id": correct}).status_code in (302, 403, 404)
+    assert len(stripe_api.retrieves) == 0
+    for candidate in ("cs_test_nonexistent", foreign, "not-a-session"):
+        assert client.post(endpoint, {"stripe_session_id": candidate}).status_code == 302
+        attempt.refresh_from_db()
+        assert attempt.state == State.REVIEW
+        assert attempt.session_id is None
+        assert not stripe_api.expirations
+    # The original session is verified, explicitly closed, and verified again.
+    assert client.post(endpoint, {"stripe_session_id": correct}).status_code == 302
+    attempt.refresh_from_db()
+    assert attempt.state == State.EXPIRED
+    assert attempt.session_id == correct
+    assert stripe_api.expirations == [correct]
+    assert len(stripe_api.calls) == 1
+    order.refresh_from_db()
+    assert not order.has_unresolved_stripe_checkout
+    order.change_payment_provider("manual")
+
+
+def test_unknown_attempt_cannot_retry_under_different_account(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.fail_after_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt = order.stripe_checkouts.get()
+    assert attempt.stripe_api_account == "acct_original"
+    assert attempt.session_id is None
+    different_key = "sk_test_different_account_not_a_real_key"
+    stripe_api.accounts[different_key] = "acct_different"
+    stripe_event.settings.set("payment_stripe_secret_key", different_key)
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    attempt.refresh_from_db()
+    assert attempt.session_id is None
+    assert order.has_unresolved_stripe_checkout
+    assert len(stripe_api.calls) == 1
+    assert not stripe_api.retrieves
+    # A legitimately rotated key on the same account is safe; no reconnect.
+    stripe_event.settings.set("payment_stripe_secret_key", "sk_test_rotated_original_not_a_real_key")
+    assert start(order) == "https://checkout.stripe.com/pay/cs_test_1"
+    assert len(stripe_api.calls) == 2
+    assert stripe_api.calls[0]["idempotency_key"] == stripe_api.calls[1]["idempotency_key"]
+    assert len(stripe_api.by_key) == 1
+    assert order.stripe_checkouts.count() == 1
+
+
+def test_invalid_retry_after_ambiguous_creation_keeps_hold(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.fail_after_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    stripe_api.reject_create = True
+    with pytest.raises(StripeCheckoutError):
+        start(order)
+    assert order.stripe_checkouts.get().state == State.REVIEW
     assert order.has_unresolved_stripe_checkout
 
 
@@ -284,6 +435,7 @@ def test_snapshot_currency_and_connected_account(stripe_event, stripe_api):
     assert call["line_items"][0]["price_data"]["unit_amount"] == 150
     attempt = order.stripe_checkouts.get()
     assert attempt.stripe_account == "acct_test"
+    assert attempt.stripe_api_account == "acct_test"
 
 
 def test_approval_required_until_organizer_approves(stripe_event, stripe_api):

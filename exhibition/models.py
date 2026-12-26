@@ -839,6 +839,7 @@ LOG_ORDER_PAID = f"{LOG_PREFIX}.order.paid"
 LOG_ORDER_CANCELLED = f"{LOG_PREFIX}.order.cancelled"
 LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
+LOG_ORDER_STRIPE_RECONCILED = f"{LOG_PREFIX}.order.stripe_reconciled"
 LOG_ORDER_APPROVED = f"{LOG_PREFIX}.order.approved"
 LOG_ORDER_DENIED = f"{LOG_PREFIX}.order.denied"
 LOG_WAITINGLIST_INVITE = f"{LOG_PREFIX}.waitinglist.invite"
@@ -2359,6 +2360,7 @@ class ExhibitionStripeCheckout(models.Model):
     currency = models.CharField(max_length=10)
     stripe_account = models.CharField(max_length=255, blank=True, default="")
     stripe_destination = models.CharField(max_length=255, blank=True, default="")
+    stripe_api_account = models.CharField(max_length=255)
     livemode = models.BooleanField()
     success_url = models.URLField(max_length=2048)
     cancel_url = models.URLField(max_length=2048)

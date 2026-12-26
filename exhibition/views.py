@@ -137,6 +137,7 @@ from .models import (
     ExhibitionQuotaExceeded,
     ExhibitionRequest,
     ExhibitionRequestState,
+    ExhibitionStripeCheckoutState,
     ExhibitorDevice,
     ExhibitorInfo,
     ExhibitorSettings,
@@ -2670,6 +2671,9 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
             .prefetch_related("options")
             .order_by("question__position", "question_id")
         )
+        context["stripe_review_attempt"] = self.order.stripe_checkouts.filter(
+            state=ExhibitionStripeCheckoutState.REVIEW
+        ).first()
         context["buyer_url"] = order_public_url(self.order)
         return context
 
@@ -2850,7 +2854,12 @@ class ExhibitionOrderStripeCancelView(ExhibitionOrderActionMixin, View):
     def post(self, request, *args, **kwargs):
         from .stripe_payments import reconcile_order_checkout
 
-        reconcile_order_checkout(self.order, cancel=True)
+        reconcile_order_checkout(
+            self.order,
+            cancel=True,
+            review_user=request.user,
+            review_session_id=request.POST.get("stripe_session_id", "").strip(),
+        )
         if self.order.has_unresolved_stripe_checkout:
             messages.warning(request, _("Stripe payment is not closed yet. Check the Stripe payment status."))
         elif self.order.status == ExhibitionOrderStatus.PAID:
