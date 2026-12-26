@@ -488,6 +488,13 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
         help_text=_("Number of hours a waiting-list invite stays valid after it is sent (at least one hour)."),
     )
 
+    def save(self, *args, **kwargs):
+        initialize_currency = self._state.adding
+        result = super().save(*args, **kwargs)
+        if initialize_currency:
+            get_exhibition_currency(self.event, initialize=True)
+        return result
+
     @property
     def visible_layout_url(self):
         return self.layout_image.url if self.layout_image else ""
@@ -575,6 +582,42 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
 
     class Meta:
         unique_together = ("event",)
+
+
+class ExhibitionCurrency(models.Model):
+    """An event's Exhibition currency, independent from Tickets and other settings."""
+
+    event = models.OneToOneField(Event, on_delete=models.CASCADE, related_name="exhibition_currency_setting")
+    currency = models.CharField(
+        max_length=10,
+        choices=Event.CURRENCY_CHOICES,
+        default="",
+        verbose_name=_("Exhibition currency"),
+        help_text=_("Currency for exhibition prices and new orders. Existing orders keep their own currency."),
+    )
+
+    def save(self, *args, **kwargs):
+        if not self.currency:
+            self.currency = self.event.currency
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"currency"}
+        return super().save(*args, **kwargs)
+
+
+def get_exhibition_currency_setting(event):
+    """Initialize the event's persistent Exhibition currency at first use."""
+    return ExhibitionCurrency.objects.get_or_create(event=event, defaults={"currency": event.currency})[0]
+
+
+def get_exhibition_currency(event, *, initialize=False):
+    """Return the Exhibition currency; snapshot it when commerce is first set up.
+
+    An untouched event has no Exhibition configuration yet, so it defaults to
+    the Tickets currency. Reads do not create settings on unrelated events.
+    """
+    if initialize:
+        return get_exhibition_currency_setting(event).currency
+    return ExhibitionCurrency.objects.filter(event=event).values_list("currency", flat=True).first() or event.currency
 
 
 class SponsorGroup(VoucherDefaultsMixin, LoggedModel):
@@ -1786,10 +1829,11 @@ class ExhibitionProduct(LoggedModel):
             return max(base_price, self.free_price_min)
         return base_price
 
-    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
+    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None, currency=None):
         """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
         if not self.free_price:
             return variation.display_price if variation is not None else self.price
+        currency = currency or get_exhibition_currency(self.event)
         if custom_price is None or custom_price == "":
             custom_price = self._effective_min_price(variation)
         if not isinstance(custom_price, Decimal):
@@ -1802,7 +1846,6 @@ class ExhibitionProduct(LoggedModel):
         if custom_price > self.MAX_FREE_PRICE:
             raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
 
-        currency = self.event.currency
         effective_min = self._effective_min_price(variation)
         effective_max = self.free_price_max
         if validate_bounds:
@@ -1842,8 +1885,10 @@ class ExhibitionProduct(LoggedModel):
 
     def save(self, *args, **kwargs):
         """Saving settles the booth rule, so no caller can store another answer."""
-        if self._state.adding and not self.position:
-            self.position = get_next_product_position(self.event)
+        if self._state.adding:
+            get_exhibition_currency(self.event, initialize=True)
+            if not self.position:
+                self.position = get_next_product_position(self.event)
         if self.is_exhibition and not self.includes_booth:
             self.includes_booth = True
             update_fields = kwargs.get("update_fields")
@@ -2148,7 +2193,7 @@ class ExhibitionOrder(LoggedModel):
     def save(self, *args, **kwargs):
         if self._state.adding:
             self.code = self.code or generate_exhibition_order_code(self.event)
-            self.currency = self.currency or self.event.currency
+            self.currency = self.currency or get_exhibition_currency(self.event, initialize=True)
         return super().save(*args, **kwargs)
 
     def nested_positions(self):

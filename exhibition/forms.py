@@ -93,6 +93,7 @@ from .models import (
     ExhibitorSettings,
     ExhibitorSocialLink,
     SponsorGroup,
+    get_exhibition_currency,
     get_next_sponsor_group_level,
     order_questions_for,
 )
@@ -2876,8 +2877,9 @@ class ExhibitionProductVariationForm(I18nModelForm):
             kwargs["event"] = event
         super().__init__(*args, **kwargs)
         if self.event:
-            change_decimal_field(self.fields["price"], self.event.currency)
-            change_decimal_field(self.fields["original_price"], self.event.currency)
+            currency = get_exhibition_currency(self.event)
+            change_decimal_field(self.fields["price"], currency)
+            change_decimal_field(self.fields["original_price"], currency)
             self.fields["available_until"].help_text = _(
                 "After this time the variation can no longer be bought. Event time zone (%(tz)s)."
             ) % {"tz": self.event.settings.timezone}
@@ -3074,10 +3076,11 @@ class ExhibitionProductForm(I18nModelForm):
         self.fields["picture"].max_size = django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]
         self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
         self.fields["picture"].widget.attrs["data-event-settings-image-tools"] = "enabled"
-        change_decimal_field(self.fields["price"], self.event.currency)
-        change_decimal_field(self.fields["free_price_min"], self.event.currency)
-        change_decimal_field(self.fields["free_price_max"], self.event.currency)
-        change_decimal_field(self.fields["original_price"], self.event.currency)
+        currency = get_exhibition_currency(self.event)
+        change_decimal_field(self.fields["price"], currency)
+        change_decimal_field(self.fields["free_price_min"], currency)
+        change_decimal_field(self.fields["free_price_max"], currency)
+        change_decimal_field(self.fields["original_price"], currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -3234,8 +3237,9 @@ class ExhibitionOrderProductsForm(forms.Form):
             .filter(_has_active_variation=False)
             .in_sales_order()
         )
+        currency = get_exhibition_currency(event)
         self.fields["products"].label_from_instance = lambda product: (
-            f"{product} ({money_filter(product.price, event.currency)})"
+            f"{product} ({money_filter(product.price, currency)})"
         )
         self.fields["variations"].queryset = (
             ExhibitionProductVariation.objects.filter(product__event=event, active=True)
@@ -3243,7 +3247,7 @@ class ExhibitionOrderProductsForm(forms.Form):
             .order_by("product__position", "product_id", "position", "id")
         )
         self.fields["variations"].label_from_instance = lambda variation: (
-            f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})"
+            f"{variation.product} – {variation} ({money_filter(variation.display_price, currency)})"
         )
 
     def clean(self):
@@ -3260,8 +3264,12 @@ class ExhibitionOrderProductsForm(forms.Form):
 class ExhibitionOrderPricesForm(forms.Form):
     """Organisers may override the price of a free-price product without public bounds."""
 
+    currency = forms.CharField(widget=forms.HiddenInput, required=False)
+
     def __init__(self, *args, event, line_items, **kwargs):
         super().__init__(*args, **kwargs)
+        self.current_currency = get_exhibition_currency(event)
+        self.fields["currency"].initial = self.current_currency
         self.price_keys = []
         for product, variation in line_items:
             key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
@@ -3276,7 +3284,13 @@ class ExhibitionOrderPricesForm(forms.Form):
                     required=False,
                     initial=variation.display_price if variation else product.price,
                 )
-                change_decimal_field(self.fields[key], event.currency)
+                change_decimal_field(self.fields[key], self.current_currency)
+
+    def clean_currency(self):
+        currency = self.cleaned_data["currency"]
+        if currency and currency != self.current_currency:
+            raise ValidationError(_("The exhibition currency has changed. Please review your selection."))
+        return self.current_currency
 
     @property
     def prices(self):

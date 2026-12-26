@@ -3,6 +3,7 @@
 {% load thumb %}
 {% load rich_text %}
 {% load presale_locale %}
+<input type="hidden" name="currency" value="{{ exhibition_currency }}">
 {% for category, products in products_by_category %}
     <section aria-labelledby="exhibition-category-{% if category %}{{ category.pk }}{% else %}none{% endif %}"{% if category.description %} aria-describedby="exhibition-category-info-{{ category.pk }}"{% endif %}>
         {% if category %}
@@ -75,11 +76,11 @@
                         {% if not event.settings.show_variations_expanded %}
                         <div class="col-md-2 col-xs-6 price">
                             {% if product.min_price != product.max_price %}
-                                {{ product.min_price|money:event.currency }} – {{ product.max_price|money:event.currency }}
+                                {{ product.min_price|money:exhibition_currency }} – {{ product.max_price|money:exhibition_currency }}
                             {% elif not product.min_price and not product.max_price %}
                                 {% trans "FREE" context "price" %}
                             {% else %}
-                                {{ product.min_price|money:event.currency }}
+                                {{ product.min_price|money:exhibition_currency }}
                             {% endif %}
                         </div>
                         <div class="col-md-2 col-xs-6 availability-box variation-toggle-box">
@@ -142,7 +143,7 @@
                                 <div class="col-md-2 col-xs-6 price">
                                     <span class="variation-price-inline">
                                     {% if variation.display_original_price and variation.sales_state != "upcoming" %}
-                                        <del>{{ variation.display_original_price|money:event.currency }}</del>
+                                        <del>{{ variation.display_original_price|money:exhibition_currency }}</del>
                                         <ins>
                                     {% endif %}
                                     {% if product.free_price and variation.sales_state == "active" %}
@@ -150,17 +151,17 @@
                                             <label class="sr-only" for="price-exhibition-variation-{{ variation.pk }}">
                                                 {% blocktrans trimmed with variation=variation.value|event_localize %}Modify price for {{ variation }}{% endblocktrans %}
                                             </label>
-                                            <span class="input-group-addon">{{ event.currency }}</span>
+                                            <span class="input-group-addon">{{ exhibition_currency }}</span>
                                             <input type="number" class="form-control input-product-price" placeholder="0"
                                                    id="price-exhibition-variation-{{ variation.pk }}"
-                                                   min="{{ variation.effective_min_price|money_numberfield:event.currency }}"
+                                                   min="{{ variation.effective_min_price|money_numberfield:exhibition_currency }}"
                                                    name="price_{{ product.pk }}_{{ variation.pk }}"
                                                    title="{% blocktrans trimmed with variation=variation.value|event_localize %}Modify price for {{ variation }}{% endblocktrans %}"
                                                    step="any"
-                                                   value="{{ variation.initial_price|default_if_none:variation.effective_min_price|money_numberfield:event.currency }}">
+                                                   value="{{ variation.initial_price|default_if_none:variation.effective_min_price|money_numberfield:exhibition_currency }}">
                                         </div>
                                     {% elif variation.display_price %}
-                                        {{ variation.display_price|money:event.currency }}
+                                        {{ variation.display_price|money:exhibition_currency }}
                                     {% else %}
                                         {% trans "FREE" context "price" %}
                                     {% endif %}
@@ -245,7 +246,7 @@
                     </div>
                     <div class="col-md-2 col-xs-6 price">
                         {% if product.display_original_price %}
-                            <del>{{ product.display_original_price|money:event.currency }}</del>
+                            <del>{{ product.display_original_price|money:exhibition_currency }}</del>
                             <ins>
                         {% endif %}
                         {% if product.free_price %}
@@ -253,18 +254,18 @@
                                 <label class="sr-only" for="price-exhibition-product-{{ product.pk }}">
                                     {% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}
                                 </label>
-                                <span class="input-group-addon">{{ event.currency }}</span>
+                                <span class="input-group-addon">{{ exhibition_currency }}</span>
                                 <input type="number" class="form-control input-product-price" placeholder="0"
                                        id="price-exhibition-product-{{ product.pk }}"
                                        {% if product.sold_out %}disabled{% endif %}
-                                       min="{{ product.effective_min_price|money_numberfield:event.currency }}"
+                                       min="{{ product.effective_min_price|money_numberfield:exhibition_currency }}"
                                        name="price_{{ product.pk }}"
                                        title="{% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}"
                                        step="any"
-                                       value="{{ product.initial_price|default_if_none:product.effective_min_price|money_numberfield:event.currency }}">
+                                       value="{{ product.initial_price|default_if_none:product.effective_min_price|money_numberfield:exhibition_currency }}">
                             </div>
                         {% elif product.price %}
-                            {{ product.price|money:event.currency }}
+                            {{ product.price|money:exhibition_currency }}
                         {% else %}
                             {% trans "FREE" context "price" %}
                         {% endif %}

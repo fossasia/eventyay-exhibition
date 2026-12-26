@@ -2,7 +2,9 @@ import datetime as dt
 
 import pytest
 from bs4 import BeautifulSoup
+from django.db import connection
 from django.test import Client, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
@@ -12,14 +14,17 @@ from eventyay.base.models.event import EventMetaProperty, EventMetaValue
 
 from exhibition.forms import ExhibitionGeneralSettingsForm
 from exhibition.models import (
+    ExhibitionCurrency,
     ExhibitionOrderError,
     ExhibitionProduct,
     ExhibitionQuota,
     ExhibitorSettings,
     exhibition_general_settings,
+    get_exhibition_currency,
     waiting_list_sales_open,
 )
 from exhibition.orders import place_exhibition_order
+from exhibition.shop import checkout_session_key
 
 
 def url(event, name, **kwargs):
@@ -86,9 +91,12 @@ def test_general_tab_saves_basics_and_separate_metadata(client, exhibition_event
         .find_parent("form")
     )
     assert len(form.select('button[type="submit"]')) == 1
+    assert len(form.select('select[name="currency"]')) == 1
+    assert "Exhibition currently uses the event currency" not in html
     data = {
         "action": "save_general_settings",
         "tab": "general",
+        "currency": "JPY" if event.currency != "JPY" else "USD",
         "sales_channels": ["web"],
         "presale_start_0": "2027-02-01",
         "presale_start_1": "10:00",
@@ -104,6 +112,8 @@ def test_general_tab_saves_basics_and_separate_metadata(client, exhibition_event
     with scopes_disabled():
         obj.refresh_from_db()
         event.refresh_from_db()
+        assert get_exhibition_currency(event) == data["currency"]
+        assert ExhibitionCurrency.objects.get(event=event).currency == data["currency"]
         assert obj.sales_channels == ["web"]
         assert obj.presale_start == dt.datetime(2027, 2, 1, 10, tzinfo=dt.UTC)
         assert obj.presale_end == dt.datetime(2027, 2, 2, 12, tzinfo=dt.UTC)
@@ -266,3 +276,126 @@ def test_waiting_list_obeys_exhibition_sales_period(exhibition_event):
         obj.save()
         assert waiting_list_sales_open(event)
     assert buyer.get(url(event, "waitinglist") + f"?product={product.pk}").status_code == 200
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_general_currency_and_basics_save_atomically(client, exhibition_event, settings):
+    event = exhibition_event
+    login(client, event, settings)
+    with scopes_disabled():
+        event.currency = "EUR"
+        event.save(update_fields=["currency"])
+        obj = ExhibitorSettings.objects.create(event=event)
+        currency = ExhibitionCurrency.objects.get(event=event)
+        assert currency.currency == "EUR"
+    general_url = url(event, "settings.general")
+    payload = {"action": "save_general_settings", "tab": "general", "sales_channels": ["web"], "currency": "USD"}
+    response = client.post(general_url, {**payload, "currency": "INVALID"}, secure=True)
+    assert response.status_code == 200
+    assert "currency" in response.context["currency_form"].errors
+    with scopes_disabled():
+        obj.refresh_from_db()
+        currency.refresh_from_db()
+        assert not obj.general_settings_configured
+        assert currency.currency == "EUR"
+    response = client.post(general_url, {**payload, "sales_channels": ["forged"]}, secure=True)
+    assert response.status_code == 200
+    assert "sales_channels" in response.context["general_settings_form"].errors
+    with scopes_disabled():
+        obj.refresh_from_db()
+        currency.refresh_from_db()
+        assert not obj.general_settings_configured
+        assert currency.currency == "EUR"
+    assert client.post(general_url, payload, secure=True).status_code == 302
+    with scopes_disabled():
+        obj.refresh_from_db()
+        currency.refresh_from_db()
+        event.refresh_from_db()
+        assert obj.sales_channels == ["web"]
+        assert obj.general_settings_configured
+        assert currency.currency == "USD"
+        assert event.currency == "EUR"
+        event.currency = "GBP"
+        event.save(update_fields=["currency"])
+        assert get_exhibition_currency(event) == "USD"
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_cart_confirmation_describes_replacement_not_additive_selection(exhibition_event):
+    event = exhibition_event
+    with scopes_disabled():
+        first = ExhibitionProduct.objects.create(event=event, name={"en": "First booth"}, price=0)
+        second = ExhibitionProduct.objects.create(event=event, name={"en": "Second booth"}, price=0)
+        quota = ExhibitionQuota.objects.create(event=event, name="First capacity", size=1)
+        quota.products.add(first)
+        ExhibitorSettings.objects.create(
+            event=event, redirect_to_checkout_directly=False, general_settings_configured=True
+        )
+    buyer = Client()
+    assert buyer.post(url(event, "shop"), {"product": [first.pk]}).status_code == 302
+    assert buyer.session[checkout_session_key(event)]["products"] == [first.pk]
+    buyer.get(url(event, "public_call"))
+    with scopes_disabled():
+        quota.size = 0
+        quota.save(update_fields=["size"])
+    response = buyer.post(url(event, "shop"), {"product": [second.pk]})
+    assert response.status_code == 302
+    assert buyer.session[checkout_session_key(event)]["products"] == [second.pk]
+    body = buyer.get(url(event, "public_call")).content.decode()
+    assert "Your cart now contains: Second booth." in body
+    assert "Your cart now contains: First booth." not in body
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize(
+    "tab,action,fields",
+    [
+        ("exhibitors", "save_exhibitor_settings", {"exhibitors_access_voucher": ["attendee_name"]}),
+        ("leads", "save_lead_settings", {"device_default_count": "4"}),
+        (
+            "vouchers",
+            "save_voucher_settings",
+            {"paid_voucher_default_count": "1", "non_paid_voucher_default_count": "2", "voucher_default_count": "3"},
+        ),
+        ("call", "save_call_settings", {"call_enabled": "on"}),
+    ],
+)
+def test_sibling_settings_lock_before_saving_and_preserve_general(
+    client, exhibition_event, settings, tab, action, fields
+):
+    event = exhibition_event
+    login(client, event, settings)
+    with scopes_disabled():
+        obj = ExhibitorSettings.objects.create(
+            event=event,
+            sales_channels=["organizer"],
+            general_settings_configured=True,
+            presale_end=now() - dt.timedelta(days=1),
+            redirect_to_checkout_directly=False,
+        )
+        before = (
+            obj.sales_channels,
+            obj.presale_end,
+            obj.redirect_to_checkout_directly,
+            obj.general_settings_configured,
+        )
+    with CaptureQueriesContext(connection) as queries:
+        response = client.post(url(event, f"settings.{tab}"), {"action": action, "tab": tab, **fields}, secure=True)
+    assert response.status_code == 302, response.content.decode()
+    statements = [q["sql"].upper() for q in queries.captured_queries]
+    table = ExhibitorSettings._meta.db_table.upper()
+    locks = [i for i, sql in enumerate(statements) if table in sql and "FOR UPDATE" in sql]
+    writes = [i for i, sql in enumerate(statements) if table in sql and sql.startswith("UPDATE ")]
+    assert locks and writes and min(locks) < min(writes)
+    with scopes_disabled():
+        obj.refresh_from_db()
+        assert (
+            obj.sales_channels,
+            obj.presale_end,
+            obj.redirect_to_checkout_directly,
+            obj.general_settings_configured,
+        ) == before
+        assert not obj.web_sales_open

@@ -14,6 +14,7 @@ from i18nfield.strings import LazyI18nString
 from . import mail
 from .models import (
     LOG_ORDER_PLACED,
+    ExhibitionCurrency,
     ExhibitionOrder,
     ExhibitionOrderError,
     ExhibitionOrderPosition,
@@ -24,6 +25,8 @@ from .models import (
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
     exhibition_general_settings,
+    get_exhibition_currency,
+    get_exhibition_currency_setting,
     reserve_quota_capacity,
 )
 from .waitinglist import active_invite_for_code, trigger_assignment
@@ -186,6 +189,7 @@ def place_exhibition_order(
     paid=False,
     payment_reference="",
     waiting_invite_code=None,
+    expected_currency=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
     settings_obj = exhibition_general_settings(event)
@@ -193,6 +197,9 @@ def place_exhibition_order(
         raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
     if not check_availability and not settings_obj.organizer_sales_enabled:
         raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
+    currency = get_exhibition_currency(event)
+    if expected_currency is not None and expected_currency != currency:
+        raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
     items = normalize_order_items(products, variations)
     if not items:
         raise ExhibitionOrderError("An order needs at least one product.")
@@ -225,7 +232,7 @@ def place_exhibition_order(
             raise ExhibitionOrderError(f"{product} – {variation} is not on sale.")
         if check_availability:
             resolved_prices.append(
-                product.resolve_custom_price(custom_price, validate_bounds=True, variation=variation)
+                product.resolve_custom_price(custom_price, validate_bounds=True, variation=variation, currency=currency)
             )
         elif custom_price is not None and custom_price != "":
             if not isinstance(custom_price, Decimal):
@@ -237,7 +244,7 @@ def place_exhibition_order(
                 parsed_price = custom_price
             if not parsed_price.is_finite() or parsed_price < 0:
                 raise ExhibitionOrderError(_("Please enter a valid price."))
-            resolved_prices.append(round_decimal(parsed_price, event.currency))
+            resolved_prices.append(round_decimal(parsed_price, currency))
         else:
             resolved_prices.append(variation.display_price if variation is not None else product.price)
 
@@ -264,6 +271,10 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
+        get_exhibition_currency_setting(event)
+        current_currency = ExhibitionCurrency.objects.select_for_update().get(event=event).currency
+        if currency != current_currency:
+            raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
         # Re-load the invite under the same transaction as quota locks so a second
         # concurrent checkout cannot redeem a stale in-memory invite.
         if waiting_invite is not None:
@@ -292,6 +303,7 @@ def place_exhibition_order(
             billing_address=billing_address,
             vat_id=vat_id,
             total=total,
+            currency=currency,
             payment_provider=payment_provider if total and not needs_approval else "",
             require_approval=needs_approval,
             expires=(

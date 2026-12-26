@@ -1,5 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
+{% load exhibition_currency %}
 {% load bootstrap3 %}
 {% load money %}
 
@@ -10,6 +11,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
+    {% exhibition_currency_for request.event as exhibition_currency %}
     <p>
         {% blocktrans trimmed %}
             Book a negotiated sponsorship, a complimentary booth or an offline agreement. The order counts against
@@ -42,9 +44,9 @@
                     {% for product, variation in line_items %}
                         <li>
                             {% if variation %}
-                                {{ product }} – {{ variation }} ({{ variation.display_price|money:request.event.currency }})
+                                {{ product }} – {{ variation }} ({{ variation.display_price|money:exhibition_currency }})
                             {% else %}
-                                {{ product }} ({{ product.price|money:request.event.currency }})
+                                {{ product }} ({{ product.price|money:exhibition_currency }})
                             {% endif %}
                             {% if not product.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
                         </li>
