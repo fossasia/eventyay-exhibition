@@ -153,34 +153,41 @@ from ticket orders. If no supported enabled payment method is usable, the
 products page shows a warning.
 
 For Stripe, the buyer selects the card method in the same payment choice
-step, reviews the order, and is redirected to the secure Stripe-hosted
-Checkout page to enter card details. Card data is never collected by the
-Exhibition plugin. The order becomes paid only after Exhibition retrieves
-and verifies the Checkout Session and PaymentIntent from Stripe. Closing
-the browser does not lose a successful payment: the periodic background
-task also checks unfinished sessions. No additional Stripe webhook endpoint
+step and enters their card details in the embedded Stripe Card Element,
+just as for Tickets. Stripe.js sends the card data directly to Stripe,
+and Exhibition receives only the opaque PaymentMethod identifier. When
+the order is placed, Exhibition creates its own PaymentIntent and Stripe.js
+confirms it, including any required bank authentication (3-D Secure).
+The order becomes paid only after Exhibition retrieves and verifies the
+PaymentIntent from Stripe. Closing the browser does not lose a successful
+payment: the periodic background task also checks unfinished attempts.
+Previously opened hosted Checkout Sessions remain recoverable, but new
+payments are not sent to hosted Checkout. No additional Stripe webhook endpoint
 or ticket payment record is required.
 
 While a Stripe checkout is unresolved, a buyer can resume it or use
 **Close Stripe checkout** on the order page. The organizer has a corresponding
-action on the order detail page. Exhibition verifies that the Stripe session
-is unpaid and expired before releasing the payment attempt or allowing
+action on the order detail page. Exhibition verifies that the Stripe intent
+is unpaid and cancelled (or the legacy session is unpaid and expired)
+before releasing the payment attempt or allowing
 another method, manual payment, cancellation or order expiration. If payment
 completes during expiration, it is recorded instead. If the Stripe account
 or mode changed or the charge does not match the stored order, restore the
 original Stripe configuration. Each attempt binds the authenticated Stripe
 account, including standalone credentials; key rotation within the same
 account can be verified. On the order detail page, an organizer with order
-change permission can re-check the original session even when a checkout
-requires review. If its ID is missing, enter the original Checkout Session
-ID from the existing Stripe account, not a newly created session. Stripe
+change permission can re-check the original PaymentIntent (or legacy
+Checkout Session) even when an attempt requires review. If its ID is
+missing, enter the original PaymentIntent or Checkout Session ID from the
+existing Stripe account, not a newly created payment. Stripe
 must verify the attempt identity, account, amount, currency and payment
 status before recording payment or closing the unpaid session; otherwise
 the order remains blocked. If no session reference exists, leave the field
 blank and check again after 48 hours. Exhibition then lists the original
-account's Checkout Sessions and PaymentIntents in the possible creation
-window, including all pages. It verifies a unique matching session or
-releases the hold only when both complete scans contain no attempt match.
+account's PaymentIntents in the possible creation window, including all
+pages; legacy hosted checkouts also scan Checkout Sessions. Exhibition
+verifies a unique matching payment reference or releases the hold only
+when the required complete scans contain no attempt match.
 Missing permissions, failed/incomplete scans, multiple matches or an
 orphaned payment intent leave the order blocked; a high-volume account
 may require the original dashboard reference. The organizer action and

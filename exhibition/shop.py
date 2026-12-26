@@ -11,7 +11,8 @@ from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.http import Http404
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.datastructures import MultiValueDict
@@ -36,7 +37,15 @@ from .models import (
     ExhibitionStripeCheckoutState,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
-from .stripe_payments import STRIPE_PROVIDER, StripeCheckoutError, reconcile_order_checkout, start_checkout
+from .stripe_payments import (
+    STRIPE_PROVIDER,
+    StripeCheckoutError,
+    card_public_config,
+    reconcile_order_checkout,
+    start_card_payment,
+    start_checkout,
+    valid_payment_method_id,
+)
 from .waitinglist import active_invite_for_code, waiting_list_enabled
 
 
@@ -818,13 +827,25 @@ class ShopDetailsView(ShopCheckoutMixin, TemplateView):
 
 def payment_choice_render(provider, request):
     if provider.identifier == STRIPE_PROVIDER:
-        # Tickets' card form depends on ticket cart/OrderPayment. For exhibition
-        # orders the card is entered on Stripe's own secure Checkout page.
-        return _("You will be redirected to Stripe to securely enter your credit card details.")
+        return render_to_string(
+            "exhibitors/_stripe_card.html", {"stripe_public": card_public_config(provider)}, request=request
+        )
     return provider.payment_form_render(request)
 
 
-def start_stripe_payment(request, order):
+def stripe_card_values(source):
+    return source.get("exhibition_stripe_payment_method_id", ""), source.get("exhibition_stripe_config_signature", "")
+
+
+def valid_stripe_card(provider, payment_method, signature):
+    try:
+        public = card_public_config(provider)
+    except StripeCheckoutError:
+        return False
+    return valid_payment_method_id(payment_method) and signature == public["signature"]
+
+
+def start_stripe_payment(request, order, payment_method="", signature=""):
     order_url = shop_url(order.event, "shop.order", code=order.code, secret=order.secret)
     # Match the canonical Exhibition order links sent by email. Never hand a
     # client-controlled Host or scheme to Stripe as the payment return URL.
@@ -833,11 +854,28 @@ def start_stripe_payment(request, order):
         shop_url(order.event, "shop.order.stripe.return", code=order.code, secret=order.secret),
     )
     try:
-        url = start_checkout(order, return_url, return_url + "?cancelled=1")
+        if order.stripe_checkouts.filter(state=ExhibitionStripeCheckoutState.OPEN, kind="hosted").exists():
+            url = start_checkout(order, return_url, return_url + "?cancelled=1", resume_only=True)
+            return redirect(url or order_url)
+        confirmation = start_card_payment(order, payment_method, return_url, signature)
     except StripeCheckoutError:
         messages.warning(request, _("Stripe payment could not be opened. Check your order and try again."))
         return redirect(order_url)
-    return redirect(url or order_url)
+    if confirmation is None:
+        return redirect(order_url)
+    response = render(
+        request,
+        "exhibitors/shop_stripe_confirm.html",
+        {
+            "order": order,
+            "stripe_confirmation": confirmation,
+            "return_url": return_url,
+            "order_url": order_url,
+        },
+    )
+    response["Cache-Control"] = "no-store, private"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 class ShopPaymentView(ShopCheckoutMixin, TemplateView):
@@ -873,7 +911,15 @@ class ShopPaymentView(ShopCheckoutMixin, TemplateView):
         if payment not in self.providers:
             messages.error(request, _("Please select a payment method."))
             return self.render_to_response(self.get_context_data())
-        self.save_cart(payment=payment)
+        method, signature = stripe_card_values(request.POST)
+        if payment == STRIPE_PROVIDER and not valid_stripe_card(self.providers[payment], method, signature):
+            messages.error(request, _("Please enter your card details again."))
+            return self.render_to_response(self.get_context_data())
+        self.save_cart(
+            payment=payment,
+            exhibition_stripe_payment_method_id=method if payment == STRIPE_PROVIDER else "",
+            exhibition_stripe_config_signature=signature if payment == STRIPE_PROVIDER else "",
+        )
         return redirect(shop_url(request.event, "shop.checkout.confirm"))
 
 
@@ -906,6 +952,13 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
         if self.total and not self.needs_approval and self.payment_provider is None:
             messages.error(self.request, _("Please select a payment method."))
             return redirect(shop_url(self.request.event, "shop.checkout.payment"))
+        if (
+            self.payment_provider
+            and self.payment_provider.identifier == STRIPE_PROVIDER
+            and not valid_stripe_card(self.payment_provider, *stripe_card_values(self.cart))
+        ):
+            messages.error(self.request, _("Please enter your card details again."))
+            return redirect(shop_url(self.request.event, "shop.checkout.payment"))
         return None
 
     def get_context_data(self, **kwargs):
@@ -923,7 +976,9 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
         context["payment_provider"] = self.payment_provider
         if self.payment_provider is not None:
             if self.payment_provider.identifier == STRIPE_PROVIDER:
-                context["payment"] = payment_choice_render(self.payment_provider, self.request)
+                context["payment"] = _(
+                    "Your card details were entered securely. Payment will be confirmed when you place the order."
+                )
             else:
                 context["payment"] = self.payment_provider.checkout_confirm_render(self.request)
         context["prev_url"] = shop_url(
@@ -956,9 +1011,10 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
         send_order_email(order)
         files = self.cart.get("files", {})
         transaction.on_commit(lambda: delete_checkout_files(files))
+        card_values = stripe_card_values(self.cart)
         request.session.pop(checkout_session_key(request.event), None)
         if order.status == ExhibitionOrderStatus.PENDING and order.payment_provider == STRIPE_PROVIDER:
-            return start_stripe_payment(request, order)
+            return start_stripe_payment(request, order, *card_values)
         return redirect(shop_url(request.event, "shop.order", code=order.code, secret=order.secret) + "?thanks=1")
 
 
@@ -1010,6 +1066,8 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
             and STRIPE_PROVIDER in providers
             and (not order.expires or order.expires >= timezone.now())
         )
+        if context["can_pay_stripe"] and not context["stripe_checkout_open"]:
+            context["stripe_card_form"] = payment_choice_render(providers[STRIPE_PROVIDER], self.request)
         context["can_change_payment"] = (
             context["is_pending"]
             and not order.can_be_approved
@@ -1057,19 +1115,23 @@ class ShopOrderPayChangeView(ShopOrderMixin, TemplateView):
         if payment not in self.providers:
             messages.error(request, _("Please select a payment method."))
             return self.render_to_response(self.get_context_data())
+        method, signature = stripe_card_values(request.POST)
+        if payment == STRIPE_PROVIDER and not valid_stripe_card(self.providers[payment], method, signature):
+            messages.error(request, _("Please enter your card details again."))
+            return self.render_to_response(self.get_context_data())
         try:
             self.order.change_payment_provider(payment)
         except ExhibitionOrderStateError:
             messages.error(request, _("This order is not awaiting a new payment method."))
         else:
             if payment == STRIPE_PROVIDER:
-                return start_stripe_payment(request, self.order)
+                return start_stripe_payment(request, self.order, method, signature)
         return redirect(self.order_url())
 
 
 class ShopStripeStartView(ShopOrderMixin, View):
     def post(self, request, *args, **kwargs):
-        return start_stripe_payment(request, self.order)
+        return start_stripe_payment(request, self.order, *stripe_card_values(request.POST))
 
 
 class ShopStripeReturnView(ShopOrderMixin, View):

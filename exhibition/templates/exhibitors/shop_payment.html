@@ -1,5 +1,6 @@
 {% extends "exhibitors/shop_checkout_base.html" %}
-{% load i18n %}
+{% load i18n static %}
+{% block custom_header %}{{ block.super }}<script defer src="{% static 'exhibition/js/stripe-card.js' %}"></script>{% endblock %}
 
 {% block inner %}
     <p>{% trans "Please select how you want to pay." %}</p>

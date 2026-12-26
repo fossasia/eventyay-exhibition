@@ -2347,7 +2347,7 @@ UNRESOLVED_STRIPE_STATES = (ExhibitionStripeCheckoutState.OPEN, ExhibitionStripe
 
 
 class ExhibitionStripeCheckout(models.Model):
-    """An independent Stripe Checkout attempt. No ticket OrderPayment or card details are stored."""
+    """An independent Stripe attempt. No ticket OrderPayment or raw card details are stored."""
 
     order = models.ForeignKey(ExhibitionOrder, on_delete=models.CASCADE, related_name="stripe_checkouts")
     token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
@@ -2356,6 +2356,12 @@ class ExhibitionStripeCheckout(models.Model):
     )
     session_id = models.CharField(max_length=255, blank=True, null=True, unique=True)
     payment_intent = models.CharField(max_length=255, blank=True, default="")
+    # Hosted attempts from older deployments remain reconcilable. New buyer
+    # payments use Stripe Elements and an independent PaymentIntent.
+    kind = models.CharField(
+        max_length=16, choices=(("hosted", _("Hosted checkout")), ("card", _("Credit card"))), default="hosted"
+    )
+    payment_method_id = models.CharField(max_length=255, blank=True, default="")
     amount_minor = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=10)
     stripe_account = models.CharField(max_length=255, blank=True, default="")

@@ -1,5 +1,6 @@
 {% extends "pretixpresale/event/base.html" %}
-{% load i18n %}
+{% load i18n static %}
+{% block custom_header %}{{ block.super }}<script defer src="{% static 'exhibition/js/stripe-card.js' %}"></script>{% endblock %}
 {% load money %}
 {% load presale_locale %}
 
@@ -88,9 +89,10 @@
                         <p class="alert alert-warning">{% trans "The Stripe payment requires organizer review. Please do not pay again." %}</p>
                     {% endif %}
                     {% if can_pay_stripe %}
-                        <form class="form-inline helper-display-inline" method="post" action="{% url 'plugins:exhibition:shop.order.stripe.start' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}">
+                        <form method="post" action="{% url 'plugins:exhibition:shop.order.stripe.start' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}">
                             {% csrf_token %}
-                            <button type="submit" class="btn btn-primary"><i class="fa fa-credit-card"></i> {% trans "Pay with Stripe" %}</button>
+                            {{ stripe_card_form }}
+                            <button type="submit" class="btn btn-primary"><i class="fa fa-credit-card"></i> {% if stripe_checkout_open %}{% trans "Continue Stripe payment" %}{% else %}{% trans "Pay with Stripe" %}{% endif %}</button>
                         </form>
                     {% endif %}
                     {% if stripe_checkout_open %}

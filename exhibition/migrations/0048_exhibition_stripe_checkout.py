@@ -20,6 +20,8 @@ class Migration(migrations.Migration):
                 ('state', models.CharField(choices=[('open', 'Awaiting Stripe payment'), ('paid', 'Paid'), ('expired', 'Expired'), ('failed', 'Failed'), ('review', 'Requires organizer review')], default='open', max_length=16)),
                 ('session_id', models.CharField(blank=True, max_length=255, null=True, unique=True)),
                 ('payment_intent', models.CharField(blank=True, default='', max_length=255)),
+                ('kind', models.CharField(choices=[('hosted', 'Hosted checkout'), ('card', 'Credit card')], default='hosted', max_length=16)),
+                ('payment_method_id', models.CharField(blank=True, default='', max_length=255)),
                 ('amount_minor', models.PositiveBigIntegerField()),
                 ('currency', models.CharField(max_length=10)),
                 ('stripe_account', models.CharField(blank=True, default='', max_length=255)),

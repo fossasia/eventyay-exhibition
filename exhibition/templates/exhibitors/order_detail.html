@@ -18,7 +18,13 @@
             {% if can_change_orders %}
                 <form class="form-inline helper-display-inline" method="post" action="{% url 'plugins:exhibition:orders.stripe_cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
                     {% csrf_token %}
-                    {% if stripe_review_attempt and not stripe_review_attempt.session_id %}
+                    {% if stripe_review_attempt.kind == "card" and not stripe_review_attempt.payment_intent %}
+                        <div class="form-group">
+                            <label for="stripe-session-id">{% trans "Original Stripe PaymentIntent ID" %}</label>
+                            <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" maxlength="255" autocomplete="off" placeholder="pi_…">
+                        </div>
+                        <p class="help-block">{% trans "Enter the original payment reference if known. Otherwise, leave blank to check the Stripe account after 48 hours." %}</p>
+                    {% elif stripe_review_attempt.kind == "hosted" and not stripe_review_attempt.session_id %}
                         <div class="form-group">
                             <label for="stripe-session-id">{% trans "Original Stripe Checkout Session ID" %}</label>
                             <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" maxlength="255" autocomplete="off" placeholder="cs_…">

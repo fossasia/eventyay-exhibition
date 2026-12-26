@@ -1,0 +1,15 @@
+{% extends "pretixpresale/event/base.html" %}
+{% load i18n static money %}
+{% block pagetitle %}{% trans "Confirm card payment" %}{% endblock %}
+{% block custom_header %}{{ block.super }}<script defer src="{% static 'exhibition/js/stripe-card.js' %}"></script>{% endblock %}
+{% block content %}
+<main class="panel panel-primary exhibition-stripe-confirm" data-key="{{ stripe_confirmation.publishable_key }}" data-account="{{ stripe_confirmation.connected_account }}" data-secret="{{ stripe_confirmation.client_secret }}" data-return="{{ return_url }}" data-load-error="{% trans 'Payment could not be confirmed. Check your order before trying again.' %}">
+    <div class="panel-heading"><h3 class="panel-title">{% trans "Confirm card payment" %}</h3></div>
+    <div class="panel-body">
+        <p>{% blocktrans trimmed with total=order.total|money:order.currency %}Confirming your card payment of {{ total }}. Your bank may ask you to authenticate this payment.{% endblocktrans %}</p>
+        <p class="exhibition-stripe-status" role="status" aria-live="polite">{% trans "Connecting securely to Stripe…" %}</p>
+        <p><a href="{{ order_url }}" class="btn btn-default">{% trans "Check order status" %}</a></p>
+        <noscript><p>{% trans "JavaScript is required to confirm your card payment." %}</p></noscript>
+    </div>
+</main>
+{% endblock %}

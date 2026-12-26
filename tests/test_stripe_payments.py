@@ -26,7 +26,9 @@ from exhibition.orders import place_exhibition_order, usable_payment_providers
 from exhibition.signals import expire_overdue_exhibition_orders
 from exhibition.stripe_payments import (
     StripeCheckoutError,
+    card_public_config,
     reconcile_order_checkout,
+    start_card_payment,
     start_checkout,
 )
 
@@ -54,6 +56,7 @@ def stripe_event(event):
     event.settings.set("payment_stripe_method_card", True)
     event.settings.set("payment_stripe_secret_key", "sk_test_not_a_real_key")
     event.settings.set("payment_stripe_publishable_test_key", "pk_test_not_a_real_key")
+    event.settings.set("payment_stripe_endpoint", "test")
     event.settings.set("payment_manual__enabled", True)
     return event
 
@@ -61,6 +64,9 @@ def stripe_event(event):
 class StripeMock:
     def __init__(self):
         self.sessions = {}
+        self.intents = {}
+        self.intent_calls = []
+        self.intent_keys = {}
         self.by_key = {}
         self.calls = []
         self.retrieves = []
@@ -73,6 +79,45 @@ class StripeMock:
         self.list_calls = []
         self.reject_create = False
         self.complete_on_expire = False
+
+    def create_intent(self, **params):
+        self.intent_calls.append(params)
+        key = params["idempotency_key"]
+        if key not in self.intent_keys:
+            intent_id = f"pi_test_{len(self.intent_keys) + 1}"
+            self.intent_keys[key] = intent_id
+            self.intents[intent_id] = dict(
+                id=intent_id,
+                client_secret=intent_id + "_secret_test",
+                status="requires_confirmation",
+                livemode=False,
+                amount_received=0,
+                **{
+                    field: params[field]
+                    for field in (
+                        "amount",
+                        "currency",
+                        "payment_method",
+                        "payment_method_types",
+                        "metadata",
+                        "confirmation_method",
+                        "capture_method",
+                    )
+                },
+                transfer_data=params.get("transfer_data"),
+            )
+        return deepcopy(self.intents[self.intent_keys[key]])
+
+    def retrieve_intent(self, intent_id, **params):
+        return deepcopy(self.intents[intent_id])
+
+    def cancel_intent(self, intent_id, **params):
+        self.intents[intent_id]["status"] = "canceled"
+        return deepcopy(self.intents[intent_id])
+
+    def succeed_intent(self, intent_id):
+        intent = self.intents[intent_id]
+        intent.update(status="succeeded", amount_received=intent["amount"])
 
     def account(self, **params):
         return {"id": self.accounts.get(params["api_key"], "acct_original")}
@@ -169,6 +214,9 @@ def stripe_api(monkeypatch):
     monkeypatch.setattr(stripe.checkout.Session, "expire", api.expire)
     monkeypatch.setattr(stripe.checkout.Session, "list", api.list_sessions)
     monkeypatch.setattr(stripe.PaymentIntent, "list", api.list_intents)
+    monkeypatch.setattr(stripe.PaymentIntent, "create", api.create_intent)
+    monkeypatch.setattr(stripe.PaymentIntent, "retrieve", api.retrieve_intent)
+    monkeypatch.setattr(stripe.PaymentIntent, "cancel", api.cancel_intent)
     return api
 
 
@@ -206,12 +254,27 @@ def test_public_stripe_checkout_and_verified_return(stripe_event, stripe_api, dj
     )
     payment_page = client.get(url(stripe_event, "shop.checkout.payment")).content.decode()
     assert 'value="stripe"' in payment_page
-    assert "redirected to Stripe" in payment_page
-    assert "stripe_payment_method_id" not in payment_page
-    client.post(url(stripe_event, "shop.checkout.payment"), {"payment": "stripe"})
+    assert "exhibition-stripe-card" in payment_page
+    assert "exhibition_stripe_payment_method_id" in payment_page
+    assert client.post(url(stripe_event, "shop.checkout.payment"), {"payment": "stripe"}).status_code == 200
+    with scopes_disabled():
+        signature = card_public_config(stripe_event.get_payment_providers()["stripe"])["signature"]
+    assert (
+        client.post(
+            url(stripe_event, "shop.checkout.payment"),
+            {
+                "payment": "stripe",
+                "exhibition_stripe_payment_method_id": "pm_test_card",
+                "exhibition_stripe_config_signature": signature,
+            },
+        ).status_code
+        == 302
+    )
     with django_capture_on_commit_callbacks(execute=True):
         response = client.post(url(stripe_event, "shop.checkout.confirm"))
-    assert response.url == "https://checkout.stripe.com/pay/cs_test_1"
+    assert response.status_code == 200
+    assert "pi_test_1_secret_test" in response.content.decode()
+    assert response["Cache-Control"] == "no-store, private"
     with scopes_disabled():
         order = ExhibitionOrder.objects.get(event=stripe_event)
         assert order.status == ExhibitionOrderStatus.PENDING
@@ -221,9 +284,12 @@ def test_public_stripe_checkout_and_verified_return(stripe_event, stripe_api, dj
         assert attempt.state == State.OPEN
         assert attempt.currency == "EUR"
         assert attempt.amount_minor == 15000
-        assert stripe_api.calls[0]["mode"] == "payment"
-        assert stripe_api.calls[0]["payment_method_types"] == ["card"]
-        assert stripe_api.calls[0]["success_url"] == "https://testserver" + order_url(order, "shop.order.stripe.return")
+        assert attempt.kind == "card"
+        assert not stripe_api.calls
+        assert stripe_api.intent_calls[0]["confirm"] is False
+        assert stripe_api.intent_calls[0]["payment_method"] == "pm_test_card"
+        assert stripe_api.intent_calls[0]["payment_method_types"] == ["card"]
+        assert attempt.success_url == "https://testserver" + order_url(order, "shop.order.stripe.return")
         assert ExhibitionEmailQueue.objects.get(exhibition_order=order).role == mail.ORDER_PLACED
 
     return_url = order_url(order, "shop.order.stripe.return")
@@ -232,7 +298,7 @@ def test_public_stripe_checkout_and_verified_return(stripe_event, stripe_api, dj
     assert client.get(return_url.replace(order.secret, "wrong-secret")).status_code == 404
     order.refresh_from_db()
     assert order.status == ExhibitionOrderStatus.PENDING
-    stripe_api.succeed(attempt.session_id)
+    stripe_api.succeed_intent(attempt.payment_intent)
     with django_capture_on_commit_callbacks(execute=True):
         client.get(return_url)
         client.get(return_url)
@@ -241,7 +307,8 @@ def test_public_stripe_checkout_and_verified_return(stripe_event, stripe_api, dj
         attempt.refresh_from_db()
         assert order.status == ExhibitionOrderStatus.PAID
         assert order.payment_provider == "stripe"
-        assert order.payment_reference == attempt.payment_intent == "pi_cs_test_1"
+        assert order.payment_reference == attempt.payment_intent == "pi_test_1"
+        assert attempt.payment_method_id == ""
         assert order.organization is not None
         assert order.can_download_invoice
         assert attempt.state == State.PAID
@@ -726,3 +793,24 @@ def test_organizer_checkout_cancellation_needs_change_permission(stripe_event, s
     client.force_login(changer)
     assert client.post(endpoint).status_code == 302
     assert order.stripe_checkouts.get().state == State.EXPIRED
+
+
+def test_direct_card_retry_sca_and_verified_cancellation(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    with scopes_disabled():
+        signature = card_public_config(stripe_event.get_payment_providers()["stripe"])["signature"]
+    with pytest.raises(StripeCheckoutError):
+        start_card_payment(order, "pm_test_card", "https://testserver/return", "bad")
+    result = start_card_payment(order, "pm_test_card", "https://testserver/return", signature)
+    assert result["client_secret"] == "pi_test_1_secret_test"
+    stripe_api.intents["pi_test_1"]["status"] = "requires_action"
+    assert start_card_payment(order, "", "https://testserver/return") == result
+    assert len(stripe_api.intent_calls) == 1
+    with pytest.raises(StripeCheckoutError):
+        start_card_payment(order, "pm_another_card", "https://testserver/return", signature)
+    reconcile_order_checkout(order)
+    order.refresh_from_db()
+    assert order.status == ExhibitionOrderStatus.PENDING
+    reconcile_order_checkout(order, cancel=True)
+    assert order.stripe_checkouts.get().state == State.EXPIRED
+    assert not order.has_unresolved_stripe_checkout
