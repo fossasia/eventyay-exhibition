@@ -39,6 +39,7 @@ from .models import (
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
 from .stripe_payments import (
     STRIPE_PROVIDER,
+    StripeCardDeclined,
     StripeCheckoutError,
     card_public_config,
     reconcile_order_checkout,
@@ -858,6 +859,15 @@ def start_stripe_payment(request, order, payment_method="", signature=""):
             url = start_checkout(order, return_url, return_url + "?cancelled=1", resume_only=True)
             return redirect(url or order_url)
         confirmation = start_card_payment(order, payment_method, return_url, signature)
+    except StripeCardDeclined as exc:
+        if exc.closed:
+            messages.warning(request, _("Your card was declined. Enter card details again to retry payment."))
+        else:
+            messages.warning(
+                request,
+                _("Your card was declined. Close the existing Stripe payment before entering card details again."),
+            )
+        return redirect(order_url)
     except StripeCheckoutError:
         messages.warning(request, _("Stripe payment could not be opened. Check your order and try again."))
         return redirect(order_url)
@@ -1138,9 +1148,17 @@ class ShopStripeReturnView(ShopOrderMixin, View):
     def get(self, request, *args, **kwargs):
         # Do not accept a client-provided Stripe session ID, amount, or success
         # flag. Read the stored attempt and retrieve its actual Stripe status.
-        reconcile_order_checkout(self.order)
+        attempt = reconcile_order_checkout(self.order, close_declined=True)
         if self.order.status == ExhibitionOrderStatus.PAID:
             messages.success(request, _("Your payment has been received."))
+        elif getattr(attempt, "card_declined", False):
+            if attempt.state == ExhibitionStripeCheckoutState.EXPIRED:
+                messages.warning(request, _("Your card was declined. Enter card details again to retry payment."))
+            else:
+                messages.warning(
+                    request,
+                    _("Your card was declined. Close the existing Stripe payment before entering card details again."),
+                )
         elif request.GET.get("cancelled"):
             messages.info(
                 request,

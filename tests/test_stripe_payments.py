@@ -67,6 +67,12 @@ class StripeMock:
         self.intents = {}
         self.intent_calls = []
         self.intent_keys = {}
+        self.method_type = "card"
+        self.method_retrieves = []
+        self.intent_cancel_result = None
+        self.intent_fail_after_create = False
+        self.intent_fail_before_create = False
+        self.intent_cancellations = []
         self.by_key = {}
         self.calls = []
         self.retrieves = []
@@ -82,6 +88,9 @@ class StripeMock:
 
     def create_intent(self, **params):
         self.intent_calls.append(params)
+        if self.intent_fail_before_create:
+            self.intent_fail_before_create = False
+            raise stripe.APIConnectionError("Synthetic direct-intent pre-creation failure")
         key = params["idempotency_key"]
         if key not in self.intent_keys:
             intent_id = f"pi_test_{len(self.intent_keys) + 1}"
@@ -98,7 +107,6 @@ class StripeMock:
                         "amount",
                         "currency",
                         "payment_method",
-                        "payment_method_types",
                         "metadata",
                         "confirmation_method",
                         "capture_method",
@@ -106,12 +114,28 @@ class StripeMock:
                 },
                 transfer_data=params.get("transfer_data"),
             )
+            if "payment_method_types" in params:
+                self.intents[intent_id]["payment_method_types"] = params["payment_method_types"]
+        if self.intent_fail_after_create:
+            self.intent_fail_after_create = False
+            raise stripe.APIConnectionError("Synthetic direct-intent connection failure")
         return deepcopy(self.intents[self.intent_keys[key]])
+
+    def retrieve_method(self, payment_method_id, **params):
+        self.method_retrieves.append((payment_method_id, params))
+        return {"id": payment_method_id, "type": self.method_type, "livemode": False}
 
     def retrieve_intent(self, intent_id, **params):
         return deepcopy(self.intents[intent_id])
 
     def cancel_intent(self, intent_id, **params):
+        self.intent_cancellations.append(intent_id)
+        if self.intent_cancel_result == "succeeded":
+            self.succeed_intent(intent_id)
+            raise stripe.InvalidRequestError("Already succeeded", "id")
+        if self.intent_cancel_result == "processing":
+            self.intents[intent_id]["status"] = "processing"
+            raise stripe.InvalidRequestError("Already processing", "id")
         self.intents[intent_id]["status"] = "canceled"
         return deepcopy(self.intents[intent_id])
 
@@ -216,6 +240,7 @@ def stripe_api(monkeypatch):
     monkeypatch.setattr(stripe.PaymentIntent, "list", api.list_intents)
     monkeypatch.setattr(stripe.PaymentIntent, "create", api.create_intent)
     monkeypatch.setattr(stripe.PaymentIntent, "retrieve", api.retrieve_intent)
+    monkeypatch.setattr(stripe.PaymentMethod, "retrieve", api.retrieve_method)
     monkeypatch.setattr(stripe.PaymentIntent, "cancel", api.cancel_intent)
     return api
 
@@ -814,3 +839,170 @@ def test_direct_card_retry_sca_and_verified_cancellation(stripe_event, stripe_ap
     reconcile_order_checkout(order, cancel=True)
     assert order.stripe_checkouts.get().state == State.EXPIRED
     assert not order.has_unresolved_stripe_checkout
+
+
+def start_direct(order, method="pm_test_card"):
+    with scopes_disabled():
+        signature = card_public_config(order.event.get_payment_providers()["stripe"])["signature"]
+    return start_card_payment(order, method, "https://testserver/return", signature)
+
+
+@pytest.mark.parametrize("version", ["2024-11-20.acacia", "2026-09-30.endive"])
+def test_direct_card_uses_correct_stripe_api_and_verifies_payment_method(stripe_event, stripe_api, version):
+    with override_settings(STRIPE_API_VERSION=version):
+        order = make_order(stripe_event)
+        assert start_direct(order)["client_secret"] == "pi_test_1_secret_test"
+        call = stripe_api.intent_calls[0]
+        assert call["stripe_version"] == version
+        if version >= "2026-09-30":
+            assert "payment_method_types" not in call
+            assert stripe_api.method_retrieves
+            assert all(params["stripe_version"] == version for _, params in stripe_api.method_retrieves)
+        else:
+            assert call["payment_method_types"] == ["card"]
+        stripe_api.succeed_intent("pi_test_1")
+        reconcile_order_checkout(order)
+        assert order.status == ExhibitionOrderStatus.PAID
+
+
+@override_settings(STRIPE_API_VERSION="2026-09-30.endive")
+def test_modern_api_rejects_non_card_before_creation_and_during_reconciliation(stripe_event, stripe_api):
+    order = make_order(stripe_event)
+    stripe_api.method_type = "sepa_debit"
+    with pytest.raises(StripeCheckoutError):
+        start_direct(order)
+    assert not stripe_api.intent_calls
+    assert not order.has_unresolved_stripe_checkout
+    stripe_api.method_type = "card"
+    start_direct(order)
+    stripe_api.method_type = "sepa_debit"
+    stripe_api.succeed_intent("pi_test_1")
+    reconcile_order_checkout(order)
+    assert order.status == ExhibitionOrderStatus.PENDING
+    assert order.stripe_checkouts.filter(state=State.REVIEW).exists()
+
+
+@pytest.mark.parametrize("entrypoint", ["return", "start"])
+def test_declined_card_entrypoint_closes_verified_unpaid_attempt_and_allows_new_card(
+    stripe_event, stripe_api, entrypoint
+):
+    order = make_order(stripe_event)
+    start_direct(order)
+    stripe_api.intents["pi_test_1"].update(status="requires_payment_method", payment_method=None)
+    client = Client()
+    if entrypoint == "return":
+        response = client.get(order_url(order, "shop.order.stripe.return"))
+    else:
+        response = client.post(order_url(order, "shop.order.stripe.start"))
+    assert response.status_code == 302
+    assert order.stripe_checkouts.get().state == State.EXPIRED
+    assert stripe_api.intent_cancellations == ["pi_test_1"]
+    page = client.get(order_url(order)).content.decode()
+    assert "Your card was declined" in page
+    assert "exhibition-stripe-card" in page
+    assert "Continue Stripe payment" not in page
+    with scopes_disabled():
+        signature = card_public_config(order.event.get_payment_providers()["stripe"])["signature"]
+    response = client.post(
+        order_url(order, "shop.order.stripe.start"),
+        {
+            "exhibition_stripe_payment_method_id": "pm_new_card",
+            "exhibition_stripe_config_signature": signature,
+        },
+    )
+    assert response.status_code == 200
+    assert "pi_test_2_secret_test" in response.content.decode()
+
+
+@pytest.mark.parametrize("result", ["succeeded", "processing"])
+def test_declined_recovery_rechecks_cancel_race(stripe_event, stripe_api, result):
+    order = make_order(stripe_event)
+    start_direct(order)
+    # The original card might complete a racing confirmation before cancellation.
+    stripe_api.intents["pi_test_1"]["status"] = "requires_payment_method"
+    stripe_api.intent_cancel_result = result
+    client = Client()
+    assert client.get(order_url(order, "shop.order.stripe.return")).status_code == 302
+    order.refresh_from_db()
+    if result == "succeeded":
+        assert order.status == ExhibitionOrderStatus.PAID
+        assert order.stripe_checkouts.get().state == State.PAID
+    else:
+        assert order.status == ExhibitionOrderStatus.PENDING
+        assert order.has_unresolved_stripe_checkout
+        with pytest.raises(StripeCheckoutError):
+            start_direct(order, "pm_new_card")
+    assert len(stripe_api.intent_calls) == 1
+
+
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("condition", ["early", "incomplete", "account", "mismatch", "absent", "verified"])
+def test_unknown_direct_intent_recovery_is_fail_closed(stripe_event, stripe_api, condition):
+    order = make_order(stripe_event)
+    stripe_api.intent_fail_after_create = condition in ("mismatch", "verified")
+    stripe_api.intent_fail_before_create = not stripe_api.intent_fail_after_create
+    with pytest.raises(StripeCheckoutError):
+        start_direct(order)
+    attempt = order.stripe_checkouts.get()
+    assert not attempt.payment_intent
+    attempt.created = timezone.now() - timedelta(hours=25 if condition == "early" else 49)
+    attempt.save(update_fields=["created"])
+    with pytest.raises(StripeCheckoutError):
+        start_direct(order)
+    attempt.refresh_from_db()
+    assert attempt.state == State.REVIEW
+    if condition == "incomplete":
+        stripe_api.intent_list_responses = [stripe_list_page(has_more=True)]
+    elif condition == "account":
+        key = "sk_test_other_account"
+        stripe_api.accounts[key] = "acct_changed"
+        stripe_event.settings.set("payment_stripe_secret_key", key)
+    elif condition in ("mismatch", "verified"):
+        record = stripe_list_record(attempt, "pi_test_1", matching=True, session=False)
+        # SDK objects still pass through the same evidence-validation path.
+        stripe_api.intent_list_responses = [stripe.ListObject.construct_from(stripe_list_page([record]), "sk_test")]
+        if condition == "mismatch":
+            stripe_api.intents["pi_test_1"]["amount"] += 1
+    elif condition == "absent":
+        stripe_api.intent_list_responses = [stripe_list_page()]
+    client = Client()
+    client.force_login(organizer_user(stripe_event))
+    endpoint = url(stripe_event, "orders.stripe_cancel", code=order.code)
+    response = client.post(endpoint)
+    assert response.status_code == 302 and not response.url.endswith(endpoint)
+    order.refresh_from_db()
+    attempt.refresh_from_db()
+    if condition in ("absent", "verified"):
+        assert attempt.state == (State.FAILED if condition == "absent" else State.EXPIRED)
+        assert not order.has_unresolved_stripe_checkout
+    else:
+        assert attempt.state == State.REVIEW
+        assert order.has_unresolved_stripe_checkout
+        assert not stripe_api.intent_cancellations
+        with pytest.raises(ExhibitionOrderStateError):
+            order.change_payment_provider("manual")
+    if condition in ("early", "account"):
+        assert not stripe_api.list_calls
+    assert len(stripe_api.intent_calls) == 1
+
+
+@override_settings(STRIPE_API_VERSION="2026-09-30.endive")
+@pytest.mark.parametrize(
+    "method",
+    [
+        {"id": "pm_test_card", "type": "card", "livemode": False},
+        {"id": "pm_test_other", "type": "card", "livemode": False},
+        {"id": "pm_test_card", "type": "sepa_debit", "livemode": False},
+    ],
+)
+def test_modern_api_validates_expanded_payment_method(stripe_event, stripe_api, method):
+    order = make_order(stripe_event)
+    start_direct(order)
+    stripe_api.succeed_intent("pi_test_1")
+    stripe_api.intents["pi_test_1"]["payment_method"] = method
+    reconcile_order_checkout(order)
+    if method["id"] == "pm_test_card" and method["type"] == "card":
+        assert order.status == ExhibitionOrderStatus.PAID
+    else:
+        assert order.status == ExhibitionOrderStatus.PENDING
+        assert order.stripe_checkouts.get().state == State.REVIEW

@@ -383,7 +383,7 @@ def _inspect_session(order, attempt, session, *, expected_session_id=None, user=
     return session.get("status") == "open"
 
 
-def _locked_checkout(attempt_id, *, cancel=False, review_user=None, review_session_id=""):
+def _locked_checkout(attempt_id, *, cancel=False, close_declined=False, review_user=None, review_session_id=""):
     """Serialize remote effects and local transitions for this one order."""
     # Keep the lock through create/expire and verification: state rechecks
     # alone cannot undo a remotely executed side effect from a competing worker.
@@ -408,6 +408,7 @@ def _locked_checkout(attempt_id, *, cancel=False, review_user=None, review_sessi
             review_user=review_user,
             review_session_id=review_session_id,
             review_evidence=review_evidence,
+            **({"close_declined": close_declined} if attempt.kind == "card" else {}),
         )
         if review_user is not None:
             order.log_action(
@@ -488,24 +489,52 @@ def _process_locked_checkout(order, attempt, *, cancel, review_user, review_sess
     return attempt, session.get("url") if attempt.state == State.OPEN and session.get("status") == "open" else None
 
 
+# Match the upstream Ticket Stripe integration: the endive API rejects
+# payment_method_types for PaymentIntent creation. Use the actual per-request
+# API version, not the SDK default, since Exhibition passes stripe_version.
+PAYMENT_METHOD_TYPES_REMOVED_IN_API_VERSION = "2026-09-30"
+
+
+def _uses_payment_method_types(config):
+    return config["stripe_version"][:10] < PAYMENT_METHOD_TYPES_REMOVED_IN_API_VERSION
+
+
+def _verify_remote_card_method(attempt, config):
+    method = stripe_object_to_dict(stripe.PaymentMethod.retrieve(attempt.payment_method_id, **config))
+    return (
+        method.get("id") == attempt.payment_method_id
+        and method.get("type") == "card"
+        and method.get("livemode") is attempt.livemode
+    )
+
+
+class StripeCardDeclined(StripeCheckoutError):
+    def __init__(self, *, closed):
+        super().__init__("Stripe card payment was declined.")
+        self.closed = closed
+
+
 def _create_card_intent(attempt, config):
     params = {
         "amount": attempt.amount_minor,
         "currency": attempt.currency.lower(),
         "payment_method": attempt.payment_method_id,
-        "payment_method_types": ["card"],
         "confirmation_method": "automatic",
         "capture_method": "automatic",
         "confirm": False,
         "metadata": _metadata(attempt),
         "idempotency_key": f"exhibition-intent-{attempt.token}",
     }
+    if _uses_payment_method_types(config):
+        params["payment_method_types"] = ["card"]
+    elif not _verify_remote_card_method(attempt, config):
+        raise stripe.InvalidRequestError("Exhibition only accepts card payment methods.", "payment_method")
     if attempt.stripe_destination:
         params["transfer_data"] = {"destination": attempt.stripe_destination}
     return stripe_object_to_dict(stripe.PaymentIntent.create(**params, **config))
 
 
-def _inspect_card_intent(order, attempt, intent, *, expected_id=None, user=None):
+def _inspect_card_intent(order, attempt, intent, config, *, expected_id=None, user=None):
     """Validate Stripe evidence; only a fully verified intent may be exposed or settled."""
     attempt.checked_at = timezone.now()
     intent_id = intent.get("id")
@@ -520,7 +549,7 @@ def _inspect_card_intent(order, attempt, intent, *, expected_id=None, user=None)
         or intent.get("amount") != attempt.amount_minor
         or intent.get("currency") != attempt.currency.lower()
         or intent.get("livemode") is not attempt.livemode
-        or intent.get("payment_method_types") != ["card"]
+        or (_uses_payment_method_types(config) and intent.get("payment_method_types") != ["card"])
         or intent.get("confirmation_method") != "automatic"
         or intent.get("capture_method") != "automatic"
         or not isinstance(transfer, dict)
@@ -528,11 +557,27 @@ def _inspect_card_intent(order, attempt, intent, *, expected_id=None, user=None)
     ):
         _review(attempt)
         return False
+    if not _uses_payment_method_types(config):
+        # The new API can omit payment_method_types; bind the actual card token
+        # by retrieving its type using the original Stripe account credentials.
+        types = intent.get("payment_method_types")
+        if (types and (not isinstance(types, list) or "card" not in types)) or not _verify_remote_card_method(
+            attempt, config
+        ):
+            _review(attempt)
+            return False
     # Persist the reference even for unfinished intents, but only once every
     # immutable identity field has been checked.
     attempt.payment_intent = intent_id
     status = intent.get("status")
     method = intent.get("payment_method")
+    if isinstance(method, dict):
+        # SDK responses can expose an expanded PaymentMethod object rather than
+        # its ID; verify the type and mode before comparing its exact identity.
+        if method.get("type") != "card" or method.get("livemode") is not attempt.livemode:
+            _review(attempt)
+            return False
+        method = method.get("id")
     if status == "succeeded":
         if intent.get("amount_received") != attempt.amount_minor or method != attempt.payment_method_id:
             _review(attempt)
@@ -571,7 +616,7 @@ def _discover_original_card_intent(attempt, config, evidence):
     return None
 
 
-def _process_locked_card(order, attempt, *, cancel, review_user, review_session_id, review_evidence):
+def _process_locked_card(order, attempt, *, cancel, close_declined, review_user, review_session_id, review_evidence):
     previously_checked = attempt.checked_at is not None
     attempt.checked_at = timezone.now()
     attempt.save(update_fields=["checked_at"])
@@ -601,15 +646,16 @@ def _process_locked_card(order, attempt, *, cancel, review_user, review_session_
             # Persisted token and idempotency key make uncertain creates safe.
             # The create call never confirms or charges the card.
             intent = _create_card_intent(attempt, config)
-        verified = _inspect_card_intent(order, attempt, intent, expected_id=candidate, user=review_user)
-        if cancel and verified:
+        verified = _inspect_card_intent(order, attempt, intent, config, expected_id=candidate, user=review_user)
+        attempt.card_declined = verified and intent.get("status") == "requires_payment_method"
+        if verified and (cancel or (close_declined and attempt.card_declined)):
             try:
                 stripe.PaymentIntent.cancel(attempt.payment_intent, **config)
             except stripe.StripeError:
                 # A concurrent browser confirmation may have succeeded first.
                 pass
             intent = stripe_object_to_dict(stripe.PaymentIntent.retrieve(attempt.payment_intent, **config))
-            _inspect_card_intent(order, attempt, intent, user=review_user)
+            _inspect_card_intent(order, attempt, intent, config, user=review_user)
         if not cancel and not reviewing and verified and attempt.state == State.OPEN:
             # Only the authorized buyer's explicit start action consumes this
             # client secret. It is never persisted, logged or put in a URL.
@@ -670,9 +716,11 @@ def start_card_payment(order, payment_method_id, return_url, config_signature=No
             raise StripeCheckoutError("An existing Stripe checkout must be reconciled first.")
         elif payment_method_id and payment_method_id != attempt.payment_method_id:
             raise StripeCheckoutError("Close the existing payment before trying another card.")
-    attempt, secret = _locked_checkout(attempt.pk)
+    attempt, secret = _locked_checkout(attempt.pk, close_declined=True)
     if attempt.state == State.PAID:
         return None
+    if getattr(attempt, "card_declined", False):
+        raise StripeCardDeclined(closed=attempt.state == State.EXPIRED)
     if attempt.state != State.OPEN or not secret:
         raise StripeCheckoutError("Payment requires checking before retry.")
     return {
@@ -728,12 +776,19 @@ def start_checkout(order, success_url, cancel_url, *, resume_only=False):
     return url
 
 
-def reconcile_order_checkout(order, *, cancel=False, review_user=None, review_session_id=""):
+def reconcile_order_checkout(order, *, cancel=False, close_declined=False, review_user=None, review_session_id=""):
     states = UNRESOLVED_STRIPE_STATES if review_user is not None else (State.OPEN,)
     attempt = order.stripe_checkouts.filter(state__in=states).first()
     if attempt is not None:
-        _locked_checkout(attempt.pk, cancel=cancel, review_user=review_user, review_session_id=review_session_id)
+        attempt, _ = _locked_checkout(
+            attempt.pk,
+            cancel=cancel,
+            close_declined=close_declined,
+            review_user=review_user,
+            review_session_id=review_session_id,
+        )
     order.refresh_from_db()
+    return attempt
 
 
 def reconcile_pending_checkouts():

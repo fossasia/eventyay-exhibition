@@ -6,6 +6,7 @@
             <div id="exhibition-stripe-card" class="form-control" aria-label="{% trans 'Credit card details' %}"></div>
             <p class="help-block">{% trans "Your payment will be processed by Stripe. Your credit card data will be transmitted directly to Stripe and never touches our servers." %}</p>
             <div class="exhibition-stripe-error text-danger" role="alert" aria-live="polite"></div>
+            <button type="button" class="exhibition-stripe-retry btn btn-default btn-sm" hidden>{% trans "Retry loading card fields" %}</button>
         </div>
     </div>
     <input type="hidden" name="exhibition_stripe_payment_method_id" value="">

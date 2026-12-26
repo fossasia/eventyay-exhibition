@@ -2,14 +2,21 @@
     "use strict";
     let loading;
     function loadStripe() {
-        if (window.Stripe) return Promise.resolve(window.Stripe);
+        if (typeof window.Stripe === "function") return Promise.resolve(window.Stripe);
         if (!loading) {
             loading = new Promise((resolve, reject) => {
                 const script = document.createElement("script");
                 script.src = "https://js.stripe.com/v3/";
-                script.onload = () => window.Stripe ? resolve(window.Stripe) : reject();
-                script.onerror = reject;
+                const failed = () => {
+                    script.remove();
+                    reject(new Error("Stripe.js could not be loaded"));
+                };
+                script.onload = () => typeof window.Stripe === "function" ? resolve(window.Stripe) : failed();
+                script.onerror = failed;
                 document.head.append(script);
+            }).catch(error => {
+                loading = undefined;
+                throw error;
             });
         }
         return loading;
@@ -22,6 +29,7 @@
         const form = node.closest("form");
         const token = node.querySelector('[name="exhibition_stripe_payment_method_id"]');
         const error = node.querySelector(".exhibition-stripe-error");
+        const retry = node.querySelector(".exhibition-stripe-retry");
         const buttons = [...form.querySelectorAll('button[type="submit"]')];
         const radios = [...form.querySelectorAll('input[type="radio"][name="payment"]')];
         let stripe, card, complete = false, approved = false, busy = false, initialized = false;
@@ -31,6 +39,8 @@
             if (!selected() || initialized) return;
             initialized = true;
             try {
+                retry.hidden = true;
+                error.textContent = "";
                 stripe = await stripeInstance(node);
                 card = stripe.elements().create("card");
                 card.mount(node.querySelector("#exhibition-stripe-card"));
@@ -44,8 +54,10 @@
             } catch (_) {
                 initialized = false;
                 error.textContent = node.dataset.loadError;
+                retry.hidden = false;
             }
         }
+        retry.addEventListener("click", initialize);
         radios.forEach(r => r.addEventListener("change", () => { update(); initialize(); }));
         form.addEventListener("submit", async event => {
             if (!selected() || approved) return;

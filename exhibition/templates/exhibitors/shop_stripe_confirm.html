@@ -8,7 +8,7 @@
     <div class="panel-body">
         <p>{% blocktrans trimmed with total=order.total|money:order.currency %}Confirming your card payment of {{ total }}. Your bank may ask you to authenticate this payment.{% endblocktrans %}</p>
         <p class="exhibition-stripe-status" role="status" aria-live="polite">{% trans "Connecting securely to Stripe…" %}</p>
-        <p><a href="{{ order_url }}" class="btn btn-default">{% trans "Check order status" %}</a></p>
+        <p><a href="{{ return_url }}" class="btn btn-default">{% trans "Check order status" %}</a></p>
         <noscript><p>{% trans "JavaScript is required to confirm your card payment." %}</p></noscript>
     </div>
 </main>
