@@ -133,7 +133,7 @@ def shop_products(event, *, waiting_invite=None):
             product.remaining = product.remaining_capacity(quota_cache)
             product.display_original_price = product.original_price_for_display(product.price)
             # A product whose quota cannot cover its minimum per order can never be ordered.
-            product.sold_out = product.remaining is not None and product.remaining < max(product.min_per_order or 1, 1)
+            product.sold_out = not product.can_cover_smallest_order(product.remaining)
             if waiting_invite and waiting_invite.product_id == product.pk and waiting_invite.has_active_invite:
                 product.sold_out = False
                 product.waiting_invite = waiting_invite
@@ -202,9 +202,11 @@ class ShopIndexView(View):
         if invite:
             key = checkout_session_key(request.event)
             cart = request.session.get(key, {})
-            cart["products"] = [invite.product_id]
+            # The invite reserves the product's smallest possible order, so start with that many.
+            units = invite.product.smallest_order
+            cart["products"] = [invite.product_id] * units
             # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
-            cart["variations"] = [None]
+            cart["variations"] = [None] * units
             cart.pop("prices", None)
             cart["waiting_invite"] = invite.invite_code
             cart.pop("addons", None)

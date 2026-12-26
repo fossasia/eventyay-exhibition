@@ -85,7 +85,7 @@ class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
 
     def form_valid(self, form):
         remaining = self.product.remaining_capacity(count_waitinglist=True)
-        if remaining is None or remaining > 0:
+        if self.product.can_cover_smallest_order(remaining):
             messages.error(
                 self.request,
                 _("You cannot add yourself to the waiting list as this product is currently available."),
@@ -160,7 +160,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
                 sales_open
                 and entry.product.is_available()
                 and not entry.product.has_variations
-                and (remaining is None or remaining > 0)
+                and entry.product.can_cover_smallest_order(remaining)
             )
         return ctx
 
