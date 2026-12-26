@@ -29,16 +29,20 @@ from .waitinglist import active_invite_for_code, trigger_assignment
 
 # Bank transfer used to be offered too; eventyay removed that provider (fossasia/eventyay#7936), so orders
 # still stored with it can only move on to a method listed here.
-SUPPORTED_PAYMENT_PROVIDERS = ("manual",)
+SUPPORTED_PAYMENT_PROVIDERS = ("manual", "stripe")
 FREE_PAYMENT_PROVIDER = "free"
 
 
-def usable_payment_providers(event):
+def usable_payment_providers(event, total=None):
     """The event's enabled payment methods that exhibition orders can be paid with."""
+    from .stripe_payments import STRIPE_PROVIDER, stripe_provider_usable
+
     return {
         identifier: provider
         for identifier, provider in event.get_payment_providers().items()
-        if identifier in SUPPORTED_PAYMENT_PROVIDERS and provider.is_enabled
+        if identifier in SUPPORTED_PAYMENT_PROVIDERS
+        and provider.is_enabled
+        and (identifier != STRIPE_PROVIDER or stripe_provider_usable(provider, total))
     }
 
 
@@ -75,6 +79,8 @@ def payment_instructions(exhibition_order):
     """How to pay a pending order, as plain text from its payment method's settings."""
     if exhibition_order.status != ExhibitionOrderStatus.PENDING or exhibition_order.require_approval:
         return ""
+    if exhibition_order.payment_provider == "stripe":
+        return _("Open your order page to complete payment securely with Stripe.")
     provider = exhibition_order.event.get_payment_providers().get(exhibition_order.payment_provider)
     if provider is None:
         return ""
@@ -248,7 +254,7 @@ def place_exhibition_order(
     total = base_total + addons_total
     # Organiser-created paid orders bypass approval; public and unpaid bookings do not.
     needs_approval = (not paid) and any(product.require_approval for product, _variation in all_items)
-    providers = usable_payment_providers(event)
+    providers = usable_payment_providers(event, total)
 
     # Paid approval-gated orders skip choosing a method at checkout, but a usable method must
     # still exist so the buyer can pay after approval.

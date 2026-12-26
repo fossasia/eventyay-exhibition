@@ -137,6 +137,7 @@ from .models import (
     ExhibitionQuotaExceeded,
     ExhibitionRequest,
     ExhibitionRequestState,
+    ExhibitionStripeCheckoutState,
     ExhibitorDevice,
     ExhibitorInfo,
     ExhibitorSettings,
@@ -2670,6 +2671,9 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
             .prefetch_related("options")
             .order_by("question__position", "question_id")
         )
+        context["stripe_review_attempt"] = self.order.stripe_checkouts.filter(
+            state=ExhibitionStripeCheckoutState.REVIEW
+        ).first()
         context["buyer_url"] = order_public_url(self.order)
         return context
 
@@ -2844,6 +2848,27 @@ class ExhibitionOrderMarkPaidView(ExhibitionOrderActionMixin, FormView):
         return redirect(self.get_order_url())
 
 
+class ExhibitionOrderStripeCancelView(ExhibitionOrderActionMixin, View):
+    """Release an unpaid Stripe checkout before manual payment or cancelling the order."""
+
+    def post(self, request, *args, **kwargs):
+        from .stripe_payments import reconcile_order_checkout
+
+        reconcile_order_checkout(
+            self.order,
+            cancel=True,
+            review_user=request.user,
+            review_session_id=request.POST.get("stripe_session_id", "").strip(),
+        )
+        if self.order.has_unresolved_stripe_checkout:
+            messages.warning(request, _("Stripe payment is not closed yet. Check the Stripe payment status."))
+        elif self.order.status == ExhibitionOrderStatus.PAID:
+            messages.success(request, _("Stripe payment has been received."))
+        else:
+            messages.success(request, _("Stripe checkout is no longer payable."))
+        return redirect(self.get_order_url())
+
+
 class ExhibitionOrderResendView(ExhibitionOrderActionMixin, View):
     """Send the buyer the current order email again, with the link to their order page."""
 
@@ -2861,7 +2886,10 @@ class ExhibitionOrderCancelView(ExhibitionOrderActionMixin, TemplateView):
 
     def get(self, request, *args, **kwargs):
         if not self.order.can_be_cancelled:
-            messages.error(request, _("This order has already been cancelled."))
+            if self.order.has_unresolved_stripe_checkout:
+                messages.warning(request, _("Close the existing Stripe checkout before cancelling the order."))
+            else:
+                messages.error(request, _("This order has already been cancelled."))
             return redirect(self.get_order_url())
         return super().get(request, *args, **kwargs)
 
@@ -2874,7 +2902,11 @@ class ExhibitionOrderCancelView(ExhibitionOrderActionMixin, TemplateView):
         try:
             self.order.cancel(user=request.user)
         except ExhibitionOrderStateError:
-            messages.error(request, _("This order has already been cancelled."))
+            self.order.refresh_from_db()
+            if self.order.has_unresolved_stripe_checkout:
+                messages.warning(request, _("Close the existing Stripe checkout before cancelling the order."))
+            else:
+                messages.error(request, _("This order has already been cancelled."))
         else:
             messages.success(request, _("The order has been cancelled."))
         return redirect(self.get_order_url())

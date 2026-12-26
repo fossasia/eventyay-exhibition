@@ -12,6 +12,57 @@
 {% endblock %}
 
 {% block exhibitors_content %}
+    {% if order.has_unresolved_stripe_checkout %}
+        <div class="alert alert-warning">
+            {% trans "An Exhibition Stripe payment is unresolved. Verify its status before accepting another payment or cancelling this order." %}
+            {% if can_change_orders %}
+                <form class="form-inline helper-display-inline" method="post" action="{% url 'plugins:exhibition:orders.stripe_cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
+                    {% csrf_token %}
+                    {% if stripe_review_attempt.kind == "card" and not stripe_review_attempt.payment_intent %}
+                        <div class="form-group">
+                            <label for="stripe-session-id">{% trans "Original Stripe PaymentIntent ID" %}</label>
+                            <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" maxlength="255" autocomplete="off" placeholder="pi_…">
+                        </div>
+                        <p class="help-block">{% trans "Enter the original payment reference if known. Otherwise, leave blank to check the Stripe account after 48 hours." %}</p>
+                    {% elif stripe_review_attempt.kind == "hosted" and not stripe_review_attempt.session_id %}
+                        <div class="form-group">
+                            <label for="stripe-session-id">{% trans "Original Stripe Checkout Session ID" %}</label>
+                            <input id="stripe-session-id" name="stripe_session_id" class="form-control" type="text" maxlength="255" autocomplete="off" placeholder="cs_…">
+                        </div>
+                        <p class="help-block">{% trans "Enter the original session if known. Otherwise, leave blank to check the existing Stripe account after 48 hours. The order stays blocked until the original session or absence of a payment is verified." %}</p>
+                    {% endif %}
+                    <button type="submit" class="btn btn-default btn-sm">{% trans "Check and close unpaid Stripe checkout" %}</button>
+                </form>
+            {% endif %}
+        </div>
+    {% endif %}
+    {% if order.stripe_checkouts.exists %}
+        <div class="panel panel-default">
+            <div class="panel-heading"><h3 class="panel-title">{% trans "Stripe checkout history" %}</h3></div>
+            <div class="panel-body">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>{% trans "Date" %}</th>
+                            <th>{% trans "Status" %}</th>
+                            <th>{% trans "Stripe session" %}</th>
+                            <th>{% trans "Payment reference" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for attempt in order.stripe_checkouts.all %}
+                            <tr>
+                                <td>{{ attempt.created|date:"SHORT_DATETIME_FORMAT" }}</td>
+                                <td>{{ attempt.get_state_display }}</td>
+                                <td>{{ attempt.session_id|default:"—" }}</td>
+                                <td>{{ attempt.payment_intent|default:"—" }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    {% endif %}
     {% if can_change_orders %}
         {% if order.can_be_approved or order.can_be_marked_paid or order.can_be_cancelled %}
             <p class="list-toolbar">

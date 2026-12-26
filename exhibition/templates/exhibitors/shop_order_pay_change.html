@@ -1,5 +1,6 @@
 {% extends "pretixpresale/event/base.html" %}
-{% load i18n %}
+{% load i18n static %}
+{% block custom_header %}{{ block.super }}<script defer src="{% static 'exhibition/js/stripe-card.js' %}"></script>{% endblock %}
 
 {% block pagetitle %}{% trans "Change payment method" %}{% endblock %}
 

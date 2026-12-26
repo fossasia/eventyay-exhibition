@@ -1,0 +1,15 @@
+{% load i18n %}
+<div class="exhibition-stripe-fields" data-key="{{ stripe_public.publishable_key }}" data-account="{{ stripe_public.connected_account }}" data-load-error="{% trans 'Could not load secure card fields. Please try again.' %}" data-card-error="{% trans 'Please check your card details and try again.' %}">
+    <div class="form-group">
+        <label class="col-md-3 control-label" for="exhibition-stripe-card">{% trans "Credit card number" %}</label>
+        <div class="col-md-7">
+            <div id="exhibition-stripe-card" class="form-control" aria-label="{% trans 'Credit card details' %}"></div>
+            <p class="help-block">{% trans "Your payment will be processed by Stripe. Your credit card data will be transmitted directly to Stripe and never touches our servers." %}</p>
+            <div class="exhibition-stripe-error text-danger" role="alert" aria-live="polite"></div>
+            <button type="button" class="exhibition-stripe-retry btn btn-default btn-sm" hidden>{% trans "Retry loading card fields" %}</button>
+        </div>
+    </div>
+    <input type="hidden" name="exhibition_stripe_payment_method_id" value="">
+    <input type="hidden" name="exhibition_stripe_config_signature" value="{{ stripe_public.signature }}">
+    <noscript><p class="text-danger">{% trans "JavaScript is required to pay by credit card." %}</p></noscript>
+</div>
