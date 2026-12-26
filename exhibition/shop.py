@@ -278,7 +278,7 @@ class ShopIndexView(View):
             )
             return redirect(packages_url(request.event))
         currency = get_exhibition_currency(request.event)
-        if request.POST.get("currency") and request.POST["currency"] != currency:
+        if request.POST.get("currency") != currency:
             messages.error(request, _("The exhibition currency has changed. Please review your selection."))
             return redirect(packages_url(request.event))
         chosen_prices = []
@@ -547,7 +547,7 @@ class ShopCheckoutMixin:
         if not exhibition_general_settings(request.event).web_sales_open:
             messages.error(request, _("Exhibition products are not currently on sale."))
             return redirect(packages_url(request.event))
-        if self.cart.get("products") and self.cart.get("currency", request.event.currency) != self.currency:
+        if self.cart.get("products") and self.cart.get("currency") != self.currency:
             messages.error(request, _("The exhibition currency has changed. Please review your selection."))
             return redirect(packages_url(request.event))
         if not self.cart.get("products"):

@@ -14,7 +14,6 @@ from i18nfield.strings import LazyI18nString
 from . import mail
 from .models import (
     LOG_ORDER_PLACED,
-    ExhibitionCurrency,
     ExhibitionOrder,
     ExhibitionOrderError,
     ExhibitionOrderPosition,
@@ -26,7 +25,7 @@ from .models import (
     ExhibitionWaitingListException,
     exhibition_general_settings,
     get_exhibition_currency,
-    get_exhibition_currency_setting,
+    lock_exhibition_currency,
     reserve_quota_capacity,
 )
 from .waitinglist import active_invite_for_code, trigger_assignment
@@ -271,10 +270,17 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
-        get_exhibition_currency_setting(event)
-        current_currency = ExhibitionCurrency.objects.select_for_update().get(event=event).currency
+        current_currency = lock_exhibition_currency(event).currency
         if currency != current_currency:
             raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
+        # General saves acquire the settings row first, then this currency
+        # lock. Re-read availability after the wait, without taking a settings
+        # lock in the opposite order. Existing-order payments are unaffected.
+        settings_obj = exhibition_general_settings(event)
+        if check_availability and not settings_obj.web_sales_open:
+            raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+        if not check_availability and not settings_obj.organizer_sales_enabled:
+            raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
         # Re-load the invite under the same transaction as quota locks so a second
         # concurrent checkout cannot redeem a stale in-memory invite.
         if waiting_invite is not None:

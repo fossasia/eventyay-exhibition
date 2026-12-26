@@ -528,11 +528,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         The caller must hold an atomic transaction when for_update is True.
         """
         from .currency import ExhibitionCurrencyForm
-        from .models import ExhibitionCurrency, get_exhibition_currency_setting
+        from .models import get_exhibition_currency_setting, lock_exhibition_currency
 
-        currency_setting = get_exhibition_currency_setting(self.request.event)
-        if for_update:
-            currency_setting = ExhibitionCurrency.objects.select_for_update().get(pk=currency_setting.pk)
+        currency_setting = (
+            lock_exhibition_currency(self.request.event)
+            if for_update
+            else get_exhibition_currency_setting(self.request.event)
+        )
         return ExhibitionCurrencyForm(data=data, instance=currency_setting)
 
     def get_context_data(self, **kwargs):
@@ -1063,7 +1065,7 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         currency = get_exhibition_currency(self.request.event)
         context["exhibition_currency"] = currency
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
-        if cart.get("products") and cart.get("currency", self.request.event.currency) != currency:
+        if cart.get("products") and cart.get("currency") != currency:
             # A currency change invalidates the old quote, including values
             # restored into the product selector when returning to this page.
             cart = {}
@@ -2395,7 +2397,12 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
 
 class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        from .models import lock_exhibition_currency
+
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = None
         form = self.get_form()
         if self.is_valid(form):
@@ -2424,7 +2431,12 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
 
 
 class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        from .models import lock_exhibition_currency
+
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = self.get_object()
         form = self.get_form()
         if self.is_valid(form):
@@ -2857,7 +2869,12 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             booking_form=booking_form,
             prices_form=prices_form,
         )
-        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
+        order_valid = order_form.is_valid()
+        booking_valid = booking_form.is_valid()
+        prices_valid = prices_form.is_valid()
+        if not (order_valid and booking_valid and prices_valid):
+            if "currency" in prices_form.errors:
+                prices_form.refresh_currency_for_retry(prices_form.current_currency)
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
@@ -2878,6 +2895,14 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             messages.error(request, _("One of the products is sold out. Free up room in its quotas first."))
             return self.render_to_response(context)
         except ExhibitionOrderError:
+            from .models import get_exhibition_currency
+
+            current_currency = get_exhibition_currency(request.event)
+            if current_currency != prices_form.current_currency:
+                prices_form.add_error(
+                    "currency", _("The exhibition currency has changed. Please review your selection.")
+                )
+                prices_form.refresh_currency_for_retry(current_currency)
             messages.error(request, _("The order could not be created."))
             return self.render_to_response(context)
         if booking_form.cleaned_data["send_email"]:

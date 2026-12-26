@@ -3288,9 +3288,16 @@ class ExhibitionOrderPricesForm(forms.Form):
 
     def clean_currency(self):
         currency = self.cleaned_data["currency"]
-        if currency and currency != self.current_currency:
+        if currency != self.current_currency:
             raise ValidationError(_("The exhibition currency has changed. Please review your selection."))
-        return self.current_currency
+        return currency
+
+    def refresh_currency_for_retry(self, currency):
+        """Keep bound prices/errors, but render a fresh hidden token for explicit review."""
+        self.data = self.data.copy()
+        self.data[self.add_prefix("currency")] = currency
+        self.current_currency = currency
+        self.fields["currency"].initial = currency
 
     @property
     def prices(self):

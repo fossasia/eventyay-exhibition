@@ -12,6 +12,7 @@ from django.urls import reverse
 from django_scopes import scopes_disabled
 from eventyay.base.models import Event
 from eventyay.base.models.auth import User
+from eventyay.base.models.event import EventMetaProperty, EventMetaValue
 from i18nfield.strings import LazyI18nString
 from pypdf import PdfReader
 
@@ -27,6 +28,7 @@ from exhibition.models import (
     get_exhibition_currency_setting,
 )
 from exhibition.orders import ExhibitionOrderError, payment_instructions, place_exhibition_order
+from exhibition.shop import checkout_session_key
 
 
 def _url(event, name, **kwargs):
@@ -150,7 +152,14 @@ def test_checkout_uses_exhibition_currency_and_rejects_stale_cart(shop_event):
     assert listing.status_code == 200
     assert 'name="currency" value="JPY"' in listing.content.decode()
     assert (
-        client.post(_url(shop_event, "shop"), {"product": str(product.pk), f"price_{product.pk}": "51.60"}).status_code
+        client.post(
+            _url(shop_event, "shop"),
+            {
+                "currency": get_exhibition_currency(shop_event),
+                "product": str(product.pk),
+                f"price_{product.pk}": "51.60",
+            },
+        ).status_code
         == 302
     )
     details = client.get(_url(shop_event, "shop.checkout.details"))
@@ -231,7 +240,7 @@ def test_upgrade_snapshot_preserves_existing_settings_and_orders(shop_event):
             organizer=shop_event.organizer, name="Unused", slug="unused", date_from=shop_event.date_from, plugins=""
         )
         migration = import_module("exhibition.migrations.0048_exhibition_general_and_currency")
-        migration.snapshot_currency(apps, SimpleNamespace(connection=SimpleNamespace(alias="default")))
+        migration.snapshot_exhibition_settings(apps, SimpleNamespace(connection=SimpleNamespace(alias="default")))
         assert get_exhibition_currency(shop_event) == "EUR"
         assert get_exhibition_currency(other) == "GBP"
         assert not ExhibitionCurrency.objects.filter(event=unrelated).exists()
@@ -250,6 +259,8 @@ def test_combined_migration_upgrades_populated_0047_database(shop_event):
         product = _product(shop_event)
         order = _order(shop_event, product)
         assert order.currency == "EUR"
+        prop = EventMetaProperty.objects.create(organizer=shop_event.organizer, name="category", default="Default")
+        legacy = EventMetaValue.objects.create(event=shop_event, property=prop, value="Legacy category")
         shop_event.currency = "GBP"
         shop_event.save(update_fields=["currency"])
         # PostgreSQL supports transactional DDL; settle deferred FK checks before
@@ -271,9 +282,60 @@ def test_combined_migration_upgrades_populated_0047_database(shop_event):
         assert settings.call_enabled
         assert settings.device_default_count == 4
         assert settings.paid_voucher_default_count == 3
+        assert settings.exhibition_metadata == {"category": "Legacy category"}
+        legacy.value = "Changed in Tickets"
+        legacy.save(update_fields=["value"])
+        assert settings.exhibition_metadata == {"category": "Legacy category"}
+        assert shop_event.meta_data["category"] == "Changed in Tickets"
         assert settings.sales_channels == ["web", "organizer"]
         assert not settings.general_settings_configured
         assert get_exhibition_currency(shop_event) == "GBP"
         assert shop_event.currency == "GBP"
         assert order.currency == "EUR"
         assert order.total == Decimal("50.00")
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_public_checkout_rejects_missing_stale_and_legacy_currency_tokens(shop_event):
+    with scopes_disabled():
+        _save_currency(shop_event, "USD")
+        product = _product(shop_event, free_price=True)
+    client = Client()
+    selection = {"product": str(product.pk), f"price_{product.pk}": "51.50"}
+    for invalid in ({}, {"currency": "EUR"}):
+        response = client.post(_url(shop_event, "shop"), {**selection, **invalid})
+        assert response.status_code == 302
+        assert response.url.endswith("#exhibition-packages")
+        assert checkout_session_key(shop_event) not in client.session
+    session = client.session
+    session[checkout_session_key(shop_event)] = {"products": [product.pk], "prices": ["51.50"], "variations": [None]}
+    session.save()
+    assert client.get(_url(shop_event, "shop.checkout.details")).url.endswith("#exhibition-packages")
+    assert not client.get(_url(shop_event, "public_call")).context["selected"]
+    response = client.post(_url(shop_event, "shop"), {**selection, "currency": "USD"})
+    assert response.url == _url(shop_event, "shop.checkout.details")
+    assert client.session[checkout_session_key(shop_event)]["currency"] == "USD"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("public", [True, False])
+def test_order_rechecks_sales_channel_after_currency_lock(shop_event, monkeypatch, public):
+    from exhibition import orders
+    from exhibition.models import lock_exhibition_currency
+
+    with scopes_disabled():
+        settings = ExhibitorSettings.objects.create(event=shop_event)
+        product = _product(shop_event)
+
+        def lock_after_sales_closed(event):
+            locked = lock_exhibition_currency(event)
+            # Simulate the newer General settings visible to a waiter after it
+            # acquires the currency lock; currency itself did not change.
+            ExhibitorSettings.objects.filter(pk=settings.pk).update(sales_channels=["organizer" if public else "web"])
+            return locked
+
+        monkeypatch.setattr(orders, "lock_exhibition_currency", lock_after_sales_closed)
+        with pytest.raises(ExhibitionOrderError, match="not currently on sale" if public else "disabled"):
+            _order(shop_event, product, check_availability=public, expected_currency="EUR")
+        assert not ExhibitionOrder.objects.filter(event=shop_event).exists()

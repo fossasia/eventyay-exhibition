@@ -609,6 +609,12 @@ def get_exhibition_currency_setting(event):
     return ExhibitionCurrency.objects.get_or_create(event=event, defaults={"currency": event.currency})[0]
 
 
+def lock_exhibition_currency(event):
+    """Return the currency row under a lock, within a caller-owned transaction."""
+    get_exhibition_currency_setting(event)
+    return ExhibitionCurrency.objects.select_for_update().get(event=event)
+
+
 def get_exhibition_currency(event, *, initialize=False):
     """Return the Exhibition currency; snapshot it when commerce is first set up.
 
@@ -2766,7 +2772,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
                 self.email,
                 subject,
                 LazyI18nString(body),
-                {},
+                None,
                 self.event,
                 locale=self.locale,
             )
@@ -3177,7 +3183,9 @@ class ExhibitionEmailQueue(LoggedModel):
                 email=self.to_email,
                 subject=self.subject,
                 template=LazyI18nString(self.body),
-                context={},
+                # The queue contains already-rendered Exhibition content;
+                # do not let core mail inject Ticket meta_* values again.
+                context=None,
                 event=self.event,
                 locale=self.locale or None,
                 auto_email=False,

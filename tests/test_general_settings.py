@@ -184,7 +184,9 @@ def test_global_presale_visibility_and_direct_checkout_enforcement(exhibition_ev
     assert "Booth" in response.content.decode()
     assert "Presale starts on" in response.content.decode()
     assert "fieldset disabled" in response.content.decode()
-    assert buyer.post(url(event, "shop"), {"product": [product.pk]}).url.endswith("#exhibition-packages")
+    assert buyer.post(
+        url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [product.pk]}
+    ).url.endswith("#exhibition-packages")
     with scopes_disabled():
         with pytest.raises(ExhibitionOrderError):
             place_exhibition_order(event, [product], organization_name="Demo", name="Buyer", email="buyer@example.com")
@@ -199,7 +201,7 @@ def test_global_presale_visibility_and_direct_checkout_enforcement(exhibition_ev
         obj.presale_start = now() - dt.timedelta(days=1)
         obj.redirect_to_checkout_directly = False
         obj.save()
-    response = buyer.post(url(event, "shop"), {"product": [product.pk]})
+    response = buyer.post(url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [product.pk]})
     assert response.url.endswith("#exhibition-packages")
     assert "Proceed to checkout" in buyer.get(url(event, "public_call")).content.decode()
     assert buyer.get(url(event, "shop") + "?checkout=1").url == url(event, "shop.checkout.details")
@@ -221,7 +223,9 @@ def test_sales_channels_are_independent_and_guard_order_creation(exhibition_even
     body = buyer.get(url(event, "public_call")).content.decode()
     assert "Call for Exhibitors" in body
     assert "Sponsorship and exhibition packages" not in body
-    assert buyer.post(url(event, "shop"), {"product": [product.pk]}).url.endswith("#exhibition-packages")
+    assert buyer.post(
+        url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [product.pk]}
+    ).url.endswith("#exhibition-packages")
     with scopes_disabled():
         with pytest.raises(ExhibitionOrderError):
             place_exhibition_order(event, [product], organization_name="Demo", name="Buyer", email="buyer@example.com")
@@ -334,13 +338,16 @@ def test_cart_confirmation_describes_replacement_not_additive_selection(exhibiti
             event=event, redirect_to_checkout_directly=False, general_settings_configured=True
         )
     buyer = Client()
-    assert buyer.post(url(event, "shop"), {"product": [first.pk]}).status_code == 302
+    assert (
+        buyer.post(url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [first.pk]}).status_code
+        == 302
+    )
     assert buyer.session[checkout_session_key(event)]["products"] == [first.pk]
     buyer.get(url(event, "public_call"))
     with scopes_disabled():
         quota.size = 0
         quota.save(update_fields=["size"])
-    response = buyer.post(url(event, "shop"), {"product": [second.pk]})
+    response = buyer.post(url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [second.pk]})
     assert response.status_code == 302
     assert buyer.session[checkout_session_key(event)]["products"] == [second.pk]
     body = buyer.get(url(event, "public_call")).content.decode()

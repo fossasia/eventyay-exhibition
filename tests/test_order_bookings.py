@@ -16,6 +16,8 @@ from exhibition.models import (
     ExhibitionProductVariation,
     ExhibitionQuestionVariant,
     ExhibitionQuota,
+    get_exhibition_currency,
+    get_exhibition_currency_setting,
 )
 from exhibition.orders import place_exhibition_order, send_order_email
 
@@ -109,7 +111,13 @@ def test_the_back_office_form_creates_a_pending_order(event, django_capture_on_c
     with django_capture_on_commit_callbacks(execute=True):
         response = client.post(
             _url(event, "orders.add"),
-            {**CUSTOMER_DATA, "products": [product.pk], "payment_status": "pending", "send_email": "on"},
+            {
+                "currency": get_exhibition_currency(event),
+                **CUSTOMER_DATA,
+                "products": [product.pk],
+                "payment_status": "pending",
+                "send_email": "on",
+            },
         )
 
     with scopes_disabled():
@@ -130,7 +138,15 @@ def test_the_back_office_form_still_respects_quotas(event):
         quota = ExhibitionQuota.objects.create(event=event, name="Booths", size=0, booth_capacity=True)
         quota.products.set([product])
 
-    client.post(_url(event, "orders.add"), {**CUSTOMER_DATA, "products": [product.pk], "payment_status": "paid"})
+    client.post(
+        _url(event, "orders.add"),
+        {
+            "currency": get_exhibition_currency(event),
+            **CUSTOMER_DATA,
+            "products": [product.pk],
+            "payment_status": "paid",
+        },
+    )
 
     with scopes_disabled():
         assert not ExhibitionOrder.objects.filter(event=event).exists()
@@ -187,6 +203,7 @@ def test_back_office_free_price_can_override_public_bounds(event):
     response = client.post(
         _url(event, "orders.add"),
         {
+            "currency": get_exhibition_currency(event),
             **CUSTOMER_DATA,
             **selection,
             "payment_status": "paid",
@@ -202,3 +219,33 @@ def test_back_office_free_price_can_override_public_bounds(event):
             product.pk: Decimal("10.00"),
             varying.pk: Decimal("300.00"),
         }
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("submitted_currency", [None, "EUR"])
+def test_organizer_currency_retry_keeps_details_and_refreshes_token(event, submitted_currency):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(event, "Negotiated", price="100.00", free_price=True)
+        currency = get_exhibition_currency_setting(event)
+        currency.currency = "USD"
+        currency.save(update_fields=["currency"])
+    price_key = f"price_{product.pk}"
+    data = {**CUSTOMER_DATA, "products": [product.pk], "payment_status": "paid", price_key: "51.50"}
+    if submitted_currency is not None:
+        data["currency"] = submitted_currency
+    response = client.post(_url(event, "orders.add"), data)
+    assert response.status_code == 200
+    assert "currency" in response.context["prices_form"].errors
+    assert 'name="currency" value="USD"' in response.content.decode()
+    assert response.context["order_form"]["name"].value() == CUSTOMER_DATA["name"]
+    assert response.context["prices_form"][price_key].value() == "51.50"
+    with scopes_disabled():
+        assert not ExhibitionOrder.objects.filter(event=event).exists()
+    response = client.post(_url(event, "orders.add"), {**data, "currency": "USD"})
+    assert response.status_code == 302
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.currency == "USD"
+        assert order.total == Decimal("51.50")
