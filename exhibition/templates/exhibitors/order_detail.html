@@ -13,7 +13,7 @@
 
 {% block exhibitors_content %}
     {% if can_change_orders %}
-        {% if order.can_be_approved or order.can_be_marked_paid or order.can_be_cancelled %}
+        {% if order.can_be_approved or order.can_be_marked_paid or order.can_be_cancelled or refund_summary.available %}
             <p class="list-toolbar">
                 {% if order.can_be_approved %}
                     <form method="post" action="{% url 'plugins:exhibition:orders.approve' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" style="display:inline">
@@ -32,6 +32,11 @@
                 {% if order.can_be_marked_paid %}
                     <a href="{% url 'plugins:exhibition:orders.mark_paid' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-success">
                         <i class="fa fa-check"></i> {% trans "Mark as paid" %}
+                    </a>
+                {% endif %}
+                {% if refund_summary.available %}
+                    <a href="{% url 'plugins:exhibition:orders.refund.start' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}" class="btn btn-default">
+                        <i class="fa fa-undo"></i> {% trans "Create a refund" %}
                     </a>
                 {% endif %}
                 {% if order.can_be_cancelled and not order.can_be_approved %}
@@ -81,6 +86,18 @@
                         {% if order.payment_reference %}
                             <dt>{% trans "Payment reference" %}</dt>
                             <dd>{{ order.payment_reference }}</dd>
+                        {% endif %}
+                        {% if refund_summary.paid %}
+                            <dt>{% trans "Paid amount" %}</dt>
+                            <dd>{{ refund_summary.paid|money:order.currency }}</dd>
+                            <dt>{% trans "Refunded amount" %}</dt>
+                            <dd>{{ refund_summary.refunded|money:order.currency }}</dd>
+                            <dt>{% trans "Pending refunds" %}</dt>
+                            <dd>{{ refund_summary.pending|money:order.currency }}</dd>
+                            <dt>{% trans "Net paid amount" %}</dt>
+                            <dd>{{ refund_summary.net_paid|money:order.currency }}</dd>
+                            <dt>{% trans "Refundable amount" %}</dt>
+                            <dd>{{ refund_summary.available|money:order.currency }}</dd>
                         {% endif %}
                     </dl>
                 </div>
@@ -185,6 +202,59 @@
                         </dd>
                     {% endfor %}
                 </dl>
+            </div>
+        </div>
+    {% endif %}
+    {% if refunds %}
+        <div class="panel panel-default">
+            <div class="panel-heading"><h3 class="panel-title">{% trans "Refunds" %}</h3></div>
+            <div class="panel-body">
+                <div class="table-responsive">
+                    <table class="table table-condensed">
+                        <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>{% trans "Start date" %}</th>
+                            <th>{% trans "Completion date" %}</th>
+                            <th>{% trans "Payment method" %}</th>
+                            <th>{% trans "Status" %}</th>
+                            <th>{% trans "Refund reference" %}</th>
+                            <th class="text-right">{% trans "Amount" %}</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for refund in refunds %}
+                            <tr>
+                                <td>{{ refund.pk }}</td>
+                                <td>{{ refund.created|date:"SHORT_DATETIME_FORMAT" }}</td>
+                                <td>{{ refund.execution_date|date:"SHORT_DATETIME_FORMAT"|default:"—" }}</td>
+                                <td>{{ refund.get_method_display }}</td>
+                                <td><span class="label label-{% if refund.state == 'done' %}success{% elif refund.state == 'pending' %}warning{% else %}danger{% endif %}">{{ refund.get_state_display }}</span></td>
+                                <td>{{ refund.reference|default:refund.provider_refund_id|default:"—" }}</td>
+                                <td class="text-right">{{ refund.amount|money:refund.currency }}</td>
+                                <td class="text-right">
+                                    {% if can_change_orders and refund.can_be_processed %}
+                                        <a class="btn btn-primary btn-xs" href="{% url 'plugins:exhibition:orders.refund.done' organizer=request.event.organizer.slug event=request.event.slug code=order.code refund=refund.pk %}">
+                                            <i class="fa fa-check"></i> {% trans "Mark as done" %}
+                                        </a>
+                                        <a class="btn btn-danger btn-xs" href="{% url 'plugins:exhibition:orders.refund.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code refund=refund.pk %}">
+                                            <i class="fa fa-times"></i> {% trans "Cancel refund" %}
+                                        </a>
+                                    {% elif can_change_orders and refund.can_check_provider %}
+                                        <a class="btn btn-primary btn-xs" href="{% url 'plugins:exhibition:orders.refund.check' organizer=request.event.organizer.slug event=request.event.slug code=order.code refund=refund.pk %}">
+                                            <i class="fa fa-refresh"></i> {% trans "Check Stripe refund" %}
+                                        </a>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% if refund.comment %}
+                                <tr><td colspan="8"><strong>{% trans "Refund reason" %}:</strong> {{ refund.comment|linebreaksbr }}</td></tr>
+                            {% endif %}
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     {% endif %}

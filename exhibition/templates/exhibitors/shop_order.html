@@ -99,6 +99,23 @@
                 </div>
             </div>
         {% endif %}
+        {% if refund_summary.refunded or refund_summary.pending %}
+            <div class="panel panel-primary">
+                <div class="panel-heading"><h3 class="panel-title">{% trans "Refunds" %}</h3></div>
+                <div class="panel-body">
+                    {% if refund_summary.refunded %}
+                        <p>{% blocktrans trimmed with amount=refund_summary.refunded|money:order.currency %}
+                            Refunded amount: {{ amount }}
+                        {% endblocktrans %}</p>
+                    {% endif %}
+                    {% if refund_summary.pending %}
+                        <p>{% blocktrans trimmed with amount=refund_summary.pending|money:order.currency %}
+                            Pending refund: {{ amount }}
+                        {% endblocktrans %}</p>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
         {% if order.can_download_invoice %}
             <div class="panel panel-primary">
                 <div class="panel-heading">

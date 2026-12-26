@@ -45,6 +45,7 @@ from .orders import (
     send_order_email,
     usable_payment_providers,
 )
+from .refunds import refund_summary
 from .waitinglist import active_invite_for_code, waiting_list_enabled
 
 QUANTITY_FIELD_PREFIX = "quantity_"
@@ -1119,6 +1120,7 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["invoice_url"] = shop_url(
             self.request.event, "shop.order.invoice", code=order.code, secret=order.secret
         )
+        context["refund_summary"] = refund_summary(order)
         return context
 
 
