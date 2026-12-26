@@ -113,6 +113,7 @@ from .models import (
     ExhibitorVoucher,
     SponsorGroup,
     clear_dependencies_on,
+    exhibition_general_settings,
     prune_dependency_option,
 )
 from .orders import expire_overdue_orders, payment_instructions
@@ -265,7 +266,10 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
     call_is_public = bool(
         settings and not settings.call_private and (settings.call_is_open or not settings.call_hide_after_deadline)
     )
-    if call_is_public or ExhibitionProduct.objects.filter(event=sender).available().exists():
+    if call_is_public or (
+        "web" in exhibition_general_settings(sender).sales_channels
+        and ExhibitionProduct.objects.filter(event=sender).available().exists()
+    ):
         call_label = (localize_event_text(settings.call_headline) if settings else "") or _("Call for Exhibitors")
         links.append(
             format_html(

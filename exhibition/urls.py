@@ -248,6 +248,11 @@ urlpatterns = [
         name="settings",
     ),
     path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/general",
+        SettingsView.as_view(active_tab="general"),
+        name="settings.general",
+    ),
+    path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/exhibitors",
         SettingsView.as_view(active_tab="exhibitors"),
         name="settings.exhibitors",

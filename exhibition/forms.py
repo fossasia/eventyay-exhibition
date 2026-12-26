@@ -62,6 +62,7 @@ from PIL import Image, ImageOps
 from . import mail as mail_helpers
 from .models import (
     DEPENDENCY_PARENT_VARIANTS,
+    EXHIBITION_SALES_CHANNELS,
     LAYOUT_IMAGE_EXTENSIONS,
     ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
@@ -93,6 +94,7 @@ from .models import (
     ExhibitorSettings,
     ExhibitorSocialLink,
     SponsorGroup,
+    get_exhibition_currency,
     get_next_sponsor_group_level,
     order_questions_for,
     order_size_error,
@@ -1162,6 +1164,106 @@ class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
             previous_name = self.previous_layout_name
             transaction.on_commit(lambda: default_storage.delete(previous_name))
         return instance
+
+
+class ExhibitionGeneralSettingsForm(forms.ModelForm):
+    sales_channels = forms.MultipleChoiceField(
+        label=_("Restrict to specific sales channels"),
+        help_text=_("Only sell exhibition products on the following sales channels."),
+        choices=EXHIBITION_SALES_CHANNELS,
+        widget=forms.CheckboxSelectMultiple,
+    )
+    presale_start = SplitDateTimeField(
+        label=_("Start of presale"),
+        help_text=_("Optional. No products will be sold before this date."),
+        required=False,
+        widget=SplitDateTimePickerWidget(),
+    )
+    presale_end = SplitDateTimeField(
+        label=_("End of presale"),
+        help_text=_(
+            "Optional. No products will be sold after this date. If you do not set this value, the presale "
+            "will end after the end date of your event."
+        ),
+        required=False,
+        widget=SplitDateTimePickerWidget(attrs={"data-date-after": "#id_presale_start_0"}),
+    )
+
+    class Meta:
+        model = ExhibitorSettings
+        fields = [
+            "sales_channels",
+            "redirect_to_checkout_directly",
+            "presale_start",
+            "presale_start_show_date",
+            "presale_end",
+            "show_products_outside_presale_period",
+        ]
+        labels = {
+            "redirect_to_checkout_directly": _(
+                "Directly redirect to check-out after a product has been added to the cart."
+            ),
+            "presale_start_show_date": _("Show start date"),
+            "show_products_outside_presale_period": _("Show products outside presale period"),
+        }
+        help_texts = {
+            "presale_start_show_date": _("Show the presale start date before presale has started."),
+            "show_products_outside_presale_period": _(
+                "Show product details before presale has started and after presale has ended"
+            ),
+        }
+
+    def __init__(self, *args, event, can_change_protected_metadata=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.metadata_properties = list(event.organizer.meta_properties.all())
+        for prop in self.metadata_properties:
+            name = f"meta_{prop.pk}"
+            initial = self.instance.general_metadata.get(str(prop.pk), "")
+            disabled = prop.protected and not can_change_protected_metadata
+            if prop.allowed_values:
+                # Preserve a protected previously saved value even if organizer choices have since changed.
+                choices = [
+                    ("", _("Default ({value})").format(value=prop.default) if prop.default else ""),
+                    *((value.strip(), value.strip()) for value in prop.allowed_values.splitlines() if value.strip()),
+                ]
+                if disabled and initial and initial not in {value for value, _label in choices}:
+                    choices.append((initial, initial))
+                field = forms.ChoiceField(choices=choices)
+            else:
+                field = forms.CharField(widget=forms.TextInput(attrs={"placeholder": prop.default}))
+            field.label = prop.name
+            field.initial = initial
+            field.disabled = disabled
+            field.required = False
+            self.fields[name] = field
+
+    @property
+    def metadata_fields(self):
+        return [self[f"meta_{prop.pk}"] for prop in self.metadata_properties]
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("presale_start"), cleaned.get("presale_end")
+        if start and end and start > end:
+            self.add_error("presale_end", _("The end of the presale period has to be later than its start."))
+        return cleaned
+
+    def save(self, commit=True):
+        settings = super().save(commit=False)
+        metadata = dict(settings.general_metadata)
+        for prop in self.metadata_properties:
+            field_name = f"meta_{prop.pk}"
+            if self.fields[field_name].disabled:
+                continue
+            if value := self.cleaned_data.get(field_name):
+                metadata[str(prop.pk)] = value
+            else:
+                metadata.pop(str(prop.pk), None)
+        settings.general_metadata = metadata
+        settings.general_settings_configured = True
+        if commit:
+            settings.save(update_fields=[*self.Meta.fields, "general_metadata", "general_settings_configured"])
+        return settings
 
 
 class CallSettingsForm(I18nModelForm):
@@ -2777,8 +2879,9 @@ class ExhibitionProductVariationForm(I18nModelForm):
             kwargs["event"] = event
         super().__init__(*args, **kwargs)
         if self.event:
-            change_decimal_field(self.fields["price"], self.event.currency)
-            change_decimal_field(self.fields["original_price"], self.event.currency)
+            currency = get_exhibition_currency(self.event)
+            change_decimal_field(self.fields["price"], currency)
+            change_decimal_field(self.fields["original_price"], currency)
             self.fields["available_until"].help_text = _(
                 "After this time the variation can no longer be bought. Event time zone (%(tz)s)."
             ) % {"tz": self.event.settings.timezone}
@@ -2977,10 +3080,11 @@ class ExhibitionProductForm(I18nModelForm):
         self.fields["picture"].max_size = django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]
         self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
         self.fields["picture"].widget.attrs["data-event-settings-image-tools"] = "enabled"
-        change_decimal_field(self.fields["price"], self.event.currency)
-        change_decimal_field(self.fields["free_price_min"], self.event.currency)
-        change_decimal_field(self.fields["free_price_max"], self.event.currency)
-        change_decimal_field(self.fields["original_price"], self.event.currency)
+        currency = get_exhibition_currency(self.event)
+        change_decimal_field(self.fields["price"], currency)
+        change_decimal_field(self.fields["free_price_min"], currency)
+        change_decimal_field(self.fields["free_price_max"], currency)
+        change_decimal_field(self.fields["original_price"], currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -3130,6 +3234,7 @@ class ExhibitionOrderProductsForm(forms.Form):
             .filter(_has_active_variation=False)
             .in_sales_order()
         )
+        currency = get_exhibition_currency(event)
         self.variations = list(
             ExhibitionProductVariation.objects.filter(product__event=event, active=True)
             .select_related("product")
@@ -3137,11 +3242,11 @@ class ExhibitionOrderProductsForm(forms.Form):
         )
         for product in self.products:
             self.fields[self.quantity_field_name(product)] = self.quantity_field(
-                f"{product} ({money_filter(product.price, event.currency)})", product
+                f"{product} ({money_filter(product.price, currency)})", product
             )
         for variation in self.variations:
             self.fields[self.variation_quantity_field_name(variation)] = self.quantity_field(
-                f"{variation.product} – {variation} ({money_filter(variation.display_price, event.currency)})",
+                f"{variation.product} – {variation} ({money_filter(variation.display_price, currency)})",
                 variation.product,
             )
 
@@ -3211,8 +3316,12 @@ class ExhibitionOrderProductsForm(forms.Form):
 class ExhibitionOrderPricesForm(forms.Form):
     """Organisers may override the price of a free-price product without public bounds."""
 
+    currency = forms.CharField(widget=forms.HiddenInput, required=False)
+
     def __init__(self, *args, event, line_items, **kwargs):
         super().__init__(*args, **kwargs)
+        self.current_currency = get_exhibition_currency(event)
+        self.fields["currency"].initial = self.current_currency
         self.price_keys = []
         for product, variation in line_items:
             key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
@@ -3227,7 +3336,20 @@ class ExhibitionOrderPricesForm(forms.Form):
                     required=False,
                     initial=variation.display_price if variation else product.price,
                 )
-                change_decimal_field(self.fields[key], event.currency)
+                change_decimal_field(self.fields[key], self.current_currency)
+
+    def clean_currency(self):
+        currency = self.cleaned_data["currency"]
+        if currency != self.current_currency:
+            raise ValidationError(_("The exhibition currency has changed. Please review your selection."))
+        return currency
+
+    def refresh_currency_for_retry(self, currency):
+        """Keep bound prices/errors, but render a fresh hidden token for explicit review."""
+        self.data = self.data.copy()
+        self.data[self.add_prefix("currency")] = currency
+        self.current_currency = currency
+        self.fields["currency"].initial = currency
 
     @property
     def prices(self):
