@@ -25,6 +25,7 @@ from exhibition.models import (
     ExhibitionProductVariation,
     ExhibitionQuota,
     ExhibitionQuotaExceeded,
+    get_exhibition_currency,
 )
 from exhibition.orders import (
     ExhibitionOrderError,
@@ -133,12 +134,13 @@ def test_variation_quota_sold_out_blocks_order(event):
 
 @pytest.mark.django_db
 @override_settings(SITE_URL="https://testserver")
-def test_organizer_can_manage_variations_on_product_form(event):
+@pytest.mark.parametrize("creating", [True, False])
+def test_organizer_can_manage_variations_on_product_form(event, creating):
     client = _organizer_client(event)
     with scopes_disabled():
-        product = _product(event, "Standard Booth")
-
-    response = client.get(_url(event, "products.edit", pk=product.pk))
+        product = None if creating else _product(event, "Standard Booth")
+    target = _url(event, "products.add") if creating else _url(event, "products.edit", pk=product.pk)
+    response = client.get(target)
     assert response.status_code == 200
     assert b"Variations" in response.content
     assert b"variations-TOTAL_FORMS" in response.content
@@ -165,9 +167,22 @@ def test_organizer_can_manage_variations_on_product_form(event):
         "variations-1-active": "on",
         "variations-1-ORDER": "1",
     }
-    response = client.post(_url(event, "products.edit", pk=product.pk), data)
+    with CaptureQueriesContext(connection) as queries:
+        response = client.post(target, data)
     assert response.status_code == 302
+    statements = [q["sql"].upper() for q in queries.captured_queries]
+    lock_index = next(
+        i for i, sql in enumerate(statements) if "EXHIBITION_EXHIBITIONCURRENCY" in sql and "FOR UPDATE" in sql
+    )
+    writes = [
+        i
+        for i, sql in enumerate(statements)
+        if "EXHIBITION_EXHIBITIONPRODUCT" in sql and sql.startswith(("UPDATE ", "INSERT "))
+    ]
+    assert writes and lock_index < min(writes)
     with scopes_disabled():
+        if creating:
+            product = ExhibitionProduct.objects.get(event=event)
         variations = list(product.variations.order_by("position"))
         assert [v.localized_name for v in variations] == ["Large", "Small"]
         assert variations[0].price == Decimal("1500.00")
@@ -190,7 +205,7 @@ def test_shop_lists_variations_and_checkout_stores_selection(event):
 
     response = client.post(
         _url(event, "shop"),
-        {"variation": str(large.pk)},
+        {"currency": get_exhibition_currency(event), "variation": str(large.pk)},
     )
     assert response.status_code == 302
     cart = client.session.get(checkout_session_key(event), {})
@@ -233,7 +248,7 @@ def test_public_call_renders_compact_variation_ui_and_expanded_setting(event):
     assert "availability-box--compact" in html
     assert "900" in html and "1,500" in html
 
-    client.post(_url(event, "shop"), {"variation": str(small.pk)})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "variation": str(small.pk)})
     reopened_html = client.get(_url(event, "public_call")).content.decode()
     assert re.search(rf'id="exhibition-product-{product.pk}"\s+open>', reopened_html)
 
@@ -254,7 +269,9 @@ def test_deactivating_last_variation_mid_checkout_rejects_checkout(event):
         product = _product(event, "Booth Package", price="1000.00")
         only_var = _variation(product, "Only Option", price="1500.00")
 
-    response = client.post(_url(event, "shop"), {"variation": str(only_var.pk)})
+    response = client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), "variation": str(only_var.pk)}
+    )
     assert response.status_code == 302
 
     with scopes_disabled():
@@ -508,10 +525,20 @@ def test_variation_sales_period_enforcement_and_sellout_auto_open(event):
         q_early = ExhibitionQuota.objects.create(event=event, name="Early quota", size=1)
         q_early.variations.add(early)
 
-    assert client.post(_url(event, "shop"), {"variation": str(ended.pk)}).status_code == 302
+    assert (
+        client.post(
+            _url(event, "shop"), {"currency": get_exhibition_currency(event), "variation": str(ended.pk)}
+        ).status_code
+        == 302
+    )
     assert checkout_session_key(event) not in client.session
 
-    assert client.post(_url(event, "shop"), {"variation": str(regular.pk)}).status_code == 302
+    assert (
+        client.post(
+            _url(event, "shop"), {"currency": get_exhibition_currency(event), "variation": str(regular.pk)}
+        ).status_code
+        == 302
+    )
     assert checkout_session_key(event) not in client.session
 
     with scopes_disabled():
@@ -542,7 +569,7 @@ def test_variation_sales_period_enforcement_and_sellout_auto_open(event):
         assert early.remaining_capacity() == 0
         assert regular.is_available() is True
 
-    resp = client.post(_url(event, "shop"), {"variation": str(regular.pk)})
+    resp = client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "variation": str(regular.pk)})
     assert resp.status_code == 302
     assert client.session[checkout_session_key(event)]["variations"] == [regular.pk]
 

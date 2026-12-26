@@ -11,6 +11,7 @@ from exhibition.models import (
     ExhibitionOrder,
     ExhibitionProduct,
     ExhibitionProductVariation,
+    get_exhibition_currency,
 )
 from exhibition.orders import (
     ExhibitionOrderError,
@@ -145,7 +146,7 @@ def test_public_checkout_free_price_validation_order_and_emails(event, django_ca
     for bad_val in ("59.99", "200.01", "-10", "not-a-number"):
         bad_resp = client.post(
             _url(event, "shop"),
-            {"product": str(product.pk), f"price_{product.pk}": bad_val},
+            {"currency": get_exhibition_currency(event), "product": str(product.pk), f"price_{product.pk}": bad_val},
         )
         assert bad_resp.status_code == 302
         assert bad_resp.url.endswith("#exhibition-packages")
@@ -154,7 +155,7 @@ def test_public_checkout_free_price_validation_order_and_emails(event, django_ca
     # Tampered price on a fixed-price product is ignored.
     fixed_resp = client.post(
         _url(event, "shop"),
-        {"product": str(fixed.pk), f"price_{fixed.pk}": "1.00"},
+        {"currency": get_exhibition_currency(event), "product": str(fixed.pk), f"price_{fixed.pk}": "1.00"},
     )
     assert fixed_resp.status_code == 302
     assert client.session[checkout_session_key(event)]["prices"] == ["300.00"]
@@ -162,7 +163,7 @@ def test_public_checkout_free_price_validation_order_and_emails(event, django_ca
     mail.outbox.clear()
     ok_resp = client.post(
         _url(event, "shop"),
-        {"product": str(product.pk), f"price_{product.pk}": "125.50"},
+        {"currency": get_exhibition_currency(event), "product": str(product.pk), f"price_{product.pk}": "125.50"},
     )
     assert ok_resp.status_code == 302
     assert client.session[checkout_session_key(event)]["prices"] == ["125.50"]
@@ -200,7 +201,10 @@ def test_free_price_zero_min_and_mid_checkout_bound_change(event):
 
     client = Client()
     assert (
-        client.post(_url(event, "shop"), {"product": str(donation.pk), f"price_{donation.pk}": "0.00"}).status_code
+        client.post(
+            _url(event, "shop"),
+            {"currency": get_exhibition_currency(event), "product": str(donation.pk), f"price_{donation.pk}": "0.00"},
+        ).status_code
         == 302
     )
     details = client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
@@ -285,6 +289,7 @@ def test_variation_free_price_input_uses_selected_variation_amount(event):
     response = client.post(
         _url(event, "shop"),
         {
+            "currency": get_exhibition_currency(event),
             "variation": str(variation.pk),
             f"price_{product.pk}_{variation.pk}": "125.00",
             f"price_{product.pk}_{other.pk}": "175.00",
@@ -300,6 +305,7 @@ def test_variation_free_price_input_uses_selected_variation_amount(event):
     response = client.post(
         _url(event, "shop"),
         {
+            "currency": get_exhibition_currency(event),
             "variation": [str(variation.pk), str(other.pk)],
             f"price_{product.pk}_{variation.pk}": "125.00",
             f"price_{product.pk}_{other.pk}": "175.00",

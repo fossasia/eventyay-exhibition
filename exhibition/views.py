@@ -47,6 +47,7 @@ from .forms import (
     ExhibitionCustomEmailTemplateForm,
     ExhibitionDefaultFieldForm,
     ExhibitionEmailQueueForm,
+    ExhibitionGeneralSettingsForm,
     ExhibitionLayoutForm,
     ExhibitionMailTemplatesForm,
     ExhibitionOrderBookingForm,
@@ -142,6 +143,7 @@ from .models import (
     ExhibitorSettings,
     ExhibitorVoucher,
     SponsorGroup,
+    exhibition_general_settings,
     get_next_sponsor_group_level,
     storable_request_field_settings,
 )
@@ -502,12 +504,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     def get_active_tab(self):
         tab = self.request.GET.get("tab") or self.request.POST.get("tab") or self.active_tab
-        if tab not in {"exhibitors", "sponsors", "call", "vouchers", "leads"}:
+        if tab not in {"general", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
             return "exhibitors"
         return tab
 
     def get_settings_url(self, tab):
         route_names = {
+            "general": "plugins:exhibition:settings.general",
             "call": "plugins:exhibition:settings.call",
             "sponsors": "plugins:exhibition:settings.sponsors",
             "vouchers": "plugins:exhibition:settings.vouchers",
@@ -518,6 +521,21 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             route_name,
             kwargs=event_kwargs(self.request.event),
         )
+
+    def get_currency_form(self, data=None, for_update=False):
+        """Build the independent General currency field.
+
+        The caller must hold an atomic transaction when for_update is True.
+        """
+        from .currency import ExhibitionCurrencyForm
+        from .models import get_exhibition_currency_setting, lock_exhibition_currency
+
+        currency_setting = (
+            lock_exhibition_currency(self.request.event)
+            if for_update
+            else get_exhibition_currency_setting(self.request.event)
+        )
+        return ExhibitionCurrencyForm(data=data, instance=currency_setting)
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -534,6 +552,11 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         allow_blob_image_previews(self.request)
         add_external_image_csp_sources(self.request, [settings.visible_layout_url] if settings.layout_image else [])
         ctx["active_tab"] = self.get_active_tab()
+        if ctx["active_tab"] == "general":
+            ctx["currency_form"] = kwargs.get("currency_form") or self.get_currency_form()
+            ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
+                settings
+            )
 
         edit_group_forms = kwargs.get("edit_group_forms", {})
         sponsor_groups = list(
@@ -569,6 +592,17 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         ctx["show_add_group_form"] = kwargs.get("show_add_group_form", False)
         ctx["expanded_group_pk"] = kwargs.get("expanded_group_pk")
         return ctx
+
+    def get_general_settings_form(self, settings, data=None):
+        event = self.request.event
+        return ExhibitionGeneralSettingsForm(
+            data=data,
+            instance=settings,
+            event=event,
+            can_change_protected_metadata=self.request.user.has_organizer_permission(
+                event.organizer, "can_change_organizer_settings", request=self.request
+            ),
+        )
 
     SYSTEM_QUESTION_FIELD_LABELS = {
         "company": _("Company name"),
@@ -611,12 +645,31 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
     def get_next_sponsor_group_level(self):
         return get_next_sponsor_group_level(self.request.event)
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        settings = ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
+        # All settings tabs share this row. Lock before reading it so a sibling
+        # ModelForm save cannot restore stale General fields after another tab saves.
+        settings = ExhibitorSettings.objects.select_for_update().get_or_create(event=self.request.event)[0]
         action = request.POST.get("action", "save_exhibitor_settings")
         active_tab = self.get_active_tab()
         # Any form below that fails validation renders the page again, and the list context needs this.
         self.object_list = self.get_queryset()
+
+        if action == "save_general_settings":
+            form = self.get_general_settings_form(settings, request.POST)
+            currency_form = self.get_currency_form(data=request.POST, for_update=True)
+            general_valid = form.is_valid()
+            currency_valid = currency_form.is_valid()
+            if not general_valid or not currency_valid:
+                return self.render_to_response(
+                    self.get_context_data(general_settings_form=form, currency_form=currency_form)
+                )
+            form.save()
+            currency_form.save()
+            changed = list(form.changed_data) + list(currency_form.changed_data)
+            settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
+            messages.success(request, _("Settings have been saved."))
+            return redirect(self.get_settings_url("general"))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")
@@ -985,13 +1038,15 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
 
     @cached_property
     def packages(self):
+        if "web" not in self.get_exhibition_settings().sales_channels:
+            return []
         return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def page_is_visible(self, settings):
         return bool(self.packages) or self.call_is_visible(settings)
 
     def get(self, request, *args, **kwargs):
-        if self.waiting_invite:
+        if self.waiting_invite and self.get_exhibition_settings().web_sales_open:
             from .shop import ShopIndexView
 
             return ShopIndexView.as_view()(request, *args, **kwargs)
@@ -1005,8 +1060,24 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["show_call"] = self.call_is_visible(settings)
         context["call_is_open"] = self.is_call_open(settings)
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
+        from .models import get_exhibition_currency
+
+        currency = get_exhibition_currency(self.request.event)
+        context["exhibition_currency"] = currency
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
-        context["products_by_category"] = group_by_category(self.packages)
+        if cart.get("products") and cart.get("currency") != currency:
+            # A currency change invalidates the old quote, including values
+            # restored into the product selector when returning to this page.
+            cart = {}
+        context["sale_status"] = settings.presale_status()
+        context["sale_open"] = settings.web_sales_open
+        context["has_packages"] = bool(self.packages)
+        context["products_by_category"] = (
+            group_by_category(self.packages)
+            if settings.web_sales_open or settings.show_products_outside_presale_period
+            else []
+        )
+        context["cart_has_products"] = bool(cart.get("products"))
         cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])
         if len(cart_variations) < len(cart_products):
@@ -2326,7 +2397,12 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
 
 class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        from .models import lock_exhibition_currency
+
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = None
         form = self.get_form()
         if self.is_valid(form):
@@ -2355,7 +2431,12 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
 
 
 class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        from .models import lock_exhibition_currency
+
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = self.get_object()
         form = self.get_form()
         if self.is_valid(form):
@@ -2648,6 +2729,9 @@ class ExhibitionOrderListView(ExhibitionOrderMixin, FilteredListMixin, ListView)
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["can_change_orders"] = self.can_change_orders()
+        context["can_create_orders"] = (
+            context["can_change_orders"] and exhibition_general_settings(self.request.event).organizer_sales_enabled
+        )
         names = payment_method_names(self.request.event)
         for order in context["orders"]:
             order.payment_method_name = names.get(order.payment_provider, order.payment_provider)
@@ -2751,6 +2835,8 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         return order_form, booking_form
 
     def get(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         context = self.get_context_data(products_form=products_form)
         if products_form.is_bound and products_form.is_valid():
@@ -2763,6 +2849,8 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         if not products_form.is_valid():
             messages.error(request, _("Please select at least one product."))
@@ -2781,7 +2869,12 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             booking_form=booking_form,
             prices_form=prices_form,
         )
-        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
+        order_valid = order_form.is_valid()
+        booking_valid = booking_form.is_valid()
+        prices_valid = prices_form.is_valid()
+        if not (order_valid and booking_valid and prices_valid):
+            if "currency" in prices_form.errors:
+                prices_form.refresh_currency_for_retry(prices_form.current_currency)
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
@@ -2796,11 +2889,20 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
                 check_availability=False,
                 paid=booking_form.paid,
                 payment_reference=booking_form.cleaned_data["payment_reference"],
+                expected_currency=prices_form.cleaned_data["currency"],
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("One of the products is sold out. Free up room in its quotas first."))
             return self.render_to_response(context)
         except ExhibitionOrderError:
+            from .models import get_exhibition_currency
+
+            current_currency = get_exhibition_currency(request.event)
+            if current_currency != prices_form.current_currency:
+                prices_form.add_error(
+                    "currency", _("The exhibition currency has changed. Please review your selection.")
+                )
+                prices_form.refresh_currency_for_retry(current_currency)
             messages.error(request, _("The order could not be created."))
             return self.render_to_response(context)
         if booking_form.cleaned_data["send_email"]:

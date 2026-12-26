@@ -31,6 +31,8 @@ from .models import (
     ExhibitionProductVariation,
     ExhibitionQuotaCache,
     ExhibitionQuotaExceeded,
+    exhibition_general_settings,
+    get_exhibition_currency,
 )
 from .orders import payment_instructions, place_exhibition_order, send_order_email, usable_payment_providers
 from .waitinglist import active_invite_for_code, waiting_list_enabled
@@ -171,6 +173,13 @@ def delete_checkout_files(files):
 class ShopIndexView(View):
     """Starts the checkout with the packages picked on the call for exhibitors page."""
 
+    def dispatch(self, request, *args, **kwargs):
+        self.general_settings = exhibition_general_settings(request.event)
+        if not self.general_settings.web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
+        return super().dispatch(request, *args, **kwargs)
+
     @cached_property
     def waiting_invite(self):
         code = self.request.GET.get("waiting_invite") or self.request.POST.get("waiting_invite")
@@ -186,6 +195,7 @@ class ShopIndexView(View):
             key = checkout_session_key(request.event)
             cart = request.session.get(key, {})
             cart["products"] = [invite.product_id]
+            cart["currency"] = get_exhibition_currency(request.event)
             # The invite replaces the cart, so drop variations and chosen prices from an earlier selection.
             cart["variations"] = [None]
             cart.pop("prices", None)
@@ -201,6 +211,14 @@ class ShopIndexView(View):
             if invite.product.addons.exists():
                 return redirect(shop_url(request.event, "shop.checkout.addons"))
             return redirect(shop_url(request.event, "shop.checkout.details"))
+        if request.GET.get("checkout") == "1":
+            cart = request.session.get(checkout_session_key(request.event), {})
+            if cart.get("products"):
+                if ExhibitionProduct.objects.filter(
+                    event=request.event, pk__in=cart["products"], addons__isnull=False
+                ).exists():
+                    return redirect(shop_url(request.event, "shop.checkout.addons"))
+                return redirect(shop_url(request.event, "shop.checkout.details"))
         return redirect(packages_url(request.event))
 
     def post(self, request, *args, **kwargs):
@@ -259,18 +277,27 @@ class ShopIndexView(View):
                 _("{products} is sold out.").format(products=", ".join(str(product) for product in sold_out)),
             )
             return redirect(packages_url(request.event))
+        currency = get_exhibition_currency(request.event)
+        if request.POST.get("currency") != currency:
+            messages.error(request, _("The exhibition currency has changed. Please review your selection."))
+            return redirect(packages_url(request.event))
         chosen_prices = []
         for product, variation in zip(chosen_products, chosen_variations, strict=True):
             price_key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
             raw_price = request.POST.get(price_key, "") if product.free_price else None
             try:
-                chosen_prices.append(product.resolve_custom_price(raw_price, validate_bounds=True, variation=variation))
+                chosen_prices.append(
+                    product.resolve_custom_price(
+                        raw_price, validate_bounds=True, variation=variation, currency=currency
+                    )
+                )
             except ExhibitionOrderError as exc:
                 messages.error(request, str(exc))
                 return redirect(packages_url(request.event))
         key = checkout_session_key(request.event)
         cart = request.session.get(key, {})
         cart["products"] = [product.pk for product in chosen_products]
+        cart["currency"] = currency
         cart["variations"] = [variation.pk if variation else None for variation in chosen_variations]
         cart["prices"] = [str(unit_price) for unit_price in chosen_prices]
         if self.waiting_invite and self.waiting_invite.product_id in cart["products"]:
@@ -279,6 +306,17 @@ class ShopIndexView(View):
             cart.pop("waiting_invite", None)
         cart.pop("addons", None)
         request.session[key] = cart
+        if not self.general_settings.redirect_to_checkout_directly:
+            messages.success(
+                request,
+                _("Your cart now contains: {products}.").format(
+                    products=", ".join(
+                        f"{product} – {variation}" if variation else str(product)
+                        for product, variation in zip(chosen_products, chosen_variations, strict=True)
+                    )
+                ),
+            )
+            return redirect(packages_url(request.event))
         if any(p.addons.exists() for p in chosen_products):
             return redirect(shop_url(request.event, "shop.checkout.addons"))
         return redirect(shop_url(request.event, "shop.checkout.details"))
@@ -288,6 +326,10 @@ class ShopCheckoutMixin:
     """A checkout step working on the products and answers kept in the buyer's session."""
 
     step = None
+
+    @cached_property
+    def currency(self):
+        return get_exhibition_currency(self.request.event)
 
     @property
     def cart(self):
@@ -445,7 +487,10 @@ class ShopCheckoutMixin:
             try:
                 resolved.append(
                     product.resolve_custom_price(
-                        raw_price if product.free_price else None, validate_bounds=True, variation=variation
+                        raw_price if product.free_price else None,
+                        validate_bounds=True,
+                        variation=variation,
+                        currency=self.currency,
                     )
                 )
             except ExhibitionOrderError as exc:
@@ -499,6 +544,12 @@ class ShopCheckoutMixin:
         return any(product.require_approval for product in self.all_products)
 
     def dispatch(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
+        if self.cart.get("products") and self.cart.get("currency") != self.currency:
+            messages.error(request, _("The exhibition currency has changed. Please review your selection."))
+            return redirect(packages_url(request.event))
         if not self.cart.get("products"):
             messages.info(request, _("Please select the products you want to order."))
             return redirect(packages_url(request.event))
@@ -575,6 +626,7 @@ class ShopCheckoutMixin:
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["event"] = self.request.event
+        context["exhibition_currency"] = self.currency
         context["products"] = self.products
         context["total"] = self.total
         context["summary_entries"] = self.summary_entries
@@ -915,6 +967,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
                 payment_provider=self.payment_provider.identifier if self.payment_provider else "",
                 user=request.user if request.user.is_authenticated else None,
                 waiting_invite_code=self.cart.get("waiting_invite"),
+                expected_currency=self.currency,
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("Sorry, one of the selected products has sold out in the meantime."))

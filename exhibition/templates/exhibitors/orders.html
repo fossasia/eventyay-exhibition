@@ -16,7 +16,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
-    {% if can_change_orders %}
+    {% if can_create_orders %}
         <p class="list-toolbar">
             <a href="{% url 'plugins:exhibition:orders.add' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-primary">
                 <i class="fa fa-plus"></i> {% trans "Create order" %}
