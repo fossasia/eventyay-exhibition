@@ -13,6 +13,7 @@ from exhibition.models import (
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
     ExhibitionProductVariation,
+    get_exhibition_currency,
 )
 
 CUSTOMER_DATA = {
@@ -162,7 +163,12 @@ def test_checkout_original_price_is_cosmetic(shop_event, free_price, chosen_pric
     client = Client()
     assert (
         client.post(
-            _url(shop_event, "shop"), {"product": str(product.pk), f"price_{product.pk}": chosen_price}
+            _url(shop_event, "shop"),
+            {
+                "currency": get_exhibition_currency(shop_event),
+                "product": str(product.pk),
+                f"price_{product.pk}": chosen_price,
+            },
         ).status_code
         == 302
     )
@@ -194,7 +200,12 @@ def test_variation_checkout_uses_the_selected_variation_comparison_price(shop_ev
             price=Decimal("80.00"),
         )
     client = Client()
-    assert client.post(_url(shop_event, "shop"), {"variation": str(variation.pk)}).status_code == 302
+    assert (
+        client.post(
+            _url(shop_event, "shop"), {"currency": get_exhibition_currency(shop_event), "variation": str(variation.pk)}
+        ).status_code
+        == 302
+    )
     client.post(_url(shop_event, "shop.checkout.details"), CUSTOMER_DATA)
     client.post(_url(shop_event, "shop.checkout.payment"), {"payment": "manual"})
     confirm = client.get(_url(shop_event, "shop.checkout.confirm"))
@@ -213,7 +224,9 @@ def test_zero_variation_override_is_not_replaced_at_checkout(shop_event):
             product=product, value={"en": "Large"}, price=Decimal("50.00"), original_price=Decimal("0.00")
         )
     client = Client()
-    client.post(_url(shop_event, "shop"), {"variation": str(variation.pk)})
+    client.post(
+        _url(shop_event, "shop"), {"currency": get_exhibition_currency(shop_event), "variation": str(variation.pk)}
+    )
     client.post(_url(shop_event, "shop.checkout.details"), CUSTOMER_DATA)
     client.post(_url(shop_event, "shop.checkout.payment"), {"payment": "manual"})
     confirm = client.get(_url(shop_event, "shop.checkout.confirm"))
@@ -258,7 +271,7 @@ def test_addon_original_price_does_not_confuse_included_packages(shop_event, pri
             price_included=price_included,
         )
     client = Client()
-    client.post(_url(shop_event, "shop"), {"product": str(product.pk)})
+    client.post(_url(shop_event, "shop"), {"currency": get_exhibition_currency(shop_event), "product": str(product.pk)})
     addons_page = client.get(_url(shop_event, "shop.checkout.addons"))
     assert any("15.00" in text for text in _del_text(addons_page.content)) == (not price_included)
     client.post(_url(shop_event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(addon.pk)})

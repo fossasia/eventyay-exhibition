@@ -1,0 +1,57 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+{% load bootstrap3 %}
+{% load money %}
+
+{% block title %}{% trans "Refund order" %}{% endblock %}
+{% block exhibitors_header %}
+    <h1>{% trans "Refund order" %}
+        <a class="btn btn-link btn-lg" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
+            {% blocktrans trimmed with code=order.code %}Back to order {{ code }}{% endblocktrans %}
+        </a>
+    </h1>
+{% endblock %}
+
+{% block exhibitors_content %}
+    <form method="post" action="" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form_errors form error_types="all" %}
+        {{ form.request_id }}
+        {{ form.expected_available }}
+        <p>{% blocktrans trimmed with amount=refund_summary.paid|money:order.currency %}
+            Original paid amount: <strong>{{ amount }}</strong>
+        {% endblocktrans %}</p>
+        <p>{% blocktrans trimmed with amount=refund_summary.available|money:order.currency %}
+            Remaining refundable amount: <strong>{{ amount }}</strong>
+        {% endblocktrans %}</p>
+        <fieldset>
+            <legend>{% trans "How much do you want to refund?" %}</legend>
+            {% bootstrap_field form.mode show_label=False layout="control" %}
+            {% bootstrap_field form.partial_amount addon_after=order.currency layout="control" %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "What should happen to the order?" %}</legend>
+            {% if order.can_be_cancelled %}
+                {% bootstrap_field form.action show_label=False layout="control" %}
+            {% else %}
+                <input type="hidden" name="action" value="keep">
+                <p>{% trans "The order is already cancelled." %}</p>
+            {% endif %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Choose how to refund" %}</legend>
+            {% bootstrap_field form.method show_label=False layout="control" %}
+            <div class="alert alert-info">
+                {% trans "Manual refunds are recorded as pending. Return the money outside Eventyay and then mark the refund as done." %}
+                {% if form.method.field.choices|length > 1 %}
+                    {% trans "Stripe refunds are submitted to the original verified payment. A pending Stripe refund is only marked done after Stripe confirms it." %}
+                {% endif %}
+            </div>
+            {% bootstrap_field form.comment layout="control" %}
+        </fieldset>
+        <div class="form-group submit-group">
+            <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "Cancel" %}</a>
+            <button class="btn btn-primary btn-save btn-lg" type="submit">{% trans "Create refund" %}</button>
+        </div>
+    </form>
+{% endblock %}

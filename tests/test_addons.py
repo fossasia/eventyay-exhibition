@@ -12,6 +12,7 @@ from exhibition.models import (
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
     ExhibitionQuota,
+    get_exhibition_currency,
 )
 from exhibition.shop import checkout_session_key, shop_products
 
@@ -222,7 +223,7 @@ def test_checkout_addon_selection_and_validation(event):
         )
 
     client = Client()
-    response = client.post(_url(event, "shop"), {"product": [base.pk]})
+    response = client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
     assert response.url == _url(event, "shop.checkout.addons")
 
     field = f"addon_0_{rule.pk}"
@@ -265,7 +266,7 @@ def test_order_places_addons_with_quota_and_nested_display(event, django_capture
         )
 
     client = Client()
-    client.post(_url(event, "shop"), {"product": [base.pk]})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
     client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(perk.pk)})
     client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
     client.post(_url(event, "shop.checkout.payment"), {"payment": "manual"})

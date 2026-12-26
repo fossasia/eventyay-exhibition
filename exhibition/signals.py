@@ -65,6 +65,10 @@ from .models import (
     LOG_ORDER_QUESTION_ADDED,
     LOG_ORDER_QUESTION_CHANGED,
     LOG_ORDER_QUESTION_DELETED,
+    LOG_ORDER_REFUND_CANCELLED,
+    LOG_ORDER_REFUND_CREATED,
+    LOG_ORDER_REFUND_DONE,
+    LOG_ORDER_REFUND_FAILED,
     LOG_ORDER_STRIPE_RECONCILED,
     LOG_ORGANIZATION_ADDED,
     LOG_ORGANIZATION_CHANGED,
@@ -114,6 +118,7 @@ from .models import (
     ExhibitorVoucher,
     SponsorGroup,
     clear_dependencies_on,
+    exhibition_general_settings,
     prune_dependency_option,
 )
 from .orders import expire_overdue_orders, payment_instructions
@@ -266,7 +271,10 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
     call_is_public = bool(
         settings and not settings.call_private and (settings.call_is_open or not settings.call_hide_after_deadline)
     )
-    if call_is_public or ExhibitionProduct.objects.filter(event=sender).available().exists():
+    if call_is_public or (
+        "web" in exhibition_general_settings(sender).sales_channels
+        and ExhibitionProduct.objects.filter(event=sender).available().exists()
+    ):
         call_label = (localize_event_text(settings.call_headline) if settings else "") or _("Call for Exhibitors")
         links.append(
             format_html(
@@ -617,6 +625,10 @@ LOG_ENTRY_LABELS = {
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
     LOG_ORDER_STRIPE_RECONCILED: _("Organizer checked the original Stripe checkout."),
+    LOG_ORDER_REFUND_CREATED: _("Exhibition order refund created."),
+    LOG_ORDER_REFUND_DONE: _("Exhibition order refund marked as done."),
+    LOG_ORDER_REFUND_CANCELLED: _("Exhibition order refund cancelled."),
+    LOG_ORDER_REFUND_FAILED: _("Exhibition order refund failed at the payment provider."),
     LOG_WAITINGLIST_INVITE: _("Exhibition waiting-list invite sent."),
     LOG_WAITINGLIST_DELETED: _("Exhibition waiting-list entry deleted."),
     LOG_QUOTA_ADDED: _("Exhibition quota created."),
