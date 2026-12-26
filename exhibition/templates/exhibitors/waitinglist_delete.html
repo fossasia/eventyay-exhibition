@@ -1,0 +1,22 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+
+{% block title %}{{ request.event.name }} - {% trans "Delete waiting list entry" %}{% endblock %}
+
+{% block exhibitors_header %}
+    <h1>{% trans "Delete waiting list entry" %}</h1>
+{% endblock %}
+
+{% block exhibitors_content %}
+    <p>
+        {% blocktrans trimmed with email=entry.email product=entry.product %}
+            Do you really want to remove <strong>{{ email }}</strong> from the waiting list for
+            <strong>{{ product }}</strong>?
+        {% endblocktrans %}
+    </p>
+    <form method="post">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-danger">{% trans "Delete" %}</button>
+        <a href="{% url 'plugins:exhibition:products.waitinglist' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-default">{% trans "Cancel" %}</a>
+    </form>
+{% endblock %}

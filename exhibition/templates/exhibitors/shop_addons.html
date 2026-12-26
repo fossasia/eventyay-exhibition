@@ -80,7 +80,12 @@
                                                         {% elif cat_group.rule.price_included %}
                                                             <span class="text-success font-weight-bold">{% trans "Free" %}</span>
                                                         {% else %}
-                                                            <strong>{{ prod.price|money:event.currency }}</strong>
+                                                            {% if prod.display_original_price %}
+                                                                <del>{{ prod.display_original_price|money:event.currency }}</del>
+                                                                <ins>{{ prod.price|money:event.currency }}</ins>
+                                                            {% else %}
+                                                                <strong>{{ prod.price|money:event.currency }}</strong>
+                                                            {% endif %}
                                                         {% endif %}
                                                     </span>
                                                 </label>
@@ -111,6 +116,9 @@
                                                                 <span class="label label-danger">{% trans "Sold out" %}</span>
                                                             {% elif cat_group.rule.price_included %}
                                                                 <span class="text-success font-weight-bold">{% trans "Free" %}</span>
+                                                            {% elif prod.display_original_price %}
+                                                                <del>{{ prod.display_original_price|money:event.currency }}</del>
+                                                                <ins>{{ prod.price|money:event.currency }}</ins>
                                                             {% else %}
                                                                 {{ prod.price|money:event.currency }}
                                                             {% endif %}

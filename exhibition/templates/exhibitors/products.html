@@ -109,7 +109,14 @@
                                     <span class="sr-only">{% trans "No" %}</span>
                                 {% endif %}
                             </td>
-                            <td data-label="{% trans 'Price' %}">{{ product.price|money:request.event.currency }}</td>
+                            <td data-label="{% trans 'Price' %}">
+                                {% if product.has_active_variations %}
+                                    <span class="fa fa-th-large fa-fw text-muted" data-toggle="tooltip" title="{% trans "Product with variations" %}" aria-hidden="true"></span>
+                                    <span class="sr-only">{% trans "Product with variations" %}</span>
+                                {% else %}
+                                    {{ product.price|money:request.event.currency }}
+                                {% endif %}
+                            </td>
                             <td class="list-meta" data-label="{% trans 'Category' %}">
                                 {% if product.category %}<span class="category-pill">{{ product.category.backend_name }}</span>{% endif %}
                             </td>

@@ -12,9 +12,21 @@
     <tbody>
         {% for entry in summary_entries %}
             <tr>
-                <td><strong>{{ entry.product.name|event_localize }}</strong></td>
+                <td>
+                    <strong>{{ entry.product.name|event_localize }}</strong>
+                    {% if entry.variation %}
+                        – {{ entry.variation.value|event_localize }}
+                    {% endif %}
+                </td>
                 <td>{% if entry.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                <td class="text-right">{{ entry.product.price|money:event.currency }}</td>
+                <td class="text-right">
+                    {% if entry.original_price %}
+                        <del>{{ entry.original_price|money:event.currency }}</del>
+                        <ins>{{ entry.price|money:event.currency }}</ins>
+                    {% else %}
+                        {{ entry.price|money:event.currency }}
+                    {% endif %}
+                </td>
             </tr>
             {% for addon in entry.addons %}
                 <tr class="addon-row text-muted">
@@ -24,7 +36,11 @@
                         <span class="label label-info">{% trans "Add-on" %}</span>
                     </td>
                     <td>{% if addon.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                    <td class="text-right">{% if addon.price %}{{ addon.price|money:event.currency }}{% else %}{% trans "Free" %}{% endif %}</td>
+                    <td class="text-right">
+                        {% if addon.original_price %}<del>{{ addon.original_price|money:event.currency }}</del> <ins>{% endif %}
+                        {% if addon.price %}{{ addon.price|money:event.currency }}{% else %}{% trans "Free" %}{% endif %}
+                        {% if addon.original_price %}</ins>{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
         {% empty %}

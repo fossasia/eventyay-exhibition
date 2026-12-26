@@ -1,4 +1,4 @@
-const FILTER_FIELDS = ['state', 'organization_type', 'sponsor_group', 'organizations']
+const FILTER_FIELDS = ['states', 'organization_type', 'sponsor_group', 'organizations']
 
 const button = document.querySelector('[data-compose-recipient-preview-button]')
 const panel = document.querySelector('[data-compose-recipient-preview]')

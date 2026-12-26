@@ -13,6 +13,7 @@ from exhibition.models import (
     ExhibitionOrderQuestion,
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionProductVariation,
     ExhibitionQuestionVariant,
     ExhibitionQuota,
 )
@@ -158,3 +159,46 @@ def test_the_order_link_can_be_resent(event, django_capture_on_commit_callbacks)
         email = ExhibitionEmailQueue.objects.get(exhibition_order=order)
         assert email.role == mail_helpers.ORDER_PAID
         assert order.secret in email.body
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_back_office_free_price_can_override_public_bounds(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        product = _product(
+            event,
+            "Negotiated",
+            price="100.00",
+            free_price=True,
+            free_price_min=Decimal("120.00"),
+            free_price_max=Decimal("200.00"),
+        )
+        varying = _product(event, "Variable", price="100.00", free_price=True, free_price_max=Decimal("200.00"))
+        variation = ExhibitionProductVariation.objects.create(
+            product=varying, value={"en": "Large"}, price=Decimal("150.00")
+        )
+    selection = {"products": [product.pk], "variations": [variation.pk]}
+    simple_key = f"price_{product.pk}"
+    variation_key = f"price_{varying.pk}_{variation.pk}"
+    response = client.get(_url(event, "orders.add"), selection)
+    assert f'name="{simple_key}"' in response.content.decode()
+    assert f'name="{variation_key}"' in response.content.decode()
+    response = client.post(
+        _url(event, "orders.add"),
+        {
+            **CUSTOMER_DATA,
+            **selection,
+            "payment_status": "paid",
+            simple_key: "10.00",
+            variation_key: "300.00",
+        },
+    )
+    assert response.status_code == 302
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.total == Decimal("310.00")
+        assert dict(order.positions.values_list("product_id", "price")) == {
+            product.pk: Decimal("10.00"),
+            varying.pk: Decimal("300.00"),
+        }
