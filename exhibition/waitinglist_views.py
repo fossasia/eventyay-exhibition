@@ -21,6 +21,7 @@ from .models import (
     ExhibitionProduct,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    exhibition_general_settings,
     waiting_list_sales_open,
 )
 from .waitinglist import (
@@ -69,6 +70,9 @@ class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
 
     def dispatch(self, request, *args, **kwargs):
         self.request = request
+        if not exhibition_general_settings(request.event).web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
         if not waiting_list_enabled(request.event):
             messages.error(request, _("Waiting lists are disabled for this event."))
             return redirect(packages_url(request.event))
