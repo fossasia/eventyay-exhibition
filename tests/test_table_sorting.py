@@ -222,7 +222,11 @@ def test_sort_direction_toggle_off_and_clear_button_preserve_filters(
     client = _organizer_client(event)
     base_url = reverse(f"plugins:exhibition:{route}", kwargs=_kwargs(event))
 
-    asc_html = _get_page(client, f"{base_url}?ordering={field}&query=a&page=2", settings)
+    req_headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"} if is_ajax else {}
+
+    asc_html = _get_page(client, f"{base_url}?ordering={field}&query=a&page=2", settings, **req_headers)
+    if is_ajax:
+        assert "<html" not in asc_html.lower()
     asc_soup = _parse(asc_html)
     assert asc_html.index(first_text) < asc_html.index(second_text)
     assert _hidden_ordering_value(asc_soup) == field
@@ -251,7 +255,9 @@ def test_sort_direction_toggle_off_and_clear_button_preserve_filters(
     assert clear_link.has_attr("data-ajax-sort-link") == (not is_ajax)
     assert _query_params(clear_link["href"]) == {"query": ["a"]}
 
-    desc_html = _get_page(client, f"{base_url}?ordering=-{field}&query=a&page=2", settings)
+    desc_html = _get_page(client, f"{base_url}?ordering=-{field}&query=a&page=2", settings, **req_headers)
+    if is_ajax:
+        assert "<html" not in desc_html.lower()
     desc_soup = _parse(desc_html)
     assert desc_html.index(second_text) < desc_html.index(first_text)
     active_desc = _active_sort_links(desc_soup)
@@ -260,7 +266,10 @@ def test_sort_direction_toggle_off_and_clear_button_preserve_filters(
     assert "click to remove sorting" in active_desc[0]["aria-label"].lower()
     assert _query_params(active_desc[0]["href"]) == {"query": ["a"]}
 
-    cleared_soup = _parse(_get_page(client, f"{base_url}{clear_link['href']}", settings))
+    cleared_html = _get_page(client, f"{base_url}{clear_link['href']}", settings, **req_headers)
+    if is_ajax:
+        assert "<html" not in cleared_html.lower()
+    cleared_soup = _parse(cleared_html)
     assert _active_sort_links(cleared_soup) == []
     assert cleared_soup.select_one("[data-sort-clear-bar]") is None
     assert _hidden_ordering_value(cleared_soup) == ""

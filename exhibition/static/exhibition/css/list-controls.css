@@ -8,8 +8,12 @@
     text-decoration: none;
 }
 
-.list-sort .sort-link:focus:not(:focus-visible) {
+.list-sort .sort-link:not(.sort-active):focus:not(:focus-visible) {
     color: var(--color-text-muted, #6c757d);
+    outline: none;
+}
+
+.list-sort .sort-link.sort-active:focus:not(:focus-visible) {
     outline: none;
 }
 

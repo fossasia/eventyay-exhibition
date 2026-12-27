@@ -2,6 +2,8 @@
     "use strict";
 
     var store = null;
+    var activeController = null;
+    var loadSeq = 0;
 
     function container() {
         return document.getElementById("email-list");
@@ -90,12 +92,26 @@
         if (!target) {
             return;
         }
+        var seq = ++loadSeq;
+        if (activeController) {
+            activeController.abort();
+        }
+        var controller = typeof AbortController === "function" ? new AbortController() : null;
+        activeController = controller;
         target.classList.add("email-list-loading");
-        fetch(url, { headers: { "X-Requested-With": "XMLHttpRequest" }, credentials: "same-origin" })
+        var options = { headers: { "X-Requested-With": "XMLHttpRequest" }, credentials: "same-origin" };
+        if (controller) {
+            options.signal = controller.signal;
+        }
+        fetch(url, options)
             .then(function (response) {
                 return response.text();
             })
             .then(function (html) {
+                if (seq !== loadSeq) {
+                    return;
+                }
+                activeController = null;
                 target.innerHTML = html;
                 target.classList.remove("email-list-loading");
                 if (push) {
@@ -107,7 +123,11 @@
                     new CustomEvent("eventyay:ajax-results-replaced", { bubbles: true, detail: { container: target } })
                 );
             })
-            .catch(function () {
+            .catch(function (error) {
+                if (seq !== loadSeq || (error && error.name === "AbortError")) {
+                    return;
+                }
+                activeController = null;
                 target.classList.remove("email-list-loading");
                 window.location.href = url;
             });
