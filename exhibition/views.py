@@ -857,7 +857,9 @@ class ExhibitorListView(EventPermissionRequiredMixin, FilteredListMixin, ListVie
         context["publish_url"] = self.publish_url()
         context["public_preview_url"] = self.public_preview_url()
         context["query_string"] = self.request.GET.urlencode()
-        if self.organization_type == "sponsor":
+        sponsor_grouped = self.organization_type == "sponsor" and not self.filter_form.current_ordering
+        context["sponsor_grouped"] = sponsor_grouped
+        if sponsor_grouped:
             context["sponsor_group_sections"] = self.build_sponsor_group_sections(context["exhibitors"])
         return context
 

@@ -70,7 +70,9 @@ class ExhibitionFilterForm(FilterForm):
 
     @property
     def current_ordering(self):
-        return self["ordering"].value() or ""
+        if not self.is_valid():
+            return ""
+        return self.cleaned_data.get("ordering") or ""
 
     def apply_ordering(self, queryset):
         if not self.cleaned_data.get("ordering"):

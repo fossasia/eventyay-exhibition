@@ -1,11 +1,55 @@
 {% load i18n %}
 {% load urlreplace %}
+{% with current=filter_form.current_ordering desc='-'|add:field sort_kind=kind|default:'text' %}
+{% if up_label %}
+    {% firstof up_label as base_up_label %}
+{% elif sort_kind == 'number' %}
+    {% blocktrans trimmed with column=label asvar base_up_label %}Sort by {{ column }} (low to high){% endblocktrans %}
+{% elif sort_kind == 'date' %}
+    {% blocktrans trimmed with column=label asvar base_up_label %}Sort by {{ column }} (oldest first){% endblocktrans %}
+{% elif sort_kind == 'boolean' %}
+    {% blocktrans trimmed with column=label asvar base_up_label %}Sort by {{ column }} (no first){% endblocktrans %}
+{% else %}
+    {% blocktrans trimmed with column=label asvar base_up_label %}Sort by {{ column }} (a-z){% endblocktrans %}
+{% endif %}
+{% if down_label %}
+    {% firstof down_label as base_down_label %}
+{% elif sort_kind == 'number' %}
+    {% blocktrans trimmed with column=label asvar base_down_label %}Sort by {{ column }} (high to low){% endblocktrans %}
+{% elif sort_kind == 'date' %}
+    {% blocktrans trimmed with column=label asvar base_down_label %}Sort by {{ column }} (latest first){% endblocktrans %}
+{% elif sort_kind == 'boolean' %}
+    {% blocktrans trimmed with column=label asvar base_down_label %}Sort by {{ column }} (yes first){% endblocktrans %}
+{% else %}
+    {% blocktrans trimmed with column=label asvar base_down_label %}Sort by {{ column }} (z-a){% endblocktrans %}
+{% endif %}
 {{ label }}
 <span class="list-sort">
-    <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' field 'page' '1' %}"
-       class="{% if filter_form.current_ordering == field %}text-primary{% else %}text-muted{% endif %}"
-       aria-label="{% trans 'Sort ascending' %}"><i class="fa fa-caret-up"></i></a>
-    <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' '-'|add:field 'page' '1' %}"
-       class="{% if filter_form.current_ordering == '-'|add:field %}text-primary{% else %}text-muted{% endif %}"
-       aria-label="{% trans 'Sort descending' %}"><i class="fa fa-caret-down"></i></a>
+    {% if current == field %}
+        {% blocktrans trimmed with base=base_up_label asvar active_up_label %}{{ base }} — click to remove sorting{% endblocktrans %}
+        <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' '' 'page' '' %}"
+           class="sort-link sort-active"
+           aria-current="true"
+           title="{{ active_up_label }}"
+           aria-label="{{ active_up_label }}"><i class="fa fa-caret-up" aria-hidden="true"></i></a>
+    {% else %}
+        <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' field 'page' '1' %}"
+           class="sort-link"
+           title="{{ base_up_label }}"
+           aria-label="{{ base_up_label }}"><i class="fa fa-caret-up" aria-hidden="true"></i></a>
+    {% endif %}
+    {% if current == desc %}
+        {% blocktrans trimmed with base=base_down_label asvar active_down_label %}{{ base }} — click to remove sorting{% endblocktrans %}
+        <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' '' 'page' '' %}"
+           class="sort-link sort-active"
+           aria-current="true"
+           title="{{ active_down_label }}"
+           aria-label="{{ active_down_label }}"><i class="fa fa-caret-down" aria-hidden="true"></i></a>
+    {% else %}
+        <a {% if ajax %}data-ajax {% endif %}href="?{% url_replace request 'ordering' desc 'page' '1' %}"
+           class="sort-link"
+           title="{{ base_down_label }}"
+           aria-label="{{ base_down_label }}"><i class="fa fa-caret-down" aria-hidden="true"></i></a>
+    {% endif %}
 </span>
+{% endwith %}

@@ -1,0 +1,19 @@
+{% load i18n %}
+{% load urlreplace %}
+{% if filter_form.current_ordering %}
+    <div class="list-sort-clear-bar" data-sort-clear-bar>
+        <span class="list-sort-clear-hint">
+            <i class="fa fa-sort" aria-hidden="true"></i>
+            {% if custom_order %}
+                {% trans "Sorted by column. Clear sorting to restore the custom order." %}
+            {% else %}
+                {% trans "Sorted by column. Clear sorting to restore the default order." %}
+            {% endif %}
+        </span>
+        <a {% if ajax %}data-ajax {% else %}data-ajax-sort-link data-ajax-announcement="{% trans 'Sorting cleared.' %}" {% endif %}href="?{% url_replace request 'ordering' '' 'page' '' %}"
+           class="btn btn-primary btn-sm list-clear-sort-btn">
+            <i class="fa fa-undo" aria-hidden="true"></i>
+            {% trans "Clear sorting" %}
+        </a>
+    </div>
+{% endif %}
