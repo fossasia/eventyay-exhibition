@@ -5,8 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    # Preserve the migration identity for databases that already applied the refund migration.
-    replaces = [("exhibition", "0050_exhibitionorderrefund")]
     dependencies = [
         ("exhibition", "0050_exhibition_general_and_currency"),
     ]
