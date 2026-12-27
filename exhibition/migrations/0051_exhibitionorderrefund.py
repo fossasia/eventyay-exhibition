@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0049_exhibitionorderposition_organization"),
+        ("exhibition", "0050_exhibition_general_and_currency"),
     ]
 
     operations = [
