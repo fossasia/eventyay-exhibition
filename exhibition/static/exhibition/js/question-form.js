@@ -67,6 +67,8 @@
                 option.selected = previous.indexOf(choice.value) !== -1;
                 valueField.appendChild(option);
             });
+
+            $(valueField).trigger("change");
         }
 
         parentField.addEventListener("change", sync);
