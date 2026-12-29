@@ -25,11 +25,11 @@ const fetchRecipients = async (url, form) => {
 }
 
 const renderCount = (badge, count) => {
-    if (typeof count !== 'number' || Number.isNaN(count)) {
+    if (!Number.isInteger(count) || count < 0) {
         badge.hidden = true
         return
     }
-    if (count < 1) {
+    if (count === 0) {
         badge.textContent = badge.dataset.noneLabel
     } else if (count === 1) {
         badge.textContent = badge.dataset.oneLabel
@@ -145,6 +145,9 @@ const init = () => {
 
     trigger.addEventListener('click', async () => {
         lastTrigger = trigger
+        window.clearTimeout(countTimer)
+        latestCountRequest += 1
+        body.setAttribute('aria-busy', 'true')
         showMessage(body, body.dataset.loadingLabel)
         if (!dialog.open && typeof dialog.showModal === 'function') {
             dialog.showModal()
@@ -162,6 +165,10 @@ const init = () => {
             console.error('Loading the compose recipient preview failed', url, error)
             if (dialog.open) {
                 showMessage(body, body.dataset.errorLabel, true)
+            }
+        } finally {
+            if (request === latestListRequest) {
+                body.setAttribute('aria-busy', 'false')
             }
         }
     })

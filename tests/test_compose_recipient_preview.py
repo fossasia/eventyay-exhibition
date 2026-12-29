@@ -146,16 +146,22 @@ def test_compose_and_edit_draft_render_audience_header_and_recipients_dialog(eve
 
 
 @pytest.mark.django_db
-def test_single_applicant_compose_omits_audience_controls_and_dialog(event, settings):
+@pytest.mark.parametrize("via_draft", [False, True])
+def test_single_applicant_compose_omits_audience_controls_and_dialog(event, settings, via_draft):
     event.plugins = "exhibition"
     event.save(update_fields=["plugins"])
     with scopes_disabled():
         application = _application(event, "Accepted", ExhibitionRequestState.ACCEPTED)
+        if via_draft:
+            draft = ExhibitionEmailDraft.objects.create(event=event, exhibition_request=application, subject="Hi")
+            params = {"draft": draft.pk}
+        else:
+            params = {"request": application.code}
     url = reverse(
         "plugins:exhibition:email.compose",
         kwargs={"organizer": event.organizer.slug, "event": event.slug},
     )
-    response = _organizer_client(event, settings).get(url, {"request": application.code})
+    response = _organizer_client(event, settings).get(url, params)
 
     assert response.status_code == 200
     html = response.content.decode()
