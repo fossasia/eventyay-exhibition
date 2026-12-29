@@ -117,9 +117,10 @@ const init = () => {
     const dialog = document.querySelector('#recipient-list-dialog')
     const body = document.querySelector('#recipient-list-body')
     if (!trigger || !badge || !dialog || !body) return
-    if (typeof dialog.showModal !== 'function') {
+
+    const canShowDialog = typeof dialog.showModal === 'function'
+    if (!canShowDialog) {
         trigger.hidden = true
-        return
     }
 
     const form = trigger.closest('form')
@@ -160,53 +161,55 @@ const init = () => {
         countTimer = window.setTimeout(refreshCount, delay)
     }
 
-    trigger.addEventListener('click', async () => {
-        lastTrigger = trigger
-        window.clearTimeout(countTimer)
-        latestCountRequest += 1
-        body.setAttribute('aria-busy', 'true')
-        showMessage(body, body.dataset.loadingLabel)
-        if (!dialog.open && typeof dialog.showModal === 'function') {
-            dialog.showModal()
-        }
-        const request = (latestListRequest += 1)
-        try {
-            const data = await fetchRecipients(url, form)
-            if (request !== latestListRequest) return
-            renderCount(badge, data.count)
-            if (dialog.open) {
-                renderRecipients(body, data.recipients)
+    if (canShowDialog) {
+        trigger.addEventListener('click', async () => {
+            lastTrigger = trigger
+            window.clearTimeout(countTimer)
+            latestCountRequest += 1
+            body.setAttribute('aria-busy', 'true')
+            showMessage(body, body.dataset.loadingLabel)
+            if (!dialog.open) {
+                dialog.showModal()
             }
-        } catch (error) {
-            if (request !== latestListRequest) return
-            console.error('Loading the compose recipient preview failed', url, error)
-            badge.hidden = true
-            if (dialog.open) {
-                showMessage(body, body.dataset.errorLabel, true)
+            const request = (latestListRequest += 1)
+            try {
+                const data = await fetchRecipients(url, form)
+                if (request !== latestListRequest) return
+                renderCount(badge, data.count)
+                if (dialog.open) {
+                    renderRecipients(body, data.recipients)
+                }
+            } catch (error) {
+                if (request !== latestListRequest) return
+                console.error('Loading the compose recipient preview failed', url, error)
+                badge.hidden = true
+                if (dialog.open) {
+                    showMessage(body, body.dataset.errorLabel, true)
+                }
+            } finally {
+                if (request === latestListRequest) {
+                    body.setAttribute('aria-busy', 'false')
+                }
             }
-        } finally {
-            if (request === latestListRequest) {
-                body.setAttribute('aria-busy', 'false')
+        })
+
+        dialog.querySelectorAll('[data-recipient-close]').forEach((button) => {
+            button.addEventListener('click', closeDialog)
+        })
+
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) {
+                closeDialog()
             }
-        }
-    })
+        })
 
-    dialog.querySelectorAll('[data-recipient-close]').forEach((button) => {
-        button.addEventListener('click', closeDialog)
-    })
-
-    dialog.addEventListener('click', (event) => {
-        if (event.target === dialog) {
-            closeDialog()
-        }
-    })
-
-    dialog.addEventListener('close', () => {
-        if (lastTrigger && typeof lastTrigger.focus === 'function') {
-            lastTrigger.focus()
-        }
-        lastTrigger = null
-    })
+        dialog.addEventListener('close', () => {
+            if (lastTrigger && typeof lastTrigger.focus === 'function') {
+                lastTrigger.focus()
+            }
+            lastTrigger = null
+        })
+    }
 
     const clearButton = document.querySelector('#clear-filters')
     if (clearButton) {
