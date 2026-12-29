@@ -69,6 +69,7 @@ from .models import (
     LOG_ORDER_REFUND_CREATED,
     LOG_ORDER_REFUND_DONE,
     LOG_ORDER_REFUND_FAILED,
+    LOG_ORDER_STRIPE_RECONCILED,
     LOG_ORGANIZATION_ADDED,
     LOG_ORGANIZATION_CHANGED,
     LOG_ORGANIZATION_CREATED,
@@ -623,6 +624,7 @@ LOG_ENTRY_LABELS = {
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
+    LOG_ORDER_STRIPE_RECONCILED: _("Organizer checked the original Stripe checkout."),
     LOG_ORDER_REFUND_CREATED: _("Exhibition order refund created."),
     LOG_ORDER_REFUND_DONE: _("Exhibition order refund marked as done."),
     LOG_ORDER_REFUND_CANCELLED: _("Exhibition order refund cancelled."),
@@ -800,6 +802,9 @@ def exhibition_logentry_object_link(sender, logentry, **kwargs):
 @receiver(periodic_task, dispatch_uid="exhibition_expire_overdue_orders")
 @scopes_disabled()
 def expire_overdue_exhibition_orders(sender, **kwargs):
+    from .stripe_payments import reconcile_pending_checkouts
+
+    reconcile_pending_checkouts()
     expire_overdue_orders()
 
 
