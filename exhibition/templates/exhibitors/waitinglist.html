@@ -1,5 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
+{% load exhibition_currency %}
 {% load bootstrap3 %}
 {% load money %}
 {% load static %}
@@ -17,6 +18,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
+    {% exhibition_currency_for request.event as exhibition_currency %}
     {% if not wl_settings.waiting_list_enabled %}
         <div class="alert alert-danger">
             {% blocktrans trimmed %}
@@ -84,7 +86,7 @@
                     {% trans "Sales estimate" %}
                 </div>
                 <div class="panel-body">
-                    {% blocktrans trimmed with amount=estimate|default:0|money:request.event.currency %}
+                    {% blocktrans trimmed with amount=estimate|default:0|money:exhibition_currency %}
                         If you can make enough room at your event to fit all the persons on the waiting list in, you
                         could sell packages worth an additional <strong>{{ amount }}</strong>.
                     {% endblocktrans %}

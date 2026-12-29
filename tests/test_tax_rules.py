@@ -4,6 +4,7 @@ from io import BytesIO
 import pytest
 from bs4 import BeautifulSoup
 from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.db.models import RestrictedError
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -19,6 +20,7 @@ from exhibition.forms import ExhibitionOrderPricesForm, ExhibitionOrderProductsF
 from exhibition.invoice import render_order_invoice_pdf
 from exhibition.mail import order_product_list
 from exhibition.models import (
+    ExhibitionCurrency,
     ExhibitionOrder,
     ExhibitionOrderError,
     ExhibitionProduct,
@@ -215,7 +217,7 @@ def test_public_checkout_uses_gross_total_and_displays_tax_breakdown(event, disp
     assert listing.status_code == 200
     assert "VAT" in listing.content.decode()
     assert ("100.00" if display_net else "120.00") in listing.content.decode()
-    assert client.post(url(event, "shop"), {"product": [item.pk]}).status_code == 302
+    assert client.post(url(event, "shop"), {"product": [item.pk], "currency": event.currency}).status_code == 302
     assert client.post(url(event, "shop.checkout.details"), CUSTOMER).url == url(event, "shop.checkout.payment")
     assert client.post(url(event, "shop.checkout.payment"), {"payment": "manual"}).url == url(
         event, "shop.checkout.confirm"
@@ -255,7 +257,10 @@ def test_organizer_creates_taxed_order(event):
 
     client = Client()
     client.force_login(user)
-    response = client.post(url(event, "orders.add"), {**CUSTOMER, "products": [item.pk], "payment_status": "paid"})
+    response = client.post(
+        url(event, "orders.add"),
+        {**CUSTOMER, "products": [item.pk], "payment_status": "paid", "currency": event.currency},
+    )
     assert response.status_code == 302
     with scopes_disabled():
         order = ExhibitionOrder.objects.get(event=event)
@@ -364,14 +369,16 @@ def test_public_free_price_follows_display_basis_and_retains_it_in_cart(event):
     assert 'min="120.00"' in listing.content.decode()
     assert (
         client.post(
-            url(event, "shop"), {"product": item.pk, f"price_{item.pk}": "119.99", "price_basis": "gross"}
+            url(event, "shop"),
+            {"product": item.pk, f"price_{item.pk}": "119.99", "price_basis": "gross", "currency": event.currency},
         ).status_code
         == 302
     )
     assert not client.session.get(checkout_session_key(event), {}).get("prices")
     assert (
         client.post(
-            url(event, "shop"), {"product": item.pk, f"price_{item.pk}": "150.00", "price_basis": "gross"}
+            url(event, "shop"),
+            {"product": item.pk, f"price_{item.pk}": "150.00", "price_basis": "gross", "currency": event.currency},
         ).status_code
         == 302
     )
@@ -511,10 +518,10 @@ def test_stale_catalog_price_basis_requires_fresh_selection(event, variation):
         if variation
         else {"product": item.pk, f"price_{item.pk}": "120.00"}
     )
-    response = client.post(url(event, "shop"), {**selection, "price_basis": "gross"})
+    response = client.post(url(event, "shop"), {**selection, "price_basis": "gross", "currency": event.currency})
     assert response.status_code == 302
     assert not client.session.get(checkout_session_key(event), {}).get("products")
-    response = client.post(url(event, "shop"), {**selection, "price_basis": "net"})
+    response = client.post(url(event, "shop"), {**selection, "price_basis": "net", "currency": event.currency})
     assert response.status_code == 302
     assert client.session[checkout_session_key(event)]["price_basis"] == "net"
 
@@ -528,7 +535,7 @@ def test_tax_change_requires_new_confirmation(event):
         item = product(event, vat)
     client = Client()
     client.get(url(event, "public_call"))
-    client.post(url(event, "shop"), {"product": item.pk})
+    client.post(url(event, "shop"), {"product": item.pk, "currency": event.currency})
     client.post(url(event, "shop.checkout.details"), CUSTOMER)
     client.post(url(event, "shop.checkout.payment"), {"payment": "manual"})
     confirm = client.get(url(event, "shop.checkout.confirm"))
@@ -609,7 +616,9 @@ def test_discounted_addon_displays_tax_label(event, display_net, max_count):
             base_product=base, addon_category=category, min_count=0, max_count=max_count
         )
     client = Client()
-    assert client.post(url(event, "shop"), {"product": [base.pk]}).url == url(event, "shop.checkout.addons")
+    assert client.post(url(event, "shop"), {"product": [base.pk], "currency": event.currency}).url == url(
+        event, "shop.checkout.addons"
+    )
     response = client.get(url(event, "shop.checkout.addons"))
     assert response.status_code == 200
     soup = BeautifulSoup(response.content, "html.parser")
@@ -649,7 +658,7 @@ def test_taxed_product_quantity_checkout_enforces_bounds_and_snapshots(event):
         set_net(event, True)
         booth = product(event, rule(event, includes_tax=False), min_per_order=2, max_per_order=3, free_price=True)
     client = Client()
-    selection = {f"price_{booth.pk}": "125", "price_basis": "net"}
+    selection = {f"price_{booth.pk}": "125", "price_basis": "net", "currency": event.currency}
     for quantity in ("1", "4"):
         client.post(url(event, "shop"), {**selection, f"quantity_{booth.pk}": quantity})
         assert not client.session.get(checkout_session_key(event), {}).get("products")
@@ -667,3 +676,82 @@ def test_taxed_product_quantity_checkout_enforces_bounds_and_snapshots(event):
         order = ExhibitionOrder.objects.get(event=event)
         assert order.total == Decimal("450")
         assert order.positions.filter(price=Decimal("150"), tax_value=Decimal("25")).count() == 3
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_taxed_shop_uses_independent_jpy_currency_and_snapshots(event):
+    with scopes_disabled():
+        event.currency = "EUR"
+        event.save()
+        enable_plugin(event)
+        ExhibitionCurrency.objects.update_or_create(event=event, defaults={"currency": "JPY"})
+        set_net(event, True)
+        item = product(event, rule(event, includes_tax=False, rate="10"), "105.00", free_price=True)
+        assert item.shop_price == Decimal("105")
+    client = Client()
+    listing = client.get(url(event, "public_call"))
+    assert listing.context["exhibition_currency"] == "JPY"
+    assert 'min="105"' in listing.content.decode()
+    selection = {"product": item.pk, f"price_{item.pk}": "105", "currency": "JPY", "price_basis": "net"}
+    assert client.post(url(event, "shop"), selection).url == url(event, "shop.checkout.details")
+    assert client.post(url(event, "shop.checkout.details"), CUSTOMER).url == url(event, "shop.checkout.payment")
+    assert client.post(url(event, "shop.checkout.payment"), {"payment": "manual"}).url == url(
+        event, "shop.checkout.confirm"
+    )
+    confirm = client.get(url(event, "shop.checkout.confirm"))
+    assert confirm.context["total"] == Decimal("116")
+    assert confirm.context["net_total"] == Decimal("105")
+    client.post(url(event, "shop.checkout.confirm"), {"checkout_quote": confirm.context["checkout_quote"]})
+    with scopes_disabled():
+        order = ExhibitionOrder.objects.get(event=event)
+        assert order.currency == "JPY"
+        assert order.total == Decimal("116")
+        assert order.tax_total == Decimal("11")
+        ExhibitionCurrency.objects.filter(event=event).update(currency="USD")
+        order.refresh_from_db()
+        assert order.currency == "JPY"
+        assert order.tax_total == Decimal("11")
+        assert event.currency == "EUR"
+
+
+@pytest.mark.django_db
+def test_tax_migration_preserves_populated_stripe_baseline(event):
+    from exhibition.models import ExhibitionStripeCheckout
+
+    previous = ("exhibition", "0052_exhibition_stripe_checkout")
+    target = ("exhibition", "0053_exhibition_tax_rules")
+    with scopes_disabled():
+        enable_plugin(event)
+        settings = ExhibitorSettings.objects.create(event=event, device_default_count=3)
+        item = product(event, price="100")
+        order = place_exhibition_order(event, [item], payment_provider="manual", **CUSTOMER)
+        checkout = ExhibitionStripeCheckout.objects.create(
+            order=order,
+            state="expired",
+            amount_minor=10000,
+            currency=order.currency,
+            stripe_api_account="acct_test",
+            livemode=False,
+            success_url="https://example.test/success",
+            cancel_url="https://example.test/cancel",
+        )
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        executor = MigrationExecutor(connection)
+        assert executor.loader.graph.leaf_nodes("exhibition") == [target]
+        executor.migrate([previous])
+        try:
+            assert "exhibition_exhibitiontaxrule" not in connection.introspection.table_names()
+        finally:
+            MigrationExecutor(connection).migrate([target])
+        assert target in MigrationExecutor(connection).loader.applied_migrations
+        settings.refresh_from_db()
+        order.refresh_from_db()
+        checkout.refresh_from_db()
+        assert settings.device_default_count == 3
+        assert not settings.display_net_prices
+        assert order.total == Decimal("100")
+        assert order.positions.get().tax_value == Decimal("0")
+        assert checkout.amount_minor == 10000
+        assert checkout.state == "expired"

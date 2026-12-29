@@ -176,20 +176,76 @@ products is never asked.
 Payment
 -------
 
-Exhibition orders can be paid by **Manual payment**. Enable and configure it
-in the event's payment settings, the same as for tickets. Other payment
-methods are not offered for exhibition orders. If products with a price are
-on sale but manual payment is not enabled, the products page shows a warning.
+Exhibition orders can be paid by **Manual payment** or **Credit card via
+Stripe**. Enable and configure them under the event's Tickets payment
+settings, including the Stripe card method (and connected account, if
+applicable). Exhibition uses the same provider credentials and test/live
+mode. No second Stripe connection is needed. Stripe charges the amount
+and currency saved on the Exhibition order. The Stripe account's settlement
+settings determine whether funds are converted before payout. If no
+supported payment method is usable, the products page shows a warning.
+
+For Stripe, the buyer selects the card method in the same payment choice
+step and enters their card details in the embedded Stripe Card Element,
+just as for Tickets. Stripe.js sends the card data directly to Stripe,
+and Exhibition receives only the opaque PaymentMethod identifier. When
+the order is placed, Exhibition creates its own PaymentIntent and Stripe.js
+confirms it, including any required bank authentication (3-D Secure).
+The order becomes paid only after Exhibition retrieves and verifies the
+PaymentIntent from Stripe. Closing the browser does not lose a successful
+payment: the periodic background task also checks unfinished attempts.
+Previously opened hosted Checkout Sessions remain recoverable, but new
+payments are not sent to hosted Checkout. No additional Stripe webhook endpoint
+or ticket payment record is required.
+
+While a Stripe checkout is unresolved, a buyer can resume it or use
+**Close Stripe checkout** on the order page. The organizer has a corresponding
+action on the order detail page. Exhibition verifies that the Stripe intent
+is unpaid and cancelled (or the legacy session is unpaid and expired)
+before releasing the payment attempt or allowing
+another method, manual payment, cancellation or order expiration. If payment
+completes during expiration, it is recorded instead. If the Stripe account
+or mode changed or the charge does not match the stored order, restore the
+original Stripe configuration. Each attempt binds the authenticated Stripe
+account, including standalone credentials; key rotation within the same
+account can be verified. On the order detail page, an organizer with order
+change permission can re-check the original PaymentIntent (or legacy
+Checkout Session) even when an attempt requires review. If its ID is
+missing, enter the original PaymentIntent or Checkout Session ID from the
+existing Stripe account, not a newly created payment. Stripe
+must verify the attempt identity, account, amount, currency and payment
+status before recording payment or closing the unpaid session; otherwise
+the order remains blocked. If no session reference exists, leave the field
+blank and check again after 48 hours. Exhibition then lists the original
+account's PaymentIntents in the possible creation window, including all
+pages; legacy hosted checkouts also scan Checkout Sessions. Exhibition
+verifies a unique matching payment reference or releases the hold only
+when the required complete scans contain no attempt match.
+Missing permissions, failed/incomplete scans, multiple matches or an
+orphaned payment intent leave the order blocked; a high-volume account
+may require the original dashboard reference. The organizer action and
+the evidence of absence are recorded in the event log. An ambiguous
+connection failure is retried with the same Stripe idempotency key within
+its safe window, not a second checkout.
+
+Only Stripe's card method is supported. Exhibition does not yet implement
+ticket cart unlock codes, ticket-specific country restrictions or
+ticket-payment surcharges, so Stripe is not offered when these settings
+require unsupported behavior. The same enabled/web-channel, availability
+and minimum or maximum amount constraints apply to Exhibition payments.
+If a Ticket amount limit is configured and the currencies differ, Stripe
+is unavailable because the limit is in the Ticket currency. The same applies
+to restrictions that require a Ticket subevent.
 
 Bank transfer used to be offered as well, but eventyay no longer provides it.
 An order placed with bank transfer before then can still be paid: the buyer
-moves it to manual payment with **Re-try payment or choose another payment
-method** on their order page.
+moves it to a currently supported method with **Re-try payment or choose
+another payment method** on their order page.
 
-A paid order stays pending until you receive the payment. The buyer has the
-event's payment term to pay. After that, the order expires and frees its
-quota. To record a payment, open the order and click **Mark as paid**. You can
-also mark an expired order as paid while its quotas still have room.
+A paid manual order stays pending until you receive the payment. The buyer
+has the event's payment term to pay. After that, the order expires and frees
+its quota. To record a payment, open the order and click **Mark as paid**.
+You can also mark an expired order as paid while its quotas still have room.
 
 While an order is pending, the buyer's order page shows how to pay and a
 **Choose a payment method** button when none is set yet (for example after a
@@ -274,6 +330,38 @@ request keeps it, the profile is deactivated and taken off the public site.
 It is not deleted, so a later payment, or reactivating it yourself, brings it
 back. A profile you created yourself, or one from an exhibitor request, is
 never hidden or reactivated by an order; its visibility stays as you set it.
+
+Refunds
+-------
+
+Open a paid Exhibition order under **Exhibition → Orders** and choose
+**Create a refund**. Refund the full remaining paid amount or a partial
+amount. Choose whether to keep the order and its products (for example, a
+goodwill refund) or cancel the order and release the booth. The order total
+and original currency remain unchanged; the payment panel displays the
+original paid amount, pending refunds, refunded amount, and net paid amount.
+A paid order cancelled without refund can still be refunded later.
+
+Manual refunds do not transfer money. They remain pending until the organizer
+returns the money outside Eventyay and confirms **Mark as done**. Pending
+refunds reserve their amount to prevent over-refunding. Cancel a pending
+manual refund only if the transfer has not occurred; this frees the refund
+amount but does not reactivate a cancelled order.
+
+When the Exhibition Stripe Checkout integration is installed and the
+original paid Stripe Checkout attempt can be verified with its account and
+currency, the refund form also offers the original Stripe payment method.
+The refund is submitted with a stable idempotency key. Use **Check Stripe
+refund** to reconcile a pending result. Successful or failed transfers are
+recorded only after confirmation by Stripe; uncertain responses remain
+pending rather than permit a duplicate refund. Manual refunds remain
+available for historical or externally settled payments.
+
+The buyer's order page displays the total refunded and pending amounts,
+without exposing organizer notes or transfer references. Refunds use an
+Exhibition-specific ledger and do not change Ticket refund settings or
+Ticket orders. Invoice credit notes and buyer-initiated refund policies are
+not part of this workflow.
 
 Emails
 ------

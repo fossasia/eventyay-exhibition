@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from eventyay.api.serializers.i18n import I18nAwareModelSerializer
 from eventyay.base.models import OrderPosition
@@ -378,6 +379,8 @@ class ExhibitionProductCategorySerializer(I18nAwareModelSerializer):
 
 
 class ExhibitionProductSerializer(I18nAwareModelSerializer):
+    currency = serializers.CharField(read_only=True)
+
     class Meta:
         model = ExhibitionProduct
         fields = (
@@ -388,6 +391,7 @@ class ExhibitionProductSerializer(I18nAwareModelSerializer):
             "purpose",
             "includes_booth",
             "price",
+            "currency",
             "active",
             "available_from",
             "available_until",
@@ -411,7 +415,12 @@ class ExhibitionProductViewSet(viewsets.ReadOnlyModelViewSet):
     permission = None
 
     def get_queryset(self):
-        return ExhibitionProduct.objects.for_event(self.request.event).available().in_sales_order()
+        return (
+            ExhibitionProduct.objects.for_event(self.request.event)
+            .available()
+            .annotate(currency=Coalesce("event__exhibition_currency_setting__currency", "event__currency"))
+            .in_sales_order()
+        )
 
 
 class ExhibitionProductCategoryViewSet(viewsets.ReadOnlyModelViewSet):

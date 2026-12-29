@@ -17,6 +17,7 @@ from exhibition.models import (
     ExhibitionProductCategory,
     ExhibitionProductVariation,
     ExhibitionQuota,
+    get_exhibition_currency,
 )
 from exhibition.orders import place_exhibition_order
 from exhibition.shop import checkout_session_key
@@ -114,7 +115,7 @@ def test_a_buyer_can_order_several_of_a_product(event):
         product = _product(event, max_per_order=5)
     client = Client()
 
-    client.post(_url(event, "shop"), {f"quantity_{product.pk}": "3"})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), f"quantity_{product.pk}": "3"})
     assert _cart_products(client, event) == [product.pk] * 3
 
     response = client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
@@ -134,7 +135,9 @@ def test_the_sales_page_rejects_amounts_outside_the_limits(event, quantity):
         product = _product(event, min_per_order=2, max_per_order=5)
     client = Client()
 
-    response = client.post(_url(event, "shop"), {f"quantity_{product.pk}": quantity})
+    response = client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), f"quantity_{product.pk}": quantity}
+    )
 
     assert response.url.startswith(_url(event, "public_call"))
     assert _cart_products(client, event) == []
@@ -150,7 +153,7 @@ def test_the_sales_page_rejects_more_than_the_quota_has_left(event):
         quota.products.set([product])
     client = Client()
 
-    client.post(_url(event, "shop"), {f"quantity_{product.pk}": "3"})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), f"quantity_{product.pk}": "3"})
 
     assert _cart_products(client, event) == []
 
@@ -182,7 +185,13 @@ def test_the_back_office_form_books_quantities_within_the_limits(event):
     assert "2 &times; Extra Badge" in content
 
     client.post(
-        _url(event, "orders.add"), {**CUSTOMER_DATA, "products": [product.pk, product.pk], "payment_status": "paid"}
+        _url(event, "orders.add"),
+        {
+            "currency": get_exhibition_currency(event),
+            **CUSTOMER_DATA,
+            "products": [product.pk, product.pk],
+            "payment_status": "paid",
+        },
     )
     with scopes_disabled():
         order = ExhibitionOrder.objects.get(event=event)
@@ -197,7 +206,13 @@ def test_the_back_office_form_rejects_too_many_through_the_chosen_products(event
         product = _product(event, max_per_order=1)
 
     client.post(
-        _url(event, "orders.add"), {**CUSTOMER_DATA, "products": [product.pk, product.pk], "payment_status": "paid"}
+        _url(event, "orders.add"),
+        {
+            "currency": get_exhibition_currency(event),
+            **CUSTOMER_DATA,
+            "products": [product.pk, product.pk],
+            "payment_status": "paid",
+        },
     )
 
     with scopes_disabled():
@@ -213,7 +228,9 @@ def test_a_huge_quantity_is_rejected_without_building_the_order(event):
         product = _product(event)
     client = Client()
 
-    response = client.post(_url(event, "shop"), {f"quantity_{product.pk}": str(10**12)})
+    response = client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), f"quantity_{product.pk}": str(10**12)}
+    )
 
     assert response.url.startswith(_url(event, "public_call"))
     assert _cart_products(client, event) == []
@@ -246,7 +263,7 @@ def test_the_add_on_step_reports_an_add_on_below_its_minimum(event):
         addon = _product(event, "Staff Pass", category=passes, min_per_order=2)
         rule = ExhibitionProductAddOn.objects.create(base_product=base, addon_category=passes, max_count=1)
     client = Client()
-    client.post(_url(event, "shop"), {"product": [base.pk]})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
 
     response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(addon.pk)})
 
@@ -266,7 +283,7 @@ def test_the_add_on_step_rejects_an_add_on_above_its_maximum(event):
             base_product=base, addon_category=passes, max_count=1000, multi_allowed=True
         )
     client = Client()
-    client.post(_url(event, "shop"), {"product": [base.pk]})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
 
     response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}_{addon.pk}": "3"})
 
@@ -286,7 +303,10 @@ def test_an_add_on_can_make_up_a_base_product_minimum(event):
         rule = ExhibitionProductAddOn.objects.create(base_product=booth, addon_category=passes, max_count=1)
     client = Client()
 
-    response = client.post(_url(event, "shop"), {f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"})
+    response = client.post(
+        _url(event, "shop"),
+        {"currency": get_exhibition_currency(event), f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"},
+    )
 
     assert response.url == _url(event, "shop.checkout.addons")
     booth_index = _cart_products(client, event).index(booth.pk)
@@ -304,7 +324,10 @@ def test_the_add_on_step_still_enforces_a_minimum_the_add_ons_do_not_reach(event
         booth = _product(event, "Main Booth", max_per_order=1)
         rule = ExhibitionProductAddOn.objects.create(base_product=booth, addon_category=passes, max_count=1)
     client = Client()
-    client.post(_url(event, "shop"), {f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"})
+    client.post(
+        _url(event, "shop"),
+        {"currency": get_exhibition_currency(event), f"quantity_{staff_pass.pk}": "1", f"quantity_{booth.pk}": "1"},
+    )
     booth_index = _cart_products(client, event).index(booth.pk)
 
     response = client.post(_url(event, "shop.checkout.addons"), {f"addon_{booth_index}_{rule.pk}": str(staff_pass.pk)})
@@ -331,19 +354,34 @@ def test_the_limits_count_every_variation_of_a_product(event):
         large = _variation(product, "Large")
     client = Client()
 
-    response = client.post(_url(event, "shop"), {f"variation_quantity_{small.pk}": "1"}, follow=True)
+    response = client.post(
+        _url(event, "shop"),
+        {"currency": get_exhibition_currency(event), f"variation_quantity_{small.pk}": "1"},
+        follow=True,
+    )
     assert "at least 2" in response.content.decode()
     assert _cart_products(client, event) == []
 
     response = client.post(
         _url(event, "shop"),
-        {f"variation_quantity_{small.pk}": "2", f"variation_quantity_{large.pk}": "2"},
+        {
+            "currency": get_exhibition_currency(event),
+            f"variation_quantity_{small.pk}": "2",
+            f"variation_quantity_{large.pk}": "2",
+        },
         follow=True,
     )
     assert "more than 3" in response.content.decode()
     assert _cart_products(client, event) == []
 
-    client.post(_url(event, "shop"), {f"variation_quantity_{small.pk}": "1", f"variation_quantity_{large.pk}": "1"})
+    client.post(
+        _url(event, "shop"),
+        {
+            "currency": get_exhibition_currency(event),
+            f"variation_quantity_{small.pk}": "1",
+            f"variation_quantity_{large.pk}": "1",
+        },
+    )
     cart = _cart(client, event)
     assert cart["products"] == [product.pk, product.pk]
     assert sorted(cart["variations"]) == sorted([small.pk, large.pk])
@@ -357,7 +395,10 @@ def test_each_unit_of_a_free_price_product_keeps_the_chosen_price(event):
         product = _product(event, price="10.00", free_price=True, max_per_order=5)
     client = Client()
 
-    client.post(_url(event, "shop"), {f"quantity_{product.pk}": "3", f"price_{product.pk}": "25"})
+    client.post(
+        _url(event, "shop"),
+        {"currency": get_exhibition_currency(event), f"quantity_{product.pk}": "3", f"price_{product.pk}": "25"},
+    )
     cart = _cart(client, event)
     assert cart["products"] == [product.pk] * 3
     assert [Decimal(price) for price in cart["prices"]] == [Decimal("25.00")] * 3
@@ -383,7 +424,12 @@ def test_the_back_office_form_books_variation_quantities_within_the_limits(event
 
     client.post(
         _url(event, "orders.add"),
-        {**CUSTOMER_DATA, "variations": [small.pk, small.pk, large.pk], "payment_status": "paid"},
+        {
+            "currency": get_exhibition_currency(event),
+            **CUSTOMER_DATA,
+            "variations": [small.pk, small.pk, large.pk],
+            "payment_status": "paid",
+        },
     )
     with scopes_disabled():
         order = ExhibitionOrder.objects.get(event=event)
@@ -406,7 +452,14 @@ def test_buyers_cannot_exceed_the_platform_limit_for_the_whole_order(event, limi
         shirt = _product(event, name="Shirt", max_per_order=500)
     client = Client()
 
-    client.post(_url(event, "shop"), {f"quantity_{badge.pk}": str(first), f"quantity_{shirt.pk}": str(second)})
+    client.post(
+        _url(event, "shop"),
+        {
+            "currency": get_exhibition_currency(event),
+            f"quantity_{badge.pk}": str(first),
+            f"quantity_{shirt.pk}": str(second),
+        },
+    )
 
     assert len(_cart_products(client, event)) == (first + second if accepted else 0)
     items = [badge] * first + [shirt] * second
@@ -443,7 +496,7 @@ def test_add_ons_do_not_count_towards_the_platform_limit(event):
         )
     client = Client()
 
-    client.post(_url(event, "shop"), {f"quantity_{base.pk}": "2"})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), f"quantity_{base.pk}": "2"})
     response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}_{addon.pk}": "3"})
 
     assert response.url == _url(event, "shop.checkout.details")

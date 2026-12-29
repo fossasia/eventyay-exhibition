@@ -20,6 +20,12 @@ from .dashboard import (
     MyExhibitionsView,
     MyExhibitionVouchersView,
 )
+from .refund_views import (
+    ExhibitionOrderRefundView,
+    ExhibitionRefundCancelView,
+    ExhibitionRefundCheckView,
+    ExhibitionRefundDoneView,
+)
 from .shop import (
     ShopAddOnsView,
     ShopConfirmView,
@@ -29,6 +35,9 @@ from .shop import (
     ShopOrderPayChangeView,
     ShopOrderView,
     ShopPaymentView,
+    ShopStripeCancelView,
+    ShopStripeReturnView,
+    ShopStripeStartView,
 )
 from .views import (
     CustomEmailTemplateCreateView,
@@ -61,6 +70,7 @@ from .views import (
     ExhibitionOrderQuestionDeleteView,
     ExhibitionOrderQuestionEditView,
     ExhibitionOrderResendView,
+    ExhibitionOrderStripeCancelView,
     ExhibitionProductCategoryCreateView,
     ExhibitionProductCategoryDeleteView,
     ExhibitionProductCategoryEditView,
@@ -242,6 +252,21 @@ urlpatterns = [
         name="shop.order.pay_change",
     ),
     path(
+        "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/stripe/start/",
+        ShopStripeStartView.as_view(),
+        name="shop.order.stripe.start",
+    ),
+    path(
+        "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/stripe/return/",
+        ShopStripeReturnView.as_view(),
+        name="shop.order.stripe.return",
+    ),
+    path(
+        "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/stripe/cancel/",
+        ShopStripeCancelView.as_view(),
+        name="shop.order.stripe.cancel",
+    ),
+    path(
         "<str:organizer>/<str:event>/exhibition/<int:pk>/",
         PublicExhibitorDetailView.as_view(),
         name="public_detail",
@@ -270,6 +295,11 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings",
         SettingsView.as_view(active_tab="exhibitors"),
         name="settings",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/general",
+        SettingsView.as_view(active_tab="general"),
+        name="settings.general",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/exhibitors",
@@ -337,6 +367,11 @@ urlpatterns = [
         name="orders.mark_paid",
     ),
     path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/stripe_cancel",
+        ExhibitionOrderStripeCancelView.as_view(),
+        name="orders.stripe_cancel",
+    ),
+    path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/approve",
         ExhibitionOrderApproveView.as_view(),
         name="orders.approve",
@@ -360,6 +395,26 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/cancel",
         ExhibitionOrderCancelView.as_view(),
         name="orders.cancel",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/refund",
+        ExhibitionOrderRefundView.as_view(),
+        name="orders.refund.start",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/refund/<int:refund>/done",
+        ExhibitionRefundDoneView.as_view(),
+        name="orders.refund.done",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/refund/<int:refund>/check",
+        ExhibitionRefundCheckView.as_view(),
+        name="orders.refund.check",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/refund/<int:refund>/cancel",
+        ExhibitionRefundCancelView.as_view(),
+        name="orders.refund.cancel",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/products",

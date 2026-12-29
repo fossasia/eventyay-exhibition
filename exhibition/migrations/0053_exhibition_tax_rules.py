@@ -11,7 +11,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('base', '0001_initial'),
-        ('exhibition', '0049_exhibitionorderposition_organization'),
+        ('exhibition', '0052_exhibition_stripe_checkout'),
     ]
 
     operations = [

@@ -25,6 +25,9 @@ from .models import (
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
     exhibition_display_net_prices,
+    exhibition_general_settings,
+    get_exhibition_currency,
+    lock_exhibition_currency,
     order_size_error,
     reserve_quota_capacity,
 )
@@ -32,16 +35,20 @@ from .waitinglist import active_invite_for_code, trigger_assignment
 
 # Bank transfer used to be offered too; eventyay removed that provider (fossasia/eventyay#7936), so orders
 # still stored with it can only move on to a method listed here.
-SUPPORTED_PAYMENT_PROVIDERS = ("manual",)
+SUPPORTED_PAYMENT_PROVIDERS = ("manual", "stripe")
 FREE_PAYMENT_PROVIDER = "free"
 
 
-def usable_payment_providers(event):
+def usable_payment_providers(event, total=None, *, currency=None):
     """The event's enabled payment methods that exhibition orders can be paid with."""
+    from .stripe_payments import STRIPE_PROVIDER, stripe_provider_usable
+
     return {
         identifier: provider
         for identifier, provider in event.get_payment_providers().items()
-        if identifier in SUPPORTED_PAYMENT_PROVIDERS and provider.is_enabled
+        if identifier in SUPPORTED_PAYMENT_PROVIDERS
+        and provider.is_enabled
+        and (identifier != STRIPE_PROVIDER or stripe_provider_usable(provider, total, currency=currency))
     }
 
 
@@ -78,6 +85,8 @@ def payment_instructions(exhibition_order):
     """How to pay a pending order, as plain text from its payment method's settings."""
     if exhibition_order.status != ExhibitionOrderStatus.PENDING or exhibition_order.require_approval:
         return ""
+    if exhibition_order.payment_provider == "stripe":
+        return _("Open your order page to complete payment securely with Stripe.")
     provider = exhibition_order.event.get_payment_providers().get(exhibition_order.payment_provider)
     if provider is None:
         return ""
@@ -196,8 +205,17 @@ def place_exhibition_order(
     paid=False,
     payment_reference="",
     waiting_invite_code=None,
+    expected_currency=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
+    settings_obj = exhibition_general_settings(event)
+    if check_availability and not settings_obj.web_sales_open:
+        raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+    if not check_availability and not settings_obj.organizer_sales_enabled:
+        raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
+    currency = get_exhibition_currency(event)
+    if expected_currency is not None and expected_currency != currency:
+        raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
     items = normalize_order_items(products, variations)
     if not items:
         raise ExhibitionOrderError("An order needs at least one product.")
@@ -235,7 +253,7 @@ def place_exhibition_order(
         product.validate_tax_rule()
         if check_availability:
             resolved = product.resolve_custom_price(
-                custom_price, validate_bounds=True, variation=variation, price_basis=price_basis
+                custom_price, validate_bounds=True, variation=variation, price_basis=price_basis, currency=currency
             )
             basis = price_basis if product.free_price else "auto"
         elif custom_price is not None and custom_price != "":
@@ -249,12 +267,12 @@ def place_exhibition_order(
             if not parsed_price.is_finite() or parsed_price < 0:
                 raise ExhibitionOrderError(_("Please enter a valid price."))
             # Ticket organizer price overrides are gross, regardless of public display mode.
-            resolved = parsed_price if product.tax_rule_id else round_decimal(parsed_price, event.currency)
+            resolved = parsed_price if product.tax_rule_id else round_decimal(parsed_price, currency)
             basis = "gross"
         else:
             resolved = variation.display_price if variation is not None else product.price
             basis = "auto"
-        base_prices.append(product.calculate_tax(resolved, base_price_is=basis))
+        base_prices.append(product.calculate_tax(resolved, base_price_is=basis, currency=currency))
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):
@@ -272,13 +290,13 @@ def place_exhibition_order(
         raise ExhibitionOrderLimitError(" ".join(limit_errors))
     for _base_idx, product, _price in addon_list:
         product.validate_tax_rule()
-    addon_prices = [product.calculate_tax(price) for _, product, price in addon_list]
+    addon_prices = [product.calculate_tax(price, currency=currency) for _, product, price in addon_list]
     total = sum((price.gross for price in base_prices + addon_prices), Decimal("0.00"))
     if expected_total is not None and expected_total != total:
         raise ExhibitionOrderError(_("Prices have changed. Please review your order again before confirming."))
     # Organiser-created paid orders bypass approval; public and unpaid bookings do not.
     needs_approval = (not paid) and any(product.require_approval for product, _variation in all_items)
-    providers = usable_payment_providers(event)
+    providers = usable_payment_providers(event, total, currency=currency)
 
     # Paid approval-gated orders skip choosing a method at checkout, but a usable method must
     # still exist so the buyer can pay after approval.
@@ -288,6 +306,17 @@ def place_exhibition_order(
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
+        current_currency = lock_exhibition_currency(event).currency
+        if currency != current_currency:
+            raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
+        # General saves acquire the settings row first, then this currency
+        # lock. Re-read availability after the wait, without taking a settings
+        # lock in the opposite order. Existing-order payments are unaffected.
+        settings_obj = exhibition_general_settings(event)
+        if check_availability and not settings_obj.web_sales_open:
+            raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+        if not check_availability and not settings_obj.organizer_sales_enabled:
+            raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
         # Re-load the invite under the same transaction as quota locks so a second
         # concurrent checkout cannot redeem a stale in-memory invite.
         if waiting_invite is not None:
@@ -316,6 +345,7 @@ def place_exhibition_order(
             billing_address=billing_address,
             vat_id=vat_id,
             total=total,
+            currency=currency,
             payment_provider=payment_provider if total and not needs_approval else "",
             require_approval=needs_approval,
             expires=(

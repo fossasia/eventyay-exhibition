@@ -1,5 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
+{% load money %}
 
 {% block title %}{{ request.event.name }} - {% trans "Cancel order" %}{% endblock %}
 
@@ -15,13 +16,21 @@
                 Are you sure you want to cancel the order <strong>{{ code }}</strong>? This cannot be undone.
             {% endblocktrans %}
         </p>
-        {% if order.status == "paid" %}
+        {% if order.status == "paid" and order.total %}
             <div class="alert alert-warning">
-                {% trans "This order has been paid. Cancelling it does not refund the payment, so settle any refund with the buyer yourself." %}
+                {% trans "This order has been paid. Cancelling it alone does not refund the payment." %}
+                {% if refund_summary.available %}
+                    {% blocktrans trimmed with amount=refund_summary.available|money:order.currency %}
+                        You can cancel the order and record a refund of up to {{ amount }} instead.
+                    {% endblocktrans %}
+                    <a class="btn btn-default" href="{% url 'plugins:exhibition:orders.refund.start' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}?cancel=1">
+                        {% trans "Cancel and refund" %}
+                    </a>
+                {% endif %}
             </div>
         {% endif %}
         <div class="form-group submit-group">
-            <button type="submit" class="btn btn-danger btn-lg">{% trans "Cancel order" %}</button>
+            <button type="submit" class="btn btn-danger btn-lg">{% if order.status == "paid" and order.total %}{% trans "Cancel without refund" %}{% else %}{% trans "Cancel order" %}{% endif %}</button>
             <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
                 {% trans "Keep order" %}
             </a>

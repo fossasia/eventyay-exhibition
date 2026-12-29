@@ -19,9 +19,12 @@ from django.utils import timezone
 from django.utils.html import escape
 from django.utils.translation import gettext, gettext_lazy as _lazy, gettext_noop, ngettext, override
 from eventyay.base.models import PriceModeChoices
-from eventyay.base.services.mail import mail
+from eventyay.base.services.mail import expand_email_variable_chips, mail
 from eventyay.base.templatetags.money import money_filter
+from eventyay.base.templatetags.rich_text import is_tiptap_email_html
 from i18nfield.strings import LazyI18nString
+
+from .models import exhibition_general_settings
 
 logger = logging.getLogger(__name__)
 
@@ -413,11 +416,27 @@ ROLE_PLACEHOLDER_CONTEXT = {
 }
 
 
+def exhibition_metadata_context(event):
+    """Use the Exhibition values for the same meta_* names offered by Tickets."""
+    return {f"meta_{name}": value for name, value in exhibition_general_settings(event).exhibition_metadata.items()}
+
+
+def _with_exhibition_metadata(event, context):
+    # Core registers meta_* placeholders against Event.meta_data. Keep the
+    # other core placeholders but replace this namespace in Exhibition only.
+    result = {key: value for key, value in context.items() if not key.startswith("meta_")}
+    result.update(exhibition_metadata_context(event))
+    return result
+
+
 def placeholder_names(event, context):
     """Placeholder names that actually resolve for the given email context."""
     from eventyay.base.email import get_available_placeholders
 
-    return sorted(get_available_placeholders(event, list(context)).keys())
+    available = get_available_placeholders(event, list(context))
+    if "event" in context:
+        available = _with_exhibition_metadata(event, available)
+    return sorted(available)
 
 
 def role_placeholder_names(event, role):
@@ -433,6 +452,8 @@ def build_preview_placeholders(event, context=REQUEST_PLACEHOLDER_CONTEXT):
     preview_context = {}
     title = html.escape(str(gettext("This value will be replaced based on dynamic parameters.")))
     for placeholder in get_available_placeholders(event, list(context)).values():
+        if placeholder.identifier.startswith("meta_"):
+            continue
         sample = str(placeholder.render_sample(event)).strip()
         if sample.startswith("*") or is_placeholder_html_sample(sample):
             preview_context[placeholder.identifier] = sample
@@ -445,6 +466,9 @@ def build_preview_placeholders(event, context=REQUEST_PLACEHOLDER_CONTEXT):
             preview_context[placeholder.identifier] = (
                 f'<span class="placeholder" title="{title}">{html.escape(sample)}</span>'
             )
+    if "event" in context:
+        for key, value in exhibition_metadata_context(event).items():
+            preview_context[key] = f'<span class="placeholder" title="{title}">{html.escape(str(value))}</span>'
     return _SafeDict(preview_context)
 
 
@@ -453,11 +477,20 @@ def recipient_locale(event, user=None):
     return locale or event.settings.locale
 
 
-def _render(text, context, locale):
-    """Localise ``text`` and substitute ``{placeholder}`` values."""
+def _render(text, context, locale, *, preserve_missing=False):
+    """Localise text and substitute the Exhibition-scoped placeholders."""
     localized = str(LazyI18nString(text).localize(locale)) if locale else str(text)
+    values = dict(context)
+    metadata = {key: value for key, value in values.items() if key.startswith("meta_")}
+    editor_html = is_tiptap_email_html(localized)
+    if editor_html:
+        # Metadata is organizer-entered text, never trusted HTML.
+        metadata = {key: html.escape(str(value)) for key, value in metadata.items()}
+        values.update(metadata)
     try:
-        return localized.format_map(defaultdict(str, context))
+        mapping = _SafeDict(values) if preserve_missing else defaultdict(str, values)
+        rendered = localized.format_map(mapping)
+        return expand_email_variable_chips(rendered, metadata) if editor_html else rendered
     except (ValueError, IndexError):
         logger.warning("Could not render exhibition email template: %r", localized)
         return localized
@@ -466,7 +499,7 @@ def _render(text, context, locale):
 def build_request_context(event, exhibition_request):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibition_request=exhibition_request)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibition_request=exhibition_request))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -474,7 +507,7 @@ def build_request_context(event, exhibition_request):
 def build_exhibitor_context(event, exhibitor, **extra):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibitor=exhibitor, **extra)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibitor=exhibitor, **extra))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -482,7 +515,7 @@ def build_exhibitor_context(event, exhibitor, **extra):
 def build_order_context(event, order):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibition_order=order)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibition_order=order))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -551,6 +584,7 @@ def waiting_list_invite_context(entry):
         hours = max(math.ceil(delta.total_seconds() / 3600), 0) if delta.total_seconds() > 0 else 0
     return _SafeDict(
         {
+            **exhibition_metadata_context(entry.event),
             "event_name": str(entry.event.name),
             "waiting_list_product": str(entry.product),
             "waiting_list_code": entry.invite_code or "",
@@ -565,8 +599,8 @@ def rendered_waiting_list_invite(entry):
     subject_tpl, body_tpl = get_email_template(entry.event, WAITING_LIST_AVAILABLE)
     context = waiting_list_invite_context(entry)
     with override(entry.locale or "en"):
-        subject = str(subject_tpl).format_map(context)
-        body = str(body_tpl).format_map(context)
+        subject = _render(subject_tpl, context, entry.locale or "en", preserve_missing=True)
+        body = _render(body_tpl, context, entry.locale or "en", preserve_missing=True)
     return subject, body
 
 
@@ -582,7 +616,7 @@ def send_waiting_list_joined(entry):
             entry.email,
             subject,
             LazyI18nString(body),
-            {},
+            None,
             entry.event,
             locale=entry.locale,
         )
@@ -885,7 +919,7 @@ def send_request_organizer_emails(event, request, action):
                 email=member.email.strip(),
                 subject=_render(subject_tpl, member_context, locale),
                 template=LazyI18nString(_render(body_tpl, member_context, locale)),
-                context={},
+                context=None,
                 event=event,
                 locale=locale or None,
                 auto_email=False,

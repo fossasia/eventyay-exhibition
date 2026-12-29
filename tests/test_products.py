@@ -12,6 +12,7 @@ from eventyay.base.models.auth import User
 from exhibition.forms import ExhibitionProductForm
 from exhibition.models import (
     LOG_PRODUCT_ADDED,
+    ExhibitionCurrency,
     ExhibitionProduct,
     ExhibitionProductCategory,
     ExhibitionProductPurpose,
@@ -408,6 +409,8 @@ def test_api_lists_this_events_products_with_their_exhibition_fields(event):
     client = _organizer_client(event)
     with scopes_disabled():
         product = _product(event, "Digital Sponsor", includes_booth=False, price=Decimal("300.00"))
+        currency = "JPY" if event.currency != "JPY" else "EUR"
+        ExhibitionCurrency.objects.filter(event=event).update(currency=currency)
         _product(_other_event(event), "Someone else's booth")
 
     response = client.get(_api_url(event))
@@ -419,6 +422,7 @@ def test_api_lists_this_events_products_with_their_exhibition_fields(event):
     assert results[0]["purpose"] == "sponsorship"
     assert results[0]["includes_booth"] is False
     assert results[0]["price"] == "300.00"
+    assert results[0]["currency"] == currency
     assert set(results[0]) >= {"active", "available_from", "available_until", "position", "description"}
 
 

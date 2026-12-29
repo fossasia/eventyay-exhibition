@@ -18,6 +18,7 @@ from exhibition.models import (
     ExhibitionQuotaExceeded,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    get_exhibition_currency,
 )
 from exhibition.orders import place_exhibition_order
 from exhibition.waitinglist import active_invite_for_code, assign_automatically, waiting_list_settings
@@ -357,7 +358,9 @@ def test_closed_ticket_presale_allows_shop_orders_and_waiting_list_invites(
     call_response = client.get(_url(event, "public_call"), secure=True)
     assert call_response.status_code == 200
     assert "Community Booth" in call_response.content.decode()
-    client.post(_url(event, "shop"), {"product": [shop_product.pk]}, secure=True)
+    client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [shop_product.pk]}, secure=True
+    )
     client.post(
         _url(event, "shop.checkout.details"),
         {"organization_name": "Acme Inc", "name": "Ada Lovelace", "email": "ada@example.com"},
