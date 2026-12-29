@@ -1,27 +1,40 @@
 const FILTER_FIELDS = ['states', 'organization_type', 'sponsor_group', 'organizations']
 const COUNT_DEBOUNCE_MS = 250
+const FETCH_TIMEOUT_MS = 10000
 
-const filterQuery = (form) => {
+const filterQuery = (form, { countOnly = false } = {}) => {
     const params = new URLSearchParams()
     new FormData(form).forEach((value, name) => {
         if (FILTER_FIELDS.includes(name) && value) {
             params.append(name, value)
         }
     })
+    if (countOnly) {
+        params.set('count_only', '1')
+    }
     return params.toString()
 }
 
-const fetchRecipients = async (url, form) => {
-    const query = filterQuery(form)
+const fetchRecipients = async (url, form, { countOnly = false } = {}) => {
+    const query = filterQuery(form, { countOnly })
     const requestUrl = query ? `${url}?${query}` : url
-    const response = await fetch(requestUrl, {
-        headers: { Accept: 'application/json' },
-        credentials: 'same-origin',
-    })
-    if (!response.ok) {
-        throw new Error(`Recipient preview returned ${response.status}`)
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null
+    try {
+        const response = await fetch(requestUrl, {
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+            ...(controller ? { signal: controller.signal } : {}),
+        })
+        if (!response.ok) {
+            throw new Error(`Recipient preview returned ${response.status}`)
+        }
+        return await response.json()
+    } finally {
+        if (timeoutId !== null) {
+            window.clearTimeout(timeoutId)
+        }
     }
-    return response.json()
 }
 
 const renderCount = (badge, count) => {
@@ -104,6 +117,10 @@ const init = () => {
     const dialog = document.querySelector('#recipient-list-dialog')
     const body = document.querySelector('#recipient-list-body')
     if (!trigger || !badge || !dialog || !body) return
+    if (typeof dialog.showModal !== 'function') {
+        trigger.hidden = true
+        return
+    }
 
     const form = trigger.closest('form')
     const url = trigger.dataset.recipientsUrl
@@ -128,7 +145,7 @@ const init = () => {
     const refreshCount = async () => {
         const request = (latestCountRequest += 1)
         try {
-            const data = await fetchRecipients(url, form)
+            const data = await fetchRecipients(url, form, { countOnly: true })
             if (request !== latestCountRequest) return
             renderCount(badge, data.count)
         } catch (error) {
@@ -163,6 +180,7 @@ const init = () => {
         } catch (error) {
             if (request !== latestListRequest) return
             console.error('Loading the compose recipient preview failed', url, error)
+            badge.hidden = true
             if (dialog.open) {
                 showMessage(body, body.dataset.errorLabel, true)
             }

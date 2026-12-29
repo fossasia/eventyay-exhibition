@@ -80,6 +80,24 @@ def test_recipient_preview_returns_empty_when_no_applications_match(event):
 
 
 @pytest.mark.django_db
+def test_recipient_preview_deduplicates_shared_emails_and_supports_count_only(event):
+    with scopes_disabled():
+        first = _application(event, "Alpha", ExhibitionRequestState.ACCEPTED)
+        second = _application(event, "Beta", ExhibitionRequestState.ACCEPTED)
+        second.email = first.user.email.upper()
+        second.save(update_fields=["email"])
+
+        full = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED]})
+        count_only = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED], "count_only": "1"})
+
+    assert full == {
+        "count": 1,
+        "recipients": [{"name": "Alpha", "email": first.user.email}],
+    }
+    assert count_only == {"count": 1}
+
+
+@pytest.mark.django_db
 def test_recipient_preview_prefers_explicit_organizations_over_filters(event):
     with scopes_disabled():
         accepted = _application(event, "Accepted", ExhibitionRequestState.ACCEPTED)
