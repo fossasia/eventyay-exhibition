@@ -212,7 +212,8 @@
 }
 
 #recipient-list-dialog .dialog-footer .btn:hover,
-#recipient-list-dialog .dialog-footer .btn:focus {
+#recipient-list-dialog .dialog-footer .btn:focus,
+#recipient-list-dialog .dialog-footer .btn:active {
     background-color: var(--color-primary-hover, #1a6aa6);
     border-color: var(--color-primary-hover, #1a6aa6);
     color: var(--color-white, #fff);

@@ -4337,7 +4337,7 @@ class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
             return JsonResponse({"error": str(_("These filters are not valid."))}, status=400)
         exhibition_requests, profiles = form.recipients()
         count = len(mail_helpers.compose_recipient_emails(exhibition_requests, profiles))
-        if request.GET.get("count_only"):
+        if request.GET.get("count_only") == "1":
             return JsonResponse({"count": count})
         entries = [
             (localize_event_text(item.name) or str(item.name), (mail_helpers.request_recipient(item) or "").strip())

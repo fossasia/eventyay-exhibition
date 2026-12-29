@@ -38,6 +38,7 @@ const fetchRecipients = async (url, form, { countOnly = false } = {}) => {
 }
 
 const renderCount = (badge, count) => {
+    badge.setAttribute('aria-busy', 'false')
     if (!Number.isInteger(count) || count < 0) {
         badge.hidden = true
         return
@@ -145,6 +146,7 @@ const init = () => {
 
     const refreshCount = async () => {
         const request = (latestCountRequest += 1)
+        badge.setAttribute('aria-busy', 'true')
         try {
             const data = await fetchRecipients(url, form, { countOnly: true })
             if (request !== latestCountRequest) return
@@ -152,6 +154,7 @@ const init = () => {
         } catch (error) {
             if (request !== latestCountRequest) return
             console.error('Could not refresh the compose recipient count', url, error)
+            badge.setAttribute('aria-busy', 'false')
             badge.hidden = true
         }
     }
@@ -182,6 +185,7 @@ const init = () => {
             } catch (error) {
                 if (request !== latestListRequest) return
                 console.error('Loading the compose recipient preview failed', url, error)
+                badge.setAttribute('aria-busy', 'false')
                 badge.hidden = true
                 if (dialog.open) {
                     showMessage(body, body.dataset.errorLabel, true)
@@ -197,13 +201,22 @@ const init = () => {
             button.addEventListener('click', closeDialog)
         })
 
+        let pointerStartedOnBackdrop = false
+
+        dialog.addEventListener('mousedown', (event) => {
+            pointerStartedOnBackdrop = event.target === dialog
+        })
+
         dialog.addEventListener('click', (event) => {
-            if (event.target === dialog) {
+            const shouldClose = pointerStartedOnBackdrop && event.target === dialog
+            pointerStartedOnBackdrop = false
+            if (shouldClose) {
                 closeDialog()
             }
         })
 
         dialog.addEventListener('close', () => {
+            pointerStartedOnBackdrop = false
             if (lastTrigger && typeof lastTrigger.focus === 'function') {
                 lastTrigger.focus()
             }
@@ -216,13 +229,15 @@ const init = () => {
         clearButton.addEventListener('click', () => {
             clearFilters(form)
             invalidateRequests()
+            badge.setAttribute('aria-busy', 'true')
             scheduleCountRefresh(0)
         })
     }
 
     form.addEventListener('change', (event) => {
-        if (FILTER_FIELDS.includes(event.target.name)) {
+        if (FILTER_FIELDS.includes(event.target?.name)) {
             invalidateRequests()
+            badge.setAttribute('aria-busy', 'true')
             scheduleCountRefresh()
         }
     })

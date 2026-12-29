@@ -88,12 +88,15 @@ def test_recipient_preview_deduplicates_shared_emails_and_supports_count_only(ev
         second.save(update_fields=["email"])
 
         full = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED]})
+        count_only_false = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED], "count_only": "0"})
         count_only = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED], "count_only": "1"})
 
-    assert full == {
+    expected_full = {
         "count": 1,
         "recipients": [{"name": "Alpha", "email": first.user.email}],
     }
+    assert full == expected_full
+    assert count_only_false == expected_full
     assert count_only == {"count": 1}
 
 
