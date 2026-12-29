@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
@@ -47,6 +48,7 @@ from .forms import (
     ExhibitionCustomEmailTemplateForm,
     ExhibitionDefaultFieldForm,
     ExhibitionEmailQueueForm,
+    ExhibitionGeneralSettingsForm,
     ExhibitionLayoutForm,
     ExhibitionMailTemplatesForm,
     ExhibitionOrderBookingForm,
@@ -137,12 +139,17 @@ from .models import (
     ExhibitionQuotaExceeded,
     ExhibitionRequest,
     ExhibitionRequestState,
+    ExhibitionStripeCheckoutState,
     ExhibitorDevice,
     ExhibitorInfo,
     ExhibitorSettings,
     ExhibitorVoucher,
     SponsorGroup,
+    exhibition_general_settings,
+    get_exhibition_currency,
+    get_exhibition_currency_setting,
     get_next_sponsor_group_level,
+    lock_exhibition_currency,
     storable_request_field_settings,
 )
 from .orders import (
@@ -151,6 +158,7 @@ from .orders import (
     place_exhibition_order,
     send_order_email,
 )
+from .refunds import refund_summary
 from .shop import checkout_session_key, group_by_category, shop_products
 from .social_links import serialize_social_link
 from .utils import (
@@ -502,12 +510,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     def get_active_tab(self):
         tab = self.request.GET.get("tab") or self.request.POST.get("tab") or self.active_tab
-        if tab not in {"exhibitors", "sponsors", "call", "vouchers", "leads"}:
+        if tab not in {"general", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
             return "exhibitors"
         return tab
 
     def get_settings_url(self, tab):
         route_names = {
+            "general": "plugins:exhibition:settings.general",
             "call": "plugins:exhibition:settings.call",
             "sponsors": "plugins:exhibition:settings.sponsors",
             "vouchers": "plugins:exhibition:settings.vouchers",
@@ -518,6 +527,21 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             route_name,
             kwargs=event_kwargs(self.request.event),
         )
+
+    def get_currency_form(self, data=None, for_update=False):
+        """Build the independent General currency field.
+
+        The caller must hold an atomic transaction when for_update is True.
+        """
+        # Importing core event forms during plugin initialization loads CFP phrases too early.
+        from .currency import ExhibitionCurrencyForm
+
+        currency_setting = (
+            lock_exhibition_currency(self.request.event)
+            if for_update
+            else get_exhibition_currency_setting(self.request.event)
+        )
+        return ExhibitionCurrencyForm(data=data, instance=currency_setting)
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -534,6 +558,11 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         allow_blob_image_previews(self.request)
         add_external_image_csp_sources(self.request, [settings.visible_layout_url] if settings.layout_image else [])
         ctx["active_tab"] = self.get_active_tab()
+        if ctx["active_tab"] == "general":
+            ctx["currency_form"] = kwargs.get("currency_form") or self.get_currency_form()
+            ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
+                settings
+            )
 
         edit_group_forms = kwargs.get("edit_group_forms", {})
         sponsor_groups = list(
@@ -569,6 +598,17 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         ctx["show_add_group_form"] = kwargs.get("show_add_group_form", False)
         ctx["expanded_group_pk"] = kwargs.get("expanded_group_pk")
         return ctx
+
+    def get_general_settings_form(self, settings, data=None):
+        event = self.request.event
+        return ExhibitionGeneralSettingsForm(
+            data=data,
+            instance=settings,
+            event=event,
+            can_change_protected_metadata=self.request.user.has_organizer_permission(
+                event.organizer, "can_change_organizer_settings", request=self.request
+            ),
+        )
 
     SYSTEM_QUESTION_FIELD_LABELS = {
         "company": _("Company name"),
@@ -611,12 +651,31 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
     def get_next_sponsor_group_level(self):
         return get_next_sponsor_group_level(self.request.event)
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        settings = ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
+        # All settings tabs share this row. Lock before reading it so a sibling
+        # ModelForm save cannot restore stale General fields after another tab saves.
+        settings = ExhibitorSettings.objects.select_for_update().get_or_create(event=self.request.event)[0]
         action = request.POST.get("action", "save_exhibitor_settings")
         active_tab = self.get_active_tab()
         # Any form below that fails validation renders the page again, and the list context needs this.
         self.object_list = self.get_queryset()
+
+        if action == "save_general_settings":
+            form = self.get_general_settings_form(settings, request.POST)
+            currency_form = self.get_currency_form(data=request.POST, for_update=True)
+            general_valid = form.is_valid()
+            currency_valid = currency_form.is_valid()
+            if not general_valid or not currency_valid:
+                return self.render_to_response(
+                    self.get_context_data(general_settings_form=form, currency_form=currency_form)
+                )
+            form.save()
+            currency_form.save()
+            changed = list(form.changed_data) + list(currency_form.changed_data)
+            settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
+            messages.success(request, _("Settings have been saved."))
+            return redirect(self.get_settings_url("general"))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")
@@ -985,13 +1044,15 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
 
     @cached_property
     def packages(self):
+        if "web" not in self.get_exhibition_settings().sales_channels:
+            return []
         return shop_products(self.request.event, waiting_invite=self.waiting_invite)
 
     def page_is_visible(self, settings):
         return bool(self.packages) or self.call_is_visible(settings)
 
     def get(self, request, *args, **kwargs):
-        if self.waiting_invite:
+        if self.waiting_invite and self.get_exhibition_settings().web_sales_open:
             from .shop import ShopIndexView
 
             return ShopIndexView.as_view()(request, *args, **kwargs)
@@ -1005,8 +1066,22 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
         context["show_call"] = self.call_is_visible(settings)
         context["call_is_open"] = self.is_call_open(settings)
         context["private_call_access"] = settings.call_private and self.has_private_call_access(settings)
+        currency = get_exhibition_currency(self.request.event)
+        context["exhibition_currency"] = currency
         cart = self.request.session.get(checkout_session_key(self.request.event), {})
-        context["products_by_category"] = group_by_category(self.packages)
+        if cart.get("products") and cart.get("currency") != currency:
+            # A currency change invalidates the old quote, including values
+            # restored into the product selector when returning to this page.
+            cart = {}
+        context["sale_status"] = settings.presale_status()
+        context["sale_open"] = settings.web_sales_open
+        context["has_packages"] = bool(self.packages)
+        context["products_by_category"] = (
+            group_by_category(self.packages)
+            if settings.web_sales_open or settings.show_products_outside_presale_period
+            else []
+        )
+        context["cart_has_products"] = bool(cart.get("products"))
         cart_products = list(cart.get("products") or [])
         cart_variations = list(cart.get("variations") or [])
         if len(cart_variations) < len(cart_products):
@@ -1020,23 +1095,24 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
                 selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
             except (InvalidOperation, ValueError):
                 continue
-        context["selected"] = {
-            str(pk) for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
-        }
-        selected_variations = {str(pk) for pk in cart_variations if pk}
-        context["selected_variations"] = selected_variations
+        selected_products = Counter(
+            pk for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
+        )
+        selected_variations = Counter(pk for pk in cart_variations if pk)
         for product in self.packages:
+            product.selected_count = selected_products.get(product.pk, 0)
             product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
             if product.free_price:
                 product.display_original_price = product.original_price_for_display(product.initial_price)
             for variation in getattr(product, "shop_variations", []):
+                variation.selected_count = selected_variations.get(variation.pk, 0)
                 variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
                 if product.free_price and variation.sales_state == "active":
                     variation.display_original_price = product.original_price_for_display(
                         variation.initial_price, variation
                     )
             product.has_selected_variation = any(
-                str(variation.pk) in selected_variations for variation in getattr(product, "shop_variations", [])
+                variation.selected_count for variation in getattr(product, "shop_variations", [])
             )
         context["waiting_invite"] = self.waiting_invite
         if self.request.user.is_authenticated:
@@ -2326,7 +2402,10 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
 
 class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = None
         form = self.get_form()
         if self.is_valid(form):
@@ -2355,7 +2434,10 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
 
 
 class ExhibitionProductEditView(ExhibitionProductFormMixin, UpdateView):
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
+        # Serialize product/inline variation validation and writes with currency changes.
+        lock_exhibition_currency(request.event)
         self.object = self.get_object()
         form = self.get_form()
         if self.is_valid(form):
@@ -2648,6 +2730,9 @@ class ExhibitionOrderListView(ExhibitionOrderMixin, FilteredListMixin, ListView)
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["can_change_orders"] = self.can_change_orders()
+        context["can_create_orders"] = (
+            context["can_change_orders"] and exhibition_general_settings(self.request.event).organizer_sales_enabled
+        )
         names = payment_method_names(self.request.event)
         for order in context["orders"]:
             order.payment_method_name = names.get(order.payment_provider, order.payment_provider)
@@ -2661,6 +2746,7 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         context["order"] = self.order
         context["positions"] = self.order.nested_positions()
+        context["organizations"] = self.order.linked_organizations
         context["can_change_orders"] = self.can_change_orders()
         context["payment_method_name"] = payment_method_names(self.request.event).get(
             self.order.payment_provider, self.order.payment_provider
@@ -2670,7 +2756,12 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
             .prefetch_related("options")
             .order_by("question__position", "question_id")
         )
+        context["stripe_review_attempt"] = self.order.stripe_checkouts.filter(
+            state=ExhibitionStripeCheckoutState.REVIEW
+        ).first()
         context["buyer_url"] = order_public_url(self.order)
+        context["refund_summary"] = refund_summary(self.order)
+        context["refunds"] = self.order.refunds.all()
         return context
 
 
@@ -2740,8 +2831,13 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         if self.request.method == "POST":
             data = self.request.POST
         else:
-            data = self.request.GET if "products" in self.request.GET or "variations" in self.request.GET else None
+            data = self.request.GET if ExhibitionOrderProductsForm.is_submitted(self.request.GET) else None
         return ExhibitionOrderProductsForm(data=data, event=self.request.event)
+
+    @staticmethod
+    def product_lines(line_items):
+        """The chosen ``(product, variation)`` pairs once each, in order, with how many of each were chosen."""
+        return list(Counter(line_items).items())
 
     def get_details_forms(self, products, data=None, files=None):
         order_form = ExhibitionOrderForm(data=data, files=files, event=self.request.event, products=products)
@@ -2751,6 +2847,8 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
         return order_form, booking_form
 
     def get(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         context = self.get_context_data(products_form=products_form)
         if products_form.is_bound and products_form.is_valid():
@@ -2758,14 +2856,23 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             variations = list(products_form.cleaned_data["line_variations"])
             context["products"] = products
             context["line_items"] = list(zip(products, variations, strict=True))
+            context["product_lines"] = self.product_lines(context["line_items"])
             context["order_form"], context["booking_form"] = self.get_details_forms(products)
             context["prices_form"] = ExhibitionOrderPricesForm(event=request.event, line_items=context["line_items"])
         return self.render_to_response(context)
 
     def post(self, request, *args, **kwargs):
+        if not exhibition_general_settings(request.event).organizer_sales_enabled:
+            raise PermissionDenied(_("Organizer-created exhibition orders are disabled."))
         products_form = self.get_products_form()
         if not products_form.is_valid():
-            messages.error(request, _("Please select at least one product."))
+            field_errors = [
+                f"{products_form.fields[name].label}: {error}" if name in products_form.fields else error
+                for name, errors in products_form.errors.items()
+                for error in errors
+            ]
+            for error in field_errors or [_("Please select at least one product.")]:
+                messages.error(request, error)
             return redirect("plugins:exhibition:orders.add", **event_kwargs(request.event))
         products = list(products_form.cleaned_data["line_products"])
         variations = list(products_form.cleaned_data["line_variations"])
@@ -2777,11 +2884,17 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
             products_form=products_form,
             products=products,
             line_items=list(zip(products, variations, strict=True)),
+            product_lines=self.product_lines(list(zip(products, variations, strict=True))),
             order_form=order_form,
             booking_form=booking_form,
             prices_form=prices_form,
         )
-        if not (order_form.is_valid() and booking_form.is_valid() and prices_form.is_valid()):
+        order_valid = order_form.is_valid()
+        booking_valid = booking_form.is_valid()
+        prices_valid = prices_form.is_valid()
+        if not (order_valid and booking_valid and prices_valid):
+            if "currency" in prices_form.errors:
+                prices_form.refresh_currency_for_retry(prices_form.current_currency)
             return self.render_to_response(context)
         try:
             order = place_exhibition_order(
@@ -2796,11 +2909,18 @@ class ExhibitionOrderCreateView(ExhibitionOrderActionMixin, TemplateView):
                 check_availability=False,
                 paid=booking_form.paid,
                 payment_reference=booking_form.cleaned_data["payment_reference"],
+                expected_currency=prices_form.cleaned_data["currency"],
             )
         except ExhibitionQuotaExceeded:
             messages.error(request, _("One of the products is sold out. Free up room in its quotas first."))
             return self.render_to_response(context)
         except ExhibitionOrderError:
+            current_currency = get_exhibition_currency(request.event)
+            if current_currency != prices_form.current_currency:
+                prices_form.add_error(
+                    "currency", _("The exhibition currency has changed. Please review your selection.")
+                )
+                prices_form.refresh_currency_for_retry(current_currency)
             messages.error(request, _("The order could not be created."))
             return self.render_to_response(context)
         if booking_form.cleaned_data["send_email"]:
@@ -2844,6 +2964,27 @@ class ExhibitionOrderMarkPaidView(ExhibitionOrderActionMixin, FormView):
         return redirect(self.get_order_url())
 
 
+class ExhibitionOrderStripeCancelView(ExhibitionOrderActionMixin, View):
+    """Release an unpaid Stripe checkout before manual payment or cancelling the order."""
+
+    def post(self, request, *args, **kwargs):
+        from .stripe_payments import reconcile_order_checkout
+
+        reconcile_order_checkout(
+            self.order,
+            cancel=True,
+            review_user=request.user,
+            review_session_id=request.POST.get("stripe_session_id", "").strip(),
+        )
+        if self.order.has_unresolved_stripe_checkout:
+            messages.warning(request, _("Stripe payment is not closed yet. Check the Stripe payment status."))
+        elif self.order.status == ExhibitionOrderStatus.PAID:
+            messages.success(request, _("Stripe payment has been received."))
+        else:
+            messages.success(request, _("Stripe checkout is no longer payable."))
+        return redirect(self.get_order_url())
+
+
 class ExhibitionOrderResendView(ExhibitionOrderActionMixin, View):
     """Send the buyer the current order email again, with the link to their order page."""
 
@@ -2861,20 +3002,28 @@ class ExhibitionOrderCancelView(ExhibitionOrderActionMixin, TemplateView):
 
     def get(self, request, *args, **kwargs):
         if not self.order.can_be_cancelled:
-            messages.error(request, _("This order has already been cancelled."))
+            if self.order.has_unresolved_stripe_checkout:
+                messages.warning(request, _("Close the existing Stripe checkout before cancelling the order."))
+            else:
+                messages.error(request, _("This order has already been cancelled."))
             return redirect(self.get_order_url())
         return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["order"] = self.order
+        context["refund_summary"] = refund_summary(self.order)
         return context
 
     def post(self, request, *args, **kwargs):
         try:
             self.order.cancel(user=request.user)
         except ExhibitionOrderStateError:
-            messages.error(request, _("This order has already been cancelled."))
+            self.order.refresh_from_db()
+            if self.order.has_unresolved_stripe_checkout:
+                messages.warning(request, _("Close the existing Stripe checkout before cancelling the order."))
+            else:
+                messages.error(request, _("This order has already been cancelled."))
         else:
             messages.success(request, _("The order has been cancelled."))
         return redirect(self.get_order_url())
@@ -3572,7 +3721,7 @@ class ExhibitorEditView(ExhibitorLinkFormsetMixin, EventPermissionRequiredMixin,
             "both": _("Edit Exhibitor & Sponsor"),
         }.get(organization_type_of(self.object), _("Edit Exhibitor or Sponsor"))
         context["cancel_url"] = self.get_success_url()
-        context["exhibition_orders"] = self.object.exhibition_orders.prefetch_related(
+        context["exhibition_orders"] = ExhibitionOrder.objects.for_organization(self.object).prefetch_related(
             Prefetch("positions", queryset=ExhibitionOrderPosition.objects.select_related("product")),
             Prefetch(
                 "answers",

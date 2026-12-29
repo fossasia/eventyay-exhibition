@@ -21,6 +21,7 @@ from .models import (
     ExhibitionProduct,
     ExhibitionWaitingListEntry,
     ExhibitionWaitingListException,
+    exhibition_general_settings,
     waiting_list_sales_open,
 )
 from .waitinglist import (
@@ -69,6 +70,9 @@ class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
 
     def dispatch(self, request, *args, **kwargs):
         self.request = request
+        if not exhibition_general_settings(request.event).web_sales_open:
+            messages.error(request, _("Exhibition products are not currently on sale."))
+            return redirect(packages_url(request.event))
         if not waiting_list_enabled(request.event):
             messages.error(request, _("Waiting lists are disabled for this event."))
             return redirect(packages_url(request.event))
@@ -85,7 +89,7 @@ class ExhibitionWaitingListJoinView(EventViewMixin, FormView):
 
     def form_valid(self, form):
         remaining = self.product.remaining_capacity(count_waitinglist=True)
-        if remaining is None or remaining > 0:
+        if self.product.can_cover_smallest_order(remaining):
             messages.error(
                 self.request,
                 _("You cannot add yourself to the waiting list as this product is currently available."),
@@ -160,7 +164,7 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
                 sales_open
                 and entry.product.is_available()
                 and not entry.product.has_variations
-                and (remaining is None or remaining > 0)
+                and entry.product.can_cover_smallest_order(remaining)
             )
         return ctx
 

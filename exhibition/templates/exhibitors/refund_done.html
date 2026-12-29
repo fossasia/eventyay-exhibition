@@ -1,0 +1,26 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+{% load bootstrap3 %}
+{% load money %}
+
+{% block title %}{% trans "Mark refund as done" %}{% endblock %}
+{% block exhibitors_header %}
+    <h1>{% trans "Mark refund as done" %}</h1>
+{% endblock %}
+
+{% block exhibitors_content %}
+    <form action="" method="post" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form_errors form error_types="all" %}
+        <p>{% blocktrans trimmed with amount=refund.amount|money:refund.currency code=order.code %}
+            Confirm completion of the manual refund of <strong>{{ amount }}</strong> for order {{ code }}.
+        {% endblocktrans %}</p>
+        <p>{% trans "This records a completed transfer. It does not send money or change the order's state." %}</p>
+        {% bootstrap_field form.reference layout="control" %}
+        {% bootstrap_field form.confirmed layout="control" %}
+        <div class="form-group submit-group">
+            <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "Cancel" %}</a>
+            <button class="btn btn-primary btn-save btn-lg" type="submit">{% trans "Mark as done" %}</button>
+        </div>
+    </form>
+{% endblock %}

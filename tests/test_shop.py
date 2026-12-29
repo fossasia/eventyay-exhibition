@@ -17,6 +17,7 @@ from exhibition.models import (
     ExhibitionProduct,
     ExhibitionProductPurpose,
     ExhibitionQuota,
+    get_exhibition_currency,
 )
 from exhibition.orders import place_exhibition_order
 from exhibition.signals import exhibition_presale_nav_tab
@@ -46,7 +47,10 @@ def _enable_plugin(event):
 
 
 def _checkout(client, event, *products):
-    client.post(_url(event, "shop"), {"product": [product.pk for product in products]})
+    client.post(
+        _url(event, "shop"),
+        {"currency": get_exhibition_currency(event), "product": [product.pk for product in products]},
+    )
     return client.post(_url(event, "shop.checkout.details"), CUSTOMER_DATA)
 
 
@@ -84,7 +88,7 @@ def test_a_sold_out_product_is_shown_but_cannot_be_selected(event):
 
     assert "SOLD OUT" in client.get(_url(event, "public_call")).content.decode()
 
-    response = client.post(_url(event, "shop"), {"product": [product.pk]})
+    response = client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [product.pk]})
 
     assert response.url == _packages_url(event)
     assert client.get(_url(event, "shop.checkout.details")).url == _packages_url(event)
@@ -147,7 +151,7 @@ def test_missing_details_send_the_buyer_back_to_the_order_form(event):
     with scopes_disabled():
         product = _product(event, "Community Booth")
     client = Client()
-    client.post(_url(event, "shop"), {"product": [product.pk]})
+    client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [product.pk]})
 
     response = client.post(_url(event, "shop.checkout.details"), {"name": "Ada"})
 

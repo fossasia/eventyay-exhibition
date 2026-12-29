@@ -10,8 +10,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models, transaction
-from django.db.models import Count, F, Max, OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
+from django.db.models import Count, Exists, F, Max, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.utils.text import slugify
@@ -22,6 +22,7 @@ from eventyay.base.decimal import round_decimal
 from eventyay.base.models import Device, Event, Voucher
 from eventyay.base.models.base import LoggedModel
 from eventyay.base.models.fields import MultiStringField
+from eventyay.base.settings import GlobalSettingsObject
 from eventyay.common.utils.language import localize_event_text
 from i18nfield.fields import I18nCharField, I18nTextField
 from i18nfield.strings import LazyI18nString
@@ -331,8 +332,59 @@ class ExhibitorGroup(models.TextChoices):
     NON_PAID = "non_paid", _("Non-paid exhibitor")
 
 
+EXHIBITION_SALES_CHANNELS = (("web", _("Web shop")), ("organizer", _("Organizer-created orders")))
+
+
+def default_exhibition_sales_channels():
+    return ["web", "organizer"]
+
+
 class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
     event = models.ForeignKey("base.Event", on_delete=models.CASCADE)
+    sales_channels = models.JSONField(default=default_exhibition_sales_channels)
+    presale_start = models.DateTimeField(null=True, blank=True)
+    presale_end = models.DateTimeField(null=True, blank=True)
+    presale_start_show_date = models.BooleanField(default=True)
+    show_products_outside_presale_period = models.BooleanField(default=True)
+    redirect_to_checkout_directly = models.BooleanField(default=True)
+    general_settings_configured = models.BooleanField(default=False)
+    general_metadata = models.JSONField(default=dict, blank=True)
+
+    def presale_status(self, now=None):
+        """The independent Exhibition presale period; existing unconfigured shops keep their old behavior."""
+        now = now or timezone.now()
+        if self.presale_start and now < self.presale_start:
+            return "upcoming"
+        if self.presale_end:
+            if now > self.presale_end:
+                return "ended"
+        elif self.general_settings_configured:
+            if self.event.date_to and now > self.event.date_to:
+                return "ended"
+            if (
+                not self.event.date_to
+                and now.astimezone(self.event.timezone).date()
+                > self.event.date_from.astimezone(self.event.timezone).date()
+            ):
+                return "ended"
+        return "active"
+
+    @property
+    def web_sales_open(self):
+        return "web" in self.sales_channels and self.presale_status() == "active"
+
+    @property
+    def organizer_sales_enabled(self):
+        return "organizer" in self.sales_channels
+
+    @property
+    def exhibition_metadata(self):
+        """Effective organizer-defined metadata values, with independent Exhibition overrides."""
+        return {
+            prop.name: self.general_metadata.get(str(prop.pk), prop.default)
+            for prop in self.event.organizer.meta_properties.all()
+        }
+
     paid_voucher_default_count = models.PositiveIntegerField(
         default=1,
         db_default=1,
@@ -437,6 +489,13 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
         help_text=_("Number of hours a waiting-list invite stays valid after it is sent (at least one hour)."),
     )
 
+    def save(self, *args, **kwargs):
+        initialize_currency = self._state.adding
+        result = super().save(*args, **kwargs)
+        if initialize_currency:
+            get_exhibition_currency(self.event, initialize=True)
+        return result
+
     @property
     def visible_layout_url(self):
         return self.layout_image.url if self.layout_image else ""
@@ -524,6 +583,48 @@ class ExhibitorSettings(VoucherDefaultsMixin, LoggedModel):
 
     class Meta:
         unique_together = ("event",)
+
+
+class ExhibitionCurrency(models.Model):
+    """An event's Exhibition currency, independent from Tickets and other settings."""
+
+    event = models.OneToOneField(Event, on_delete=models.CASCADE, related_name="exhibition_currency_setting")
+    currency = models.CharField(
+        max_length=10,
+        choices=Event.CURRENCY_CHOICES,
+        default="",
+        verbose_name=_("Exhibition currency"),
+        help_text=_("Currency for exhibition prices and new orders. Existing orders keep their own currency."),
+    )
+
+    def save(self, *args, **kwargs):
+        if not self.currency:
+            self.currency = self.event.currency
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"currency"}
+        return super().save(*args, **kwargs)
+
+
+def get_exhibition_currency_setting(event):
+    """Initialize the event's persistent Exhibition currency at first use."""
+    return ExhibitionCurrency.objects.get_or_create(event=event, defaults={"currency": event.currency})[0]
+
+
+def lock_exhibition_currency(event):
+    """Return the currency row under a lock, within a caller-owned transaction."""
+    get_exhibition_currency_setting(event)
+    return ExhibitionCurrency.objects.select_for_update().get(event=event)
+
+
+def get_exhibition_currency(event, *, initialize=False):
+    """Return the Exhibition currency; snapshot it when commerce is first set up.
+
+    An untouched event has no Exhibition configuration yet, so it defaults to
+    the Tickets currency. Reads do not create settings on unrelated events.
+    """
+    if initialize:
+        return get_exhibition_currency_setting(event).currency
+    return ExhibitionCurrency.objects.filter(event=event).values_list("currency", flat=True).first() or event.currency
 
 
 class SponsorGroup(VoucherDefaultsMixin, LoggedModel):
@@ -839,8 +940,13 @@ LOG_ORDER_PAID = f"{LOG_PREFIX}.order.paid"
 LOG_ORDER_CANCELLED = f"{LOG_PREFIX}.order.cancelled"
 LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
+LOG_ORDER_STRIPE_RECONCILED = f"{LOG_PREFIX}.order.stripe_reconciled"
 LOG_ORDER_APPROVED = f"{LOG_PREFIX}.order.approved"
 LOG_ORDER_DENIED = f"{LOG_PREFIX}.order.denied"
+LOG_ORDER_REFUND_CREATED = f"{LOG_PREFIX}.order.refund.created"
+LOG_ORDER_REFUND_DONE = f"{LOG_PREFIX}.order.refund.done"
+LOG_ORDER_REFUND_CANCELLED = f"{LOG_PREFIX}.order.refund.cancelled"
+LOG_ORDER_REFUND_FAILED = f"{LOG_PREFIX}.order.refund.failed"
 LOG_WAITINGLIST_INVITE = f"{LOG_PREFIX}.waitinglist.invite"
 LOG_WAITINGLIST_DELETED = f"{LOG_PREFIX}.waitinglist.deleted"
 LOG_QUOTA_ADDED = f"{LOG_PREFIX}.quota.added"
@@ -1514,6 +1620,26 @@ def get_next_product_position(event):
     return (max_position if max_position is not None else -1) + 1
 
 
+# Technical ceiling on the units in one order, add-ons included. It only matters when the platform sets no
+# limit, so a crafted request cannot make the checkout build an unbounded list of order positions.
+MAX_UNITS_PER_ORDER = 1000
+
+
+def platform_order_limit():
+    """The platform's "Maximum number of items per order", as in Tickets, or None when it is unlimited."""
+    return GlobalSettingsObject().settings.get("max_products_per_order", default=0, as_type=int) or None
+
+
+def order_size_error(count, *, addon_count=0, apply_platform_limit=True):
+    """Why an order cannot hold this many units, or None. Add-ons only count towards the technical ceiling."""
+    limit = platform_order_limit() if apply_platform_limit else None
+    if limit is None or count <= limit:
+        if count + addon_count <= MAX_UNITS_PER_ORDER:
+            return None
+        limit = MAX_UNITS_PER_ORDER
+    return _("You cannot select more than %(max)s products per order.") % {"max": limit}
+
+
 class ExhibitionProduct(LoggedModel):
     """An exhibition or sponsorship package the event sells.
 
@@ -1625,6 +1751,25 @@ class ExhibitionProduct(LoggedModel):
             "digital package. Exhibition products always include one."
         ),
     )
+    min_per_order = models.PositiveIntegerField(
+        verbose_name=_("Minimum amount per order"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "This product can only be bought if it is added to the order at least this many times. If you keep "
+            "the field empty or set it to 0, there is no special limit for this product."
+        ),
+    )
+    max_per_order = models.PositiveIntegerField(
+        verbose_name=_("Maximum amount per order"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "This product can only be bought at most this many times within one order. If you keep the field "
+            "empty or set it to 0, there is no special limit for this product. The limit for the maximum "
+            "number of products in the whole order applies regardless."
+        ),
+    )
     require_approval = models.BooleanField(
         default=False,
         db_default=False,
@@ -1709,6 +1854,34 @@ class ExhibitionProduct(LoggedModel):
             remaining.append(max(quota.size - used, 0))
         return min(remaining) if remaining else None
 
+    @property
+    def effective_max_per_order(self):
+        """The organizer's maximum per order, never above the technical ceiling."""
+        return min(self.max_per_order or MAX_UNITS_PER_ORDER, MAX_UNITS_PER_ORDER)
+
+    @property
+    def smallest_order(self):
+        """The fewest units one order can hold, which is also what a waiting-list invite reserves."""
+        return max(self.min_per_order or 1, 1)
+
+    def can_cover_smallest_order(self, remaining):
+        """Whether ``remaining`` places (None for unlimited) are enough for the smallest order."""
+        return remaining is None or remaining >= self.smallest_order
+
+    def order_limit_error(self, count):
+        """Why ``count`` of this product cannot be in one order, or None when the amount is allowed."""
+        if count and count > self.effective_max_per_order:
+            return _("You cannot select more than %(max)s products of the product %(product)s.") % {
+                "max": self.effective_max_per_order,
+                "product": self,
+            }
+        if count and self.min_per_order and count < self.min_per_order:
+            return _("You need to select at least %(min)s products of the product %(product)s.") % {
+                "min": self.min_per_order,
+                "product": self,
+            }
+        return None
+
     def original_price_for_display(self, price, variation=None):
         """Return a cosmetic comparison price only when it is higher than the current price.
 
@@ -1735,10 +1908,11 @@ class ExhibitionProduct(LoggedModel):
             return max(base_price, self.free_price_min)
         return base_price
 
-    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None):
+    def resolve_custom_price(self, custom_price=None, *, validate_bounds=True, variation=None, currency=None):
         """Resolve and validate a buyer-chosen amount; a chosen variation's price replaces the product price."""
         if not self.free_price:
             return variation.display_price if variation is not None else self.price
+        currency = currency or get_exhibition_currency(self.event)
         if custom_price is None or custom_price == "":
             custom_price = self._effective_min_price(variation)
         if not isinstance(custom_price, Decimal):
@@ -1751,7 +1925,6 @@ class ExhibitionProduct(LoggedModel):
         if custom_price > self.MAX_FREE_PRICE:
             raise ExhibitionOrderError(_("The entered price exceeds the permitted maximum."))
 
-        currency = self.event.currency
         effective_min = self._effective_min_price(variation)
         effective_max = self.free_price_max
         if validate_bounds:
@@ -1791,8 +1964,10 @@ class ExhibitionProduct(LoggedModel):
 
     def save(self, *args, **kwargs):
         """Saving settles the booth rule, so no caller can store another answer."""
-        if self._state.adding and not self.position:
-            self.position = get_next_product_position(self.event)
+        if self._state.adding:
+            get_exhibition_currency(self.event, initialize=True)
+            if not self.position:
+                self.position = get_next_product_position(self.event)
         if self.is_exhibition and not self.includes_booth:
             self.includes_booth = True
             update_fields = kwargs.get("update_fields")
@@ -2015,6 +2190,10 @@ class ExhibitionQuotaExceeded(ExhibitionOrderError):
     """A quota has no capacity left for the products asked for."""
 
 
+class ExhibitionOrderLimitError(ExhibitionOrderError):
+    """The order breaks a product's minimum or maximum amount per order; the message is shown to the buyer."""
+
+
 def generate_exhibition_order_code(event):
     while True:
         code = get_random_string(length=settings.ENTROPY["order_code"], allowed_chars=ORDER_CODE_CHARSET)
@@ -2029,19 +2208,29 @@ def i18n_texts(value):
     return {str(text).strip().casefold() for text in texts if text}
 
 
-def find_order_organization(order):
-    """The organisation of the same name as the order's, since one email can manage several organisations."""
+def find_order_organizations(order):
+    """The organisations of the same name as the order's, since one email can manage several organisations."""
     name = (order.organization_name or order.name).strip().casefold()
     if not name:
-        return None
-    for organization in ExhibitorInfo.objects.filter(event=order.event).order_by("pk"):
-        if name in i18n_texts(organization.name):
-            return organization
-    return None
+        return []
+    return [
+        organization
+        for organization in ExhibitorInfo.objects.filter(event=order.event).order_by("pk")
+        if name in i18n_texts(organization.name)
+    ]
+
+
+class ExhibitionOrderQuerySet(models.QuerySet):
+    def for_organization(self, organization):
+        """Orders linked to an organisation, either as a whole or through one of their booths."""
+        booths = ExhibitionOrderPosition.objects.filter(order=OuterRef("pk"), organization=organization)
+        return self.filter(Q(organization=organization) | Exists(booths))
 
 
 class ExhibitionOrder(LoggedModel):
     """A purchase of exhibition products, kept apart from the ticket orders."""
+
+    objects = ExhibitionOrderQuerySet.as_manager()
 
     event = models.ForeignKey(
         Event,
@@ -2097,7 +2286,7 @@ class ExhibitionOrder(LoggedModel):
     def save(self, *args, **kwargs):
         if self._state.adding:
             self.code = self.code or generate_exhibition_order_code(self.event)
-            self.currency = self.currency or self.event.currency
+            self.currency = self.currency or get_exhibition_currency(self.event, initialize=True)
         return super().save(*args, **kwargs)
 
     def nested_positions(self):
@@ -2124,14 +2313,20 @@ class ExhibitionOrder(LoggedModel):
         return nested
 
     @property
+    def has_unresolved_stripe_checkout(self):
+        return bool(self.pk and self.stripe_checkouts.filter(state__in=UNRESOLVED_STRIPE_STATES).exists())
+
+    @property
     def can_be_marked_paid(self):
         return (
-            self.status in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.EXPIRED) and not self.require_approval
+            self.status in (ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.EXPIRED)
+            and not self.require_approval
+            and not self.has_unresolved_stripe_checkout
         )
 
     @property
     def can_be_cancelled(self):
-        return self.status != ExhibitionOrderStatus.CANCELLED
+        return self.status != ExhibitionOrderStatus.CANCELLED and not self.has_unresolved_stripe_checkout
 
     @property
     def can_be_approved(self):
@@ -2195,7 +2390,7 @@ class ExhibitionOrder(LoggedModel):
             self.log_action(LOG_ORDER_DENIED, user=user)
             self.release_organization(user=user)
 
-    def cancel(self, *, user=None):
+    def cancel(self, *, user=None, assign_waitinglist=True):
         with transaction.atomic():
             self._transition(
                 {ExhibitionOrderStatus.PENDING, ExhibitionOrderStatus.PAID, ExhibitionOrderStatus.EXPIRED},
@@ -2208,29 +2403,92 @@ class ExhibitionOrder(LoggedModel):
                 self.require_approval = False
                 self.save(update_fields=["require_approval"])
             self.release_organization(user=user)
-        from .waitinglist import trigger_assignment
+        if assign_waitinglist:
+            from .waitinglist import trigger_assignment
 
-        trigger_assignment(self.event, user=user)
+            trigger_assignment(self.event, user=user)
 
     def change_payment_provider(self, provider, *, user=None):
         """Switch a pending order to another payment method, as a buyer retrying the payment does."""
         with transaction.atomic():
             current = type(self).objects.select_for_update().get(pk=self.pk)
-            if current.status != ExhibitionOrderStatus.PENDING or current.require_approval:
-                raise ExhibitionOrderStateError(f"Order {self.code} is not awaiting payment.")
+            if (
+                current.status != ExhibitionOrderStatus.PENDING
+                or current.require_approval
+                or current.has_unresolved_stripe_checkout
+            ):
+                raise ExhibitionOrderStateError(f"Order {self.code} is not awaiting a new payment method.")
             previous = current.payment_provider
             self.payment_provider = provider
             self.save(update_fields=["payment_provider"])
             self.log_action(LOG_ORDER_PAYMENT_CHANGED, data={"old_provider": previous, "provider": provider}, user=user)
 
+    @property
+    def linked_organizations(self):
+        """Every profile of this order: one per booth, or the one an order without booths belongs to."""
+        return list(
+            ExhibitorInfo.objects.filter(Q(pk=self.organization_id) | Q(exhibition_order_positions__order=self))
+            .order_by("pk")
+            .distinct()
+        )
+
     def link_organization(self, user=None):
-        """Create or reuse the organisation of a paid order and give it the roles its products come with."""
+        """Give each booth of a paid order its own profile, as every ticket stands for its own attendee.
+
+        A profile of the same name that has no paid booth yet is reused before a new one is created.
+        Products without a booth belong to the order's first profile, add-ons to that of their base product.
+        """
         positions = list(self.positions.all())
+        addons = defaultdict(list)
+        for position in positions:
+            if position.addon_to_id:
+                addons[position.addon_to_id].append(position)
+        bases = [position for position in positions if not position.addon_to_id]
+        booths = [position for position in bases if position.includes_booth]
+        others = [position for position in bases if not position.includes_booth]
+
+        candidates = find_order_organizations(self)
+        if self.organization and self.organization not in candidates:
+            candidates.insert(0, self.organization)
+        if booths:
+            taken = self._organizations_with_a_booth()
+            candidates = [organization for organization in candidates if organization.pk not in taken]
+        elif self.organization:
+            candidates = [self.organization]
+
+        first = None
+        for index, booth in enumerate(booths or [None]):
+            members = ([booth, *addons[booth.pk]] if booth else []) + (others if index == 0 else [])
+            if index == 0:
+                members += [addon for position in others for addon in addons[position.pk]]
+            organization = self._assign_organization(candidates.pop(0) if candidates else None, members, user)
+            if booth and booth.organization_id != organization.pk:
+                booth.organization = organization
+                booth.save(update_fields=["organization"])
+            first = first or organization
+        if self.organization_id != first.pk:
+            self.organization = first
+            self.save(update_fields=["organization"])
+        return first
+
+    def _organizations_with_a_booth(self):
+        """Profiles that already stand for a booth of another paid order."""
+        booths = ExhibitionOrderPosition.objects.filter(
+            order__event=self.event,
+            order__status=ExhibitionOrderStatus.PAID,
+            includes_booth=True,
+            addon_to__isnull=True,
+        ).exclude(order=self)
+        # Orders paid before booths had their own profile only carry the link on the order.
+        return {own or shared for own, shared in booths.values_list("organization_id", "order__organization_id")}
+
+    def _assign_organization(self, organization, positions, user):
+        """Create or reuse a profile and give it the roles that its products come with."""
         is_sponsor = any(position.is_sponsorship for position in positions)
         has_booth = any(position.includes_booth for position in positions)
-        organization = self.organization or find_order_organization(self)
         changed = {}
-        if organization is None:
+        created = organization is None
+        if created:
             organization = ExhibitorInfo.objects.create(
                 event=self.event,
                 name=self.organization_name or self.name,
@@ -2240,9 +2498,7 @@ class ExhibitionOrder(LoggedModel):
                 is_exhibitor=has_booth,
                 source_order=self,
             )
-            created = True
         else:
-            created = False
             if not organization.active and organization.source_order_id:
                 changed["active"] = True
             if is_sponsor and not organization.is_sponsor:
@@ -2255,9 +2511,6 @@ class ExhibitionOrder(LoggedModel):
                 setattr(organization, name, value)
             if changed:
                 organization.save(update_fields=list(changed))
-        if self.organization_id != organization.pk:
-            self.organization = organization
-            self.save(update_fields=["organization"])
         organization.log_action(
             LOG_ORGANIZATION_ORDERED,
             data={"exhibition_order": self.code, "created": created, "changed": list(changed)},
@@ -2266,11 +2519,15 @@ class ExhibitionOrder(LoggedModel):
         return organization
 
     def release_organization(self, user=None):
-        """Hide a profile an order created once no paid order or accepted request keeps it; others stay as set."""
-        organization = self.organization
-        if organization is None or not organization.active or not organization.source_order_id:
+        """Hide the profiles an order created once no paid order or accepted request keeps them."""
+        for organization in self.linked_organizations:
+            self._release(organization, user)
+
+    def _release(self, organization, user):
+        if not organization.active or not organization.source_order_id:
             return
-        if organization.exhibition_orders.filter(status=ExhibitionOrderStatus.PAID).exclude(pk=self.pk).exists():
+        other_orders = ExhibitionOrder.objects.for_organization(organization).exclude(pk=self.pk)
+        if other_orders.filter(status=ExhibitionOrderStatus.PAID).exists():
             return
         if organization.source_requests.filter(state__in=ACCEPTED_REQUEST_STATES).exists():
             return
@@ -2306,7 +2563,7 @@ class ExhibitionOrder(LoggedModel):
     def _transition(self, allowed_from, status, action, user, check=None, **fields):
         with transaction.atomic():
             current = type(self).objects.select_for_update().get(pk=self.pk)
-            if current.status not in allowed_from:
+            if current.status not in allowed_from or current.has_unresolved_stripe_checkout:
                 raise ExhibitionOrderStateError(f"Order {self.code} cannot change from {current.status} to {status}.")
             if check:
                 check(current)
@@ -2322,6 +2579,116 @@ class ExhibitionOrder(LoggedModel):
 
     def __str__(self):
         return self.code
+
+
+class ExhibitionStripeCheckoutState(models.TextChoices):
+    OPEN = "open", _("Awaiting Stripe payment")
+    PAID = "paid", _("Paid")
+    EXPIRED = "expired", _("Expired")
+    FAILED = "failed", _("Failed")
+    REVIEW = "review", _("Requires organizer review")
+
+
+UNRESOLVED_STRIPE_STATES = (ExhibitionStripeCheckoutState.OPEN, ExhibitionStripeCheckoutState.REVIEW)
+
+
+class ExhibitionStripeCheckout(models.Model):
+    """An independent Stripe attempt. No ticket OrderPayment or raw card details are stored."""
+
+    order = models.ForeignKey(ExhibitionOrder, on_delete=models.CASCADE, related_name="stripe_checkouts")
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    state = models.CharField(
+        max_length=16, choices=ExhibitionStripeCheckoutState.choices, default=ExhibitionStripeCheckoutState.OPEN
+    )
+    session_id = models.CharField(max_length=255, blank=True, null=True, unique=True)
+    payment_intent = models.CharField(max_length=255, blank=True, default="")
+    # Hosted attempts from older deployments remain reconcilable. New buyer
+    # payments use Stripe Elements and an independent PaymentIntent.
+    kind = models.CharField(
+        max_length=16, choices=(("hosted", _("Hosted checkout")), ("card", _("Credit card"))), default="hosted"
+    )
+    payment_method_id = models.CharField(max_length=255, blank=True, default="")
+    amount_minor = models.PositiveBigIntegerField()
+    currency = models.CharField(max_length=10)
+    stripe_account = models.CharField(max_length=255, blank=True, default="")
+    stripe_destination = models.CharField(max_length=255, blank=True, default="")
+    stripe_api_account = models.CharField(max_length=255)
+    livemode = models.BooleanField()
+    success_url = models.URLField(max_length=2048)
+    cancel_url = models.URLField(max_length=2048)
+    created = models.DateTimeField(auto_now_add=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order"],
+                condition=Q(state__in=UNRESOLVED_STRIPE_STATES),
+                name="exhibition_stripe_checkout_one_unresolved",
+            ),
+        ]
+        indexes = [models.Index(fields=["state", "checked_at"], name="exhibition_stripe_check_idx")]
+
+
+class ExhibitionRefundState(models.TextChoices):
+    PENDING = "pending", _("Pending")
+    DONE = "done", _("Done")
+    CANCELLED = "cancelled", _("Cancelled")
+    FAILED = "failed", _("Failed")
+
+
+class ExhibitionRefundMethod(models.TextChoices):
+    MANUAL = "manual", _("Manual refund")
+    STRIPE = "stripe", _("Refund to original payment method (Stripe)")
+
+
+class ExhibitionOrderRefund(models.Model):
+    """A refund recorded separately from Ticket payments and Exhibition order entitlements.
+
+    Manual refunds are transfers outside the system and stay pending until an
+    organizer confirms completion. The original payment is captured for history;
+    verified Stripe payments can also be refunded directly through the provider.
+    """
+
+    order = models.ForeignKey(ExhibitionOrder, on_delete=models.CASCADE, related_name="refunds")
+    request_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    amount = models.DecimalField(max_digits=13, decimal_places=2, verbose_name=_("Amount"))
+    currency = models.CharField(max_length=10, verbose_name=_("Currency"))
+    state = models.CharField(
+        max_length=16,
+        choices=ExhibitionRefundState.choices,
+        default=ExhibitionRefundState.PENDING,
+        verbose_name=_("Status"),
+    )
+    method = models.CharField(
+        max_length=16, choices=ExhibitionRefundMethod.choices, default=ExhibitionRefundMethod.MANUAL
+    )
+    provider_refund_id = models.CharField(max_length=255, blank=True)
+    provider_started_at = models.DateTimeField(null=True, blank=True)
+    original_provider = models.CharField(max_length=255, blank=True)
+    original_payment_reference = models.CharField(max_length=255, blank=True)
+    reference = models.CharField(max_length=255, blank=True, verbose_name=_("Refund reference"))
+    comment = models.TextField(blank=True, verbose_name=_("Refund reason"))
+    created = models.DateTimeField(auto_now_add=True, verbose_name=_("Created"))
+    execution_date = models.DateTimeField(null=True, blank=True, verbose_name=_("Completed"))
+    cancel_order = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ("created", "pk")
+        constraints = [
+            models.UniqueConstraint(fields=("order", "request_id"), name="exhibition_refund_request_unique_per_order"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="exhibition_refund_amount_positive"),
+        ]
+        verbose_name = _("Exhibition order refund")
+        verbose_name_plural = _("Exhibition order refunds")
+
+    @property
+    def can_be_processed(self):
+        return self.state == ExhibitionRefundState.PENDING and self.method == ExhibitionRefundMethod.MANUAL
+
+    @property
+    def can_check_provider(self):
+        return self.state == ExhibitionRefundState.PENDING and self.method == ExhibitionRefundMethod.STRIPE
 
 
 class ExhibitionOrderPosition(models.Model):
@@ -2361,6 +2728,15 @@ class ExhibitionOrderPosition(models.Model):
         blank=True,
         related_name="addons",
         verbose_name=_("Add-on to"),
+    )
+    organization = models.ForeignKey(
+        ExhibitorInfo,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="exhibition_order_positions",
+        verbose_name=_("Organization"),
+        help_text=_("The profile this booth belongs to. Only booths have one of their own."),
     )
 
     class Meta:
@@ -2497,10 +2873,19 @@ class ExhibitionWaitingListMailError(ExhibitionWaitingListException):
     """Invite reservation was rolled back because delivery failed; other waiters may still be served."""
 
 
+def exhibition_general_settings(event):
+    return ExhibitorSettings.objects.filter(event=event).first() or ExhibitorSettings(event=event)
+
+
 def waiting_list_sales_open(event):
     """Whether an exhibition invite can be sent for this event now."""
     if not event.live:
         return False
+    settings_obj = exhibition_general_settings(event)
+    if not settings_obj.web_sales_open:
+        return False
+    if settings_obj.general_settings_configured or settings_obj.presale_end:
+        return True
     now = timezone.now()
     if event.date_to:
         return now <= event.date_to
@@ -2617,7 +3002,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
             raise ExhibitionWaitingListException(_("This product is not currently on sale."))
         if self.product.has_variations:
             raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
-        if self.product.remaining_capacity(count_waitinglist=False) == 0:
+        if not self.product.can_cover_smallest_order(self.product.remaining_capacity(count_waitinglist=False)):
             raise ExhibitionWaitingListException(_("This product is currently not available."))
 
         settings_obj = ExhibitorSettings.objects.filter(event=self.event).first()
@@ -2642,7 +3027,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
                 raise ExhibitionWaitingListException(_("This product is not currently on sale."))
             if self.product.has_variations:
                 raise ExhibitionWaitingListException(_("Waiting lists are not available for products with variations."))
-            if self.product.remaining_capacity(count_waitinglist=False) == 0:
+            if not self.product.can_cover_smallest_order(self.product.remaining_capacity(count_waitinglist=False)):
                 raise ExhibitionWaitingListException(_("This product is currently not available."))
 
             code = generate_waiting_list_invite_code()
@@ -2661,7 +3046,7 @@ class ExhibitionWaitingListEntry(LoggedModel):
                 self.email,
                 subject,
                 LazyI18nString(body),
-                {},
+                None,
                 self.event,
                 locale=self.locale,
             )
@@ -2687,6 +3072,11 @@ class ExhibitionWaitingListEntry(LoggedModel):
         if not updated:
             raise ExhibitionWaitingListException(_("This waiting-list invite has already been redeemed."))
         self.refresh_from_db(fields=["invite_redeemed_at", "redeemed_order"])
+
+
+def waiting_list_units():
+    """Places held by waiting-list entries: each one takes its product's smallest possible order."""
+    return Coalesce(Sum(Greatest(Coalesce("product__min_per_order", Value(1)), Value(1))), 0)
 
 
 def waiting_list_capacity_filter():
@@ -2724,7 +3114,7 @@ class ExhibitionQuotaQuerySet(models.QuerySet):
             .filter(waiting_list_capacity_filter())
             .order_by()
             .values("product__quotas")
-            .annotate(count=Count("pk"))
+            .annotate(count=waiting_list_units())
             .values("count")
         )
         # Exclude positions already covered by quota.products so a position matching both links counts once.
@@ -2812,21 +3202,21 @@ class ExhibitionQuota(LoggedModel):
         return used
 
     def count_waitinglist(self):
-        """Unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
+        """Places held by unassigned waiters on an open queue, plus active (unredeemed, unexpired) invites."""
         return (
             ExhibitionWaitingListEntry.objects.filter(product__quotas=self)
             .filter(waiting_list_capacity_filter())
-            .count()
+            .aggregate(units=waiting_list_units())["units"]
         )
 
     def count_active_invites(self):
-        """Active invites that already reserve capacity (like ticket vouchers with block_quota)."""
+        """Places held by active invites (like ticket vouchers with block_quota)."""
         return ExhibitionWaitingListEntry.objects.filter(
             product__quotas=self,
             invite_code__isnull=False,
             invite_redeemed_at__isnull=True,
             invite_valid_until__gt=timezone.now(),
-        ).count()
+        ).aggregate(units=waiting_list_units())["units"]
 
     def matches_item(self, product, variation=None):
         """Whether a product/variation selection consumes a place in this quota."""
@@ -2920,7 +3310,7 @@ def reserve_quota_capacity(items, *, ignore_invite=None):
                 names.append(f"{product} – {variation}" if variation is not None else str(product))
         used = quota.count_used(count_waitinglist=False)
         if ignore_invite and ignore_invite.product_id in quota_product_ids and ignore_invite.has_active_invite:
-            used = max(used - 1, 0)
+            used = max(used - ignore_invite.product.smallest_order, 0)
         if needed and used + needed > quota.size:
             raise ExhibitionQuotaExceeded(f"{', '.join(names)} is sold out.")
 
@@ -3073,7 +3463,9 @@ class ExhibitionEmailQueue(LoggedModel):
                 email=self.to_email,
                 subject=self.subject,
                 template=LazyI18nString(self.body),
-                context={},
+                # The queue contains already-rendered Exhibition content;
+                # do not let core mail inject Ticket meta_* values again.
+                context=None,
                 event=self.event,
                 locale=self.locale or None,
                 auto_email=False,

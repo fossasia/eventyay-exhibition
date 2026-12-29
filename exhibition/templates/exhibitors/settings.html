@@ -3,7 +3,9 @@
 {% load static %}
 {% load bootstrap3 %}
 {% block title %}
-    {% if active_tab == "call" %}
+    {% if active_tab == "general" %}
+        {% trans "General settings" %}
+    {% elif active_tab == "call" %}
         {% trans "Call for Exhibitors" %}
     {% elif active_tab == "sponsors" %}
         {% trans "Sponsor Settings" %}
@@ -17,6 +19,7 @@
 {% endblock %}
 {% block custom_header %}
     {{ block.super }}
+    {% include "pretixcontrol/fragment_searchable_select_assets.html" %}
     <link rel="stylesheet" href="{% static 'pretixcontrol/css/order-form-toggles.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-add.css' %}">
     <link rel="stylesheet" href="{% static 'exhibition/css/exhibitors-settings.css' %}">
@@ -25,7 +28,9 @@
 
 {% block exhibitors_header %}
     <h1>
-        {% if active_tab == "call" %}
+        {% if active_tab == "general" %}
+            {% trans "General settings" %}
+        {% elif active_tab == "call" %}
             {% trans "Call for Exhibitors" %}
         {% elif active_tab == "sponsors" %}
             {% trans "Sponsor Settings" %}
@@ -40,7 +45,43 @@
 {% endblock %}
 
 {% block exhibitors_content %}
-    {% if active_tab == "call" %}
+    {% if active_tab == "general" %}
+        <form action="" method="post" class="form-horizontal">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save_general_settings">
+            <input type="hidden" name="tab" value="general">
+            {% bootstrap_form_errors general_settings_form %}
+            {% bootstrap_form_errors currency_form %}
+            <fieldset>
+                <legend>{% trans "Basics" %}</legend>
+                {% include "exhibitors/_currency_field.html" %}
+                {% bootstrap_field general_settings_form.sales_channels layout="control" %}
+                {% if general_settings_form.metadata_fields %}
+                    <div class="form-group metadata-group">
+                        <label class="col-md-3 control-label">{% trans "Meta data" %}</label>
+                        <div class="col-md-9">
+                            {% for field in general_settings_form.metadata_fields %}
+                                <div class="row">
+                                    <div class="col-md-4"><label for="{{ field.id_for_label }}">{{ field.label }}</label></div>
+                                    <div class="col-md-8">
+                                        {% bootstrap_field field layout="inline" %}
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                {% endif %}
+                {% bootstrap_field general_settings_form.redirect_to_checkout_directly layout="control" %}
+                {% bootstrap_field general_settings_form.presale_start layout="control" %}
+                {% bootstrap_field general_settings_form.presale_start_show_date layout="control" %}
+                {% bootstrap_field general_settings_form.presale_end layout="control" %}
+                {% bootstrap_field general_settings_form.show_products_outside_presale_period layout="control" %}
+            </fieldset>
+            <div class="form-group submit-group">
+                <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
+            </div>
+        </form>
+    {% elif active_tab == "call" %}
             <form action="" method="post" class="form-horizontal">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="save_call_settings">
