@@ -1198,6 +1198,7 @@ class ExhibitionGeneralSettingsForm(forms.ModelForm):
             "presale_start_show_date",
             "presale_end",
             "show_products_outside_presale_period",
+            "waiting_list_enabled",
         ]
         labels = {
             "redirect_to_checkout_directly": _(
@@ -3204,7 +3205,13 @@ class ExhibitionWaitingListForm(forms.ModelForm):
 class ExhibitionWaitingListSettingsForm(forms.ModelForm):
     class Meta:
         model = ExhibitorSettings
-        fields = ("waiting_list_enabled", "waiting_list_auto", "waiting_list_hours")
+        fields = ("waiting_list_auto", "waiting_list_hours")
+
+    def save(self, commit=True):
+        settings = super().save(commit=False)
+        if commit:
+            settings.save(update_fields=self.Meta.fields)
+        return settings
 
 
 class ExhibitionOrderMarkPaidForm(forms.Form):

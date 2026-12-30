@@ -1,7 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
 {% load exhibition_currency %}
-{% load bootstrap3 %}
 {% load money %}
 {% load static %}
 
@@ -21,30 +20,14 @@
     {% exhibition_currency_for request.event as exhibition_currency %}
     {% if not wl_settings.waiting_list_enabled %}
         <div class="alert alert-danger">
+            {% url 'plugins:exhibition:settings.general' organizer=request.event.organizer.slug event=request.event.slug as general_settings_url %}
             {% blocktrans trimmed %}
                 The waiting list is disabled, so if exhibition packages are sold out, people cannot add
-                themselves to this list. Enable it in the settings below if you want to offer a waiting list.
+                themselves to this list. Enable it in <a href="{{ general_settings_url }}">General settings</a>
+                if you want to offer a waiting list.
             {% endblocktrans %}
         </div>
     {% endif %}
-
-    <div class="panel panel-default">
-        <div class="panel-heading">
-            {% trans "Settings" %}
-        </div>
-        <div class="panel-body">
-            <form method="post" class="form-horizontal">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="settings">
-                {% bootstrap_form settings_form layout="horizontal" %}
-                <div class="form-group">
-                    <div class="col-md-offset-3 col-md-9">
-                        <button type="submit" class="btn btn-primary">{% trans "Save" %}</button>
-                    </div>
-                </div>
-            </form>
-        </div>
-    </div>
 
     <div class="row waiting-list-panels">
         <form method="post" class="col-md-6">
