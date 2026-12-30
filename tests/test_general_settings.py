@@ -149,19 +149,51 @@ def test_waiting_list_settings_tabs_save_independently(client, exhibition_event,
     basics = client.get(basics_url, secure=True)
     assert basics.status_code == 200
     basics_soup = BeautifulSoup(basics.content, "html.parser")
-    assert [a["href"] for a in basics_soup.select(".nav-tabs li > a")] == [basics_url, waitinglist_url]
-    assert basics_soup.select_one(".nav-tabs li.active a")["href"] == basics_url
-    assert basics_soup.select_one('input[name="waiting_list_enabled"][checked]')
-    assert not basics_soup.select_one('[name="waiting_list_auto"], [name="waiting_list_hours"]')
+    form = basics_soup.select_one("form:has(.tabbed-form)")
+    assert [field["id"] for field in form.select(".tabbed-form > fieldset")] == [
+        "exhibition-general-basics",
+        "exhibition-general-waitinglist",
+    ]
+    assert form.select_one('#exhibition-general-basics input[name="waiting_list_enabled"][checked]')
+    assert form.select_one('#exhibition-general-waitinglist input[name="waiting_list_auto"]:not([checked])')
+    assert form.select_one('#exhibition-general-waitinglist input[name="waiting_list_hours"]')["value"] == "72"
+    assert len(form.select('button[type="submit"]')) == 1
+    assert form.select_one('input[name="include_waitinglist"][value="1"]')
 
     waitinglist = client.get(waitinglist_url, secure=True)
     assert waitinglist.status_code == 200
     waitinglist_soup = BeautifulSoup(waitinglist.content, "html.parser")
-    assert waitinglist_soup.select_one(".nav-tabs li.active a")["href"] == waitinglist_url
-    assert waitinglist_soup.select_one('input[name="waiting_list_auto"]:not([checked])')
-    assert waitinglist_soup.select_one('input[name="waiting_list_hours"]')["value"] == "72"
-    assert not waitinglist_soup.select_one('[name="waiting_list_enabled"], [name="currency"], [name="sales_channels"]')
+    assert waitinglist_soup.select_one(".tabbed-form")["data-initial-tab"] == "exhibition-general-waitinglist"
+    assert waitinglist_soup.select_one('#exhibition-general-basics input[name="waiting_list_enabled"]')
     assert waitinglist_soup.select_one(f'.nav-second-level a.active[href="{basics_url}"]')
+
+    # The shared form saves both panes together, and invalid waiting-list settings
+    # cannot partially save the Basics or currency settings.
+    combined = {
+        "action": "save_general_settings",
+        "include_waitinglist": "1",
+        "currency": get_exhibition_currency(event),
+        "sales_channels": ["web"],
+        "waiting_list_enabled": "on",
+        "waiting_list_hours": "0",
+    }
+    response = client.post(basics_url, combined, secure=True)
+    assert response.status_code == 200
+    assert "waiting_list_hours" in response.context["waitinglist_settings_form"].errors
+    with scopes_disabled():
+        obj.refresh_from_db()
+        assert not obj.general_settings_configured
+        assert obj.waiting_list_hours == 72
+    combined["waiting_list_hours"] = "36"
+    response = client.post(basics_url, combined, secure=True)
+    assert response.status_code == 302
+    assert response.url == basics_url
+    with scopes_disabled():
+        obj.refresh_from_db()
+        assert obj.waiting_list_enabled
+        assert not obj.waiting_list_auto
+        assert obj.waiting_list_hours == 36
+        assert obj.general_settings_configured
 
     # Configuring assignment and duration must not overwrite enablement or any Basics settings.
     response = client.post(
@@ -182,7 +214,7 @@ def test_waiting_list_settings_tabs_save_independently(client, exhibition_event,
         assert obj.waiting_list_enabled
         assert obj.waiting_list_auto
         assert obj.waiting_list_hours == 24
-        assert not obj.general_settings_configured
+        assert obj.general_settings_configured
         assert obj.call_enabled
 
     # Unchecking enablement in Basics must leave assignment and duration unchanged.

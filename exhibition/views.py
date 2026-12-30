@@ -560,12 +560,11 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         allow_blob_image_previews(self.request)
         add_external_image_csp_sources(self.request, [settings.visible_layout_url] if settings.layout_image else [])
         ctx["active_tab"] = self.get_active_tab()
-        if ctx["active_tab"] == "general":
+        if ctx["active_tab"] in {"general", "general_waitinglist"}:
             ctx["currency_form"] = kwargs.get("currency_form") or self.get_currency_form()
             ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
                 settings
             )
-        elif ctx["active_tab"] == "general_waitinglist":
             ctx["waitinglist_settings_form"] = kwargs.get(
                 "waitinglist_settings_form"
             ) or ExhibitionWaitingListSettingsForm(instance=settings)
@@ -672,13 +671,27 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             currency_form = self.get_currency_form(data=request.POST, for_update=True)
             general_valid = form.is_valid()
             currency_valid = currency_form.is_valid()
-            if not general_valid or not currency_valid:
+            # A single tabbed form submits both sections. Keep older Basics-only
+            # submissions compatible, without resetting existing waiting-list values.
+            waitinglist_form = None
+            waitinglist_valid = True
+            if request.POST.get("include_waitinglist") == "1":
+                waitinglist_form = ExhibitionWaitingListSettingsForm(request.POST, instance=settings)
+                waitinglist_valid = waitinglist_form.is_valid()
+            if not general_valid or not currency_valid or not waitinglist_valid:
                 return self.render_to_response(
-                    self.get_context_data(general_settings_form=form, currency_form=currency_form)
+                    self.get_context_data(
+                        general_settings_form=form,
+                        currency_form=currency_form,
+                        waitinglist_settings_form=waitinglist_form,
+                    )
                 )
             form.save()
             currency_form.save()
             changed = list(form.changed_data) + list(currency_form.changed_data)
+            if waitinglist_form is not None:
+                waitinglist_form.save()
+                changed.extend(waitinglist_form.changed_data)
             settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
             messages.success(request, _("Settings have been saved."))
             return redirect(self.get_settings_url("general"))

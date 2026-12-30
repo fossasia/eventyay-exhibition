@@ -1,9 +1,0 @@
-{% load i18n %}
-<ul class="nav nav-tabs" aria-label="{% trans 'General settings' %}">
-    <li{% if active_tab == "general" %} class="active"{% endif %}>
-        <a href="{% url 'plugins:exhibition:settings.general' organizer=request.event.organizer.slug event=request.event.slug %}"{% if active_tab == "general" %} aria-current="page"{% endif %}>{% trans "Basics" %}</a>
-    </li>
-    <li{% if active_tab == "general_waitinglist" %} class="active"{% endif %}>
-        <a href="{% url 'plugins:exhibition:settings.general.waitinglist' organizer=request.event.organizer.slug event=request.event.slug %}"{% if active_tab == "general_waitinglist" %} aria-current="page"{% endif %}>{% trans "Waiting list" %}</a>
-    </li>
-</ul>

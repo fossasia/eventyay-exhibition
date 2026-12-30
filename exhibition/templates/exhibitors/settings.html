@@ -48,17 +48,18 @@
 {% endblock %}
 
 {% block exhibitors_content %}
-    {% if active_tab == "general" %}
+    {% if active_tab == "general" or active_tab == "general_waitinglist" %}
         <form action="" method="post" class="form-horizontal">
             {% csrf_token %}
             <input type="hidden" name="action" value="save_general_settings">
-            <input type="hidden" name="tab" value="general">
+            <input type="hidden" name="tab" value="{{ active_tab }}">
+            <input type="hidden" name="include_waitinglist" value="1">
             {% bootstrap_form_errors general_settings_form %}
             {% bootstrap_form_errors currency_form %}
-            {% include "exhibitors/_general_settings_tabs.html" %}
-            <div class="tab-content">
-                <fieldset class="tab-pane active">
-                    <legend class="sr-only">{% trans "Basics" %}</legend>
+            {% bootstrap_form_errors waitinglist_settings_form %}
+            <div class="tabbed-form"{% if active_tab == "general_waitinglist" %} data-initial-tab="exhibition-general-waitinglist"{% endif %}>
+                <fieldset id="exhibition-general-basics">
+                    <legend>{% trans "Basics" %}</legend>
                     {% include "exhibitors/_currency_field.html" %}
                     {% bootstrap_field general_settings_form.sales_channels layout="control" %}
                     {% if general_settings_form.metadata_fields %}
@@ -83,21 +84,8 @@
                     {% bootstrap_field general_settings_form.show_products_outside_presale_period layout="control" %}
                     {% bootstrap_field general_settings_form.waiting_list_enabled layout="control" %}
                 </fieldset>
-            </div>
-            <div class="form-group submit-group">
-                <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
-            </div>
-        </form>
-    {% elif active_tab == "general_waitinglist" %}
-        <form action="" method="post" class="form-horizontal">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="save_waitinglist_settings">
-            <input type="hidden" name="tab" value="general_waitinglist">
-            {% bootstrap_form_errors waitinglist_settings_form %}
-            {% include "exhibitors/_general_settings_tabs.html" %}
-            <div class="tab-content">
-                <fieldset class="tab-pane active">
-                    <legend class="sr-only">{% trans "Waiting list" %}</legend>
+                <fieldset id="exhibition-general-waitinglist">
+                    <legend>{% trans "Waiting list" %}</legend>
                     {% bootstrap_field waitinglist_settings_form.waiting_list_auto layout="control" %}
                     {% bootstrap_field waitinglist_settings_form.waiting_list_hours layout="control" %}
                 </fieldset>
