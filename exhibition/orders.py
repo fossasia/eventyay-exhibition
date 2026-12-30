@@ -205,6 +205,13 @@ def place_exhibition_order(
     expected_currency=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
+    from .invoice import invoice_settings_config
+
+    invoice_config = invoice_settings_config(event)
+    if invoice_config["require_billing_address"] and not billing_address.strip():
+        raise ExhibitionOrderError(_("Please enter a billing address."))
+    if invoice_config["require_vat_id"] and not vat_id.strip():
+        raise ExhibitionOrderError(_("Please enter a VAT ID."))
     settings_obj = exhibition_general_settings(event)
     if check_availability and not settings_obj.web_sales_open:
         raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
@@ -382,6 +389,10 @@ def place_exhibition_order(
             order.mark_paid(provider=FREE_PAYMENT_PROVIDER, user=user)
         elif paid:
             order.mark_paid(provider=payment_provider, reference=payment_reference, user=user)
+        else:
+            from .invoice import schedule_order_invoice
+
+            schedule_order_invoice(order)
     return order
 
 

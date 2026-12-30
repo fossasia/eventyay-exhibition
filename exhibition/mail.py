@@ -101,8 +101,9 @@ PLACEHOLDER_DOCS = (
     ("{order_url}", _lazy("Link for the buyer to view the order (order emails only)")),
     (
         "{order_invoice_url}",
-        _lazy("Link for the buyer to download the invoice, once the order is paid (order emails only)"),
+        _lazy("Link for the buyer to download an available invoice (order emails only)"),
     ),
+    ("{order_invoice_notice}", _lazy("Invoice download notice, if an invoice is available (order emails only)")),
     ("{order_products}", _lazy("The products in the order (order emails only)")),
     ("{order_total}", _lazy("The order total with currency (order emails only)")),
     ("{order_contact_name}", _lazy("The contact person given in the order (order emails only)")),
@@ -244,6 +245,7 @@ DEFAULT_TEMPLATE_SOURCES = {
             "Please complete your payment to confirm the order:\n\n"
             "{order_payment_info}\n\n"
             "You can view your order here:\n{order_url}\n\n"
+            "{order_invoice_notice}\n\n"
             "Best regards,\n"
             "The {event_name} team"
         ),
@@ -272,6 +274,7 @@ DEFAULT_TEMPLATE_SOURCES = {
             "{order_products}\n\n"
             "{order_payment_info}\n\n"
             "You can view your order here:\n{order_url}\n\n"
+            "{order_invoice_notice}\n\n"
             "Best regards,\n"
             "The {event_name} team"
         ),
@@ -298,7 +301,7 @@ DEFAULT_TEMPLATE_SOURCES = {
             "Total: {order_total}\n\n"
             "{order_products}\n\n"
             "We will be in touch with the next steps. You can view your order here:\n{order_url}\n\n"
-            "You can download your invoice here:\n{order_invoice_url}\n\n"
+            "{order_invoice_notice}\n\n"
             "Best regards,\n"
             "The {event_name} team"
         ),
@@ -533,6 +536,8 @@ def order_public_url(exhibition_order):
 
 
 def order_invoice_url(exhibition_order):
+    if not exhibition_order.can_download_invoice:
+        return ""
     path = reverse(
         "plugins:exhibition:shop.order.invoice",
         kwargs={
@@ -543,6 +548,11 @@ def order_invoice_url(exhibition_order):
         },
     )
     return urljoin(django_settings.SITE_URL, path)
+
+
+def order_invoice_notice(order):
+    url = order_invoice_url(order)
+    return gettext("You can download your invoice here: %(url)s") % {"url": url} if url else ""
 
 
 def order_product_list(exhibition_order):
@@ -817,7 +827,11 @@ def queue_request_email(event, exhibition_request, role, *, send_now=False, requ
 
 
 def queue_order_email(event, order, role, *, send_now=False, requestor=None):
-    """Queue an order email to the buyer; ``send_now`` sends it instead of leaving it in the outbox."""
+    """Queue an order email to the buyer; attach only an issued invoice if enabled."""
+    from django.core.files.base import ContentFile
+    from eventyay.base.models import CachedFile
+
+    from .invoice import issue_order_invoice
     from .models import ExhibitionEmailQueue
 
     to_email = (order.email or "").strip()
@@ -825,9 +839,21 @@ def queue_order_email(event, order, role, *, send_now=False, requestor=None):
         return None
 
     locale = recipient_locale(event)
+    attachment = None
+    if role in (ORDER_PLACED, ORDER_APPROVED, ORDER_PAID):
+        try:
+            invoice = issue_order_invoice(order)
+            if invoice and invoice.email_attachment:
+                filename = f"invoice-{invoice.number}.pdf"
+                attachment = CachedFile.objects.create(filename=filename, type="application/pdf", web_download=False)
+                attachment.file.save(filename, ContentFile(bytes(invoice.pdf)))
+        except Exception:
+            # An invoice renderer/storage problem must not suppress an order email.
+            logger.exception("Failed to attach the Exhibition order invoice")
+            attachment = None
     subject_tpl, body_tpl = get_email_template(event, role)
-    context = build_order_context(event, order)
-
+    with override(locale):
+        context = build_order_context(event, order)
     queued = ExhibitionEmailQueue.objects.create(
         event=event,
         exhibition_order=order,
@@ -836,6 +862,7 @@ def queue_order_email(event, order, role, *, send_now=False, requestor=None):
         subject=_render(subject_tpl, context, locale),
         body=_render(body_tpl, context, locale),
         locale=locale or "",
+        attachment=attachment,
     )
     if send_now:
         queued.send(requestor=requestor)

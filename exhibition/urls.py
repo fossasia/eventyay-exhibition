@@ -57,6 +57,7 @@ from .views import (
     EmailTemplatesView,
     ExhibitionDefaultFieldEditView,
     ExhibitionDefaultFieldResetView,
+    ExhibitionInvoiceSettingsView,
     ExhibitionOrderApproveView,
     ExhibitionOrderCancelView,
     ExhibitionOrderCreateView,
@@ -276,6 +277,11 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/general",
         SettingsView.as_view(active_tab="general"),
         name="settings.general",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice",
+        ExhibitionInvoiceSettingsView.as_view(),
+        name="settings.invoice",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/exhibitors",

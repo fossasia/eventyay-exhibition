@@ -1,16 +1,20 @@
-"""PDF invoices for paid exhibition orders."""
+"""Independent Exhibition invoice issuance, rendering and immutable PDF snapshots."""
 
+from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from django.contrib.staticfiles import finders
+from django.db import transaction
 from django.http import HttpResponse
+from django.template.defaultfilters import floatformat
+from django.utils import timezone
 from django.utils.formats import date_format
 from django.utils.timezone import localtime
-from django.utils.translation import gettext as _
+from django.utils.translation import gettext as _, override
 from eventyay.base.templatetags.money import money_filter
-from i18nfield.strings import LazyI18nString
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -19,7 +23,16 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
-from .models import ExhibitionOrder
+from .models import (
+    LOG_ORDER_INVOICE_ISSUED,
+    ExhibitionInvoice,
+    ExhibitionInvoiceSettings,
+    ExhibitionOrder,
+    ExhibitionOrderError,
+    ExhibitionOrderStatus,
+    get_exhibition_currency,
+)
+from .refunds import refund_summary
 
 FONT_FILES = {
     "OpenSans": "fonts/OpenSans-Regular.ttf",
@@ -61,12 +74,14 @@ def _lines(*values):
     return "<br/>".join(escape(line) for line in lines if line)
 
 
-def _issuer(order):
-    settings = order.event.settings
-    address = settings.get("invoice_address_from", as_type=LazyI18nString)
-    lines = [order.event.organizer.name, order.event.name] if not address else [address]
-    if settings.get("invoice_address_from_vat_id"):
-        lines.append(f"{_('VAT ID')}: {settings.get('invoice_address_from_vat_id')}")
+def _issuer(order, config):
+    name = config["issuer_name"] or str(order.event.organizer.name)
+    address = config["issuer_address"] or str(order.event.name)
+    lines = [name, address]
+    if config["issuer_vat_id"]:
+        lines.append(f"{_('VAT ID')}: {config['issuer_vat_id']}")
+    if config["issuer_tax_id"]:
+        lines.append(f"{_('Tax ID')}: {config['issuer_tax_id']}")
     return _lines(*lines)
 
 
@@ -107,6 +122,23 @@ def _items(order, styles):
                 Paragraph(escape(money_filter(position.price, order.currency)), styles["right"]),
             ]
         )
+    tax_breakdown = getattr(order, "tax_breakdown", [])
+    if tax_breakdown:
+        rows.append(
+            [
+                Paragraph(escape(_("Net total")), styles["label"]),
+                "",
+                Paragraph(escape(money_filter(order.net_total, order.currency)), styles["right"]),
+            ]
+        )
+        for tax in tax_breakdown:
+            rows.append(
+                [
+                    Paragraph(escape(f"{tax['name']} ({floatformat(tax['rate'], -2)}%)"), styles["body"]),
+                    "",
+                    Paragraph(escape(money_filter(tax["amount"], order.currency)), styles["right"]),
+                ]
+            )
     rows.append(
         [
             Paragraph(escape(_("Total")), styles["label"]),
@@ -135,29 +167,165 @@ def _event_date(event, value):
     return date_format(localtime(value, ZoneInfo(event.settings.timezone)), "SHORT_DATE_FORMAT")
 
 
-def render_order_invoice_pdf(order: ExhibitionOrder) -> bytes:
-    """The invoice of a paid exhibition order, as PDF bytes. The order code is the invoice reference."""
+INVOICE_CONFIG_FIELDS = (
+    "generation_mode",
+    "email_attachment",
+    "language",
+    "include_free",
+    "show_payments",
+    "numbering",
+    "number_prefix",
+    "counter_length",
+    "issuer_name",
+    "issuer_address",
+    "issuer_vat_id",
+    "issuer_tax_id",
+    "require_billing_address",
+    "require_vat_id",
+    "introductory_text",
+    "additional_text",
+    "footer_text",
+)
+INVOICE_OVERRIDE_FIELDS = frozenset(
+    {
+        "issuer_name",
+        "issuer_address",
+        "issuer_vat_id",
+        "issuer_tax_id",
+        "heading",
+        "introductory_text",
+        "additional_text",
+        "footer_text",
+        "show_payments",
+    }
+)
+
+
+def invoice_settings_config(event, settings=None):
+    if settings is None:
+        settings = ExhibitionInvoiceSettings.objects.filter(event=event).first() or ExhibitionInvoiceSettings(
+            event=event
+        )
+    return {field: getattr(settings, field) for field in INVOICE_CONFIG_FIELDS}
+
+
+def invoice_is_eligible(order, config, *, force=False):
+    if order.require_approval or order.status not in (ExhibitionOrderStatus.PAID, ExhibitionOrderStatus.PENDING):
+        return False
+    if not order.total and not config["include_free"] and not force:
+        return False
+    if force:
+        return True
+    mode = config["generation_mode"]
+    return mode == "order" or (mode == "paid" and order.status == ExhibitionOrderStatus.PAID)
+
+
+def can_download_order_invoice(order):
+    if order.pk and ExhibitionInvoice.objects.filter(order=order).exists():
+        return True
+    return invoice_is_eligible(order, invoice_settings_config(order.event))
+
+
+def issue_order_invoice(order, *, overrides=None, force=False, reject_existing=False, user=None):
+    """Allocate one event-scoped number and PDF snapshot under an order/settings lock.
+
+    Existing records are immutable, including after cancellation or refund. Custom issuance may
+    request an explicit rejection instead of silently reusing an already-issued invoice.
+    """
+    with transaction.atomic():
+        current = ExhibitionOrder.objects.select_for_update().get(pk=order.pk, event_id=order.event_id)
+        existing = ExhibitionInvoice.objects.filter(order=current).first()
+        if existing is not None:
+            if reject_existing:
+                raise ExhibitionOrderError(_("An invoice has already been issued for this order."))
+            return existing
+        config = invoice_settings_config(current.event)
+        if not invoice_is_eligible(current, config, force=force):
+            return None
+        settings, _created = ExhibitionInvoiceSettings.objects.get_or_create(event=current.event)
+        settings = ExhibitionInvoiceSettings.objects.select_for_update().get(pk=settings.pk)
+        config = invoice_settings_config(current.event, settings)
+        if not invoice_is_eligible(current, config, force=force):
+            return None
+        if overrides:
+            config.update({k: value for k, value in overrides.items() if k in INVOICE_OVERRIDE_FIELDS})
+        prefix = config["number_prefix"]
+        if config["numbering"] == "sequential":
+            counter = settings.next_number
+            number = f"{prefix}{counter:0{config['counter_length']}d}"
+            while ExhibitionInvoice.objects.filter(event=current.event, number=number).exists():
+                counter += 1
+                number = f"{prefix}{counter:0{config['counter_length']}d}"
+            settings.next_number = counter + 1
+            settings.save(update_fields=["next_number"])
+        else:
+            number = f"{prefix}{current.code}"
+            if ExhibitionInvoice.objects.filter(event=current.event, number=number).exists():
+                # A prior numbering mode may have consumed a code-shaped number.
+                # Reserve a suffix rather than issuing colliding references.
+                counter = 2
+                while ExhibitionInvoice.objects.filter(event=current.event, number=f"{number}-{counter}").exists():
+                    counter += 1
+                number = f"{number}-{counter}"
+        invoice = ExhibitionInvoice.objects.create(
+            event=current.event,
+            order=current,
+            number=number,
+            pdf=render_order_invoice_pdf(current, config=config, number=number),
+            email_attachment=config["email_attachment"],
+        )
+        current.log_action(LOG_ORDER_INVOICE_ISSUED, data={"number": invoice.number}, user=user)
+        return invoice
+
+
+def schedule_order_invoice(order):
+    # Payment state must not roll back if a PDF renderer fails; the eligible
+    # order can retry issuance when downloaded or its email is sent.
+    order_pk = order.pk
+
+    def issue():
+        current = ExhibitionOrder.objects.filter(pk=order_pk).first()
+        if current is not None:
+            issue_order_invoice(current)
+
+    transaction.on_commit(issue, robust=True)
+
+
+def render_order_invoice_pdf(order: ExhibitionOrder, *, config=None, number=None) -> bytes:
+    """Pure rendering for previews or first issuance, using only Exhibition invoice settings."""
+    if config is None:
+        config = invoice_settings_config(order.event)
+    language = config["language"]
+    if language == "__user__":
+        language = getattr(order, "invoice_language", "") or order.event.settings.locale
+    with override(language):
+        return _render_pdf(order, config, number or f"{config['number_prefix']}{order.code}")
+
+
+def _render_pdf(order, config, number):
     register_fonts()
     styles = _styles()
     event = order.event
-    payment = [f"<b>{escape(_('Order code'))}:</b> {escape(order.code)}"]
-    payment.append(f"<b>{escape(_('Order date'))}:</b> {escape(_event_date(event, order.created))}")
-    if order.payment_date:
-        payment.append(f"<b>{escape(_('Payment date'))}:</b> {escape(_event_date(event, order.payment_date))}")
-    provider = event.get_payment_providers().get(order.payment_provider)
-    if provider:
-        payment.append(f"<b>{escape(_('Payment method'))}:</b> {escape(str(provider.public_name))}")
-    if order.payment_reference:
-        payment.append(f"<b>{escape(_('Payment reference'))}:</b> {escape(order.payment_reference)}")
-
+    heading = config.get("heading") or _("Invoice")
+    details = [f"<b>{escape(_('Invoice number'))}:</b> {escape(number)}"]
+    details.append(f"<b>{escape(_('Order code'))}:</b> {escape(order.code)}")
+    details.append(f"<b>{escape(_('Order date'))}:</b> {escape(_event_date(event, order.created))}")
+    if config["show_payments"]:
+        if order.payment_date:
+            details.append(f"<b>{escape(_('Payment date'))}:</b> {escape(_event_date(event, order.payment_date))}")
+        provider = event.get_payment_providers().get(order.payment_provider)
+        if provider:
+            details.append(f"<b>{escape(_('Payment method'))}:</b> {escape(str(provider.public_name))}")
+        if order.payment_reference:
+            details.append(f"<b>{escape(_('Payment reference'))}:</b> {escape(order.payment_reference)}")
     story = [
         _borderless(
             [
                 [
-                    Paragraph(_issuer(order), styles["body"]),
+                    Paragraph(_issuer(order, config), styles["body"]),
                     [
-                        Paragraph(escape(_("Invoice")), styles["title"]),
-                        Paragraph("<br/>".join(payment), styles["body"]),
+                        Paragraph(escape(str(heading)), styles["title"]),
+                        Paragraph("<br/>".join(details), styles["body"]),
                     ],
                 ]
             ],
@@ -167,11 +335,31 @@ def render_order_invoice_pdf(order: ExhibitionOrder) -> bytes:
         Paragraph(f"<b>{escape(_('Bill to'))}</b>", styles["body"]),
         Paragraph(_bill_to(order), styles["body"]),
         Spacer(1, 8 * mm),
-        _items(order, styles),
     ]
-    footer = event.settings.get("invoice_footer_text", as_type=LazyI18nString)
-    if footer:
-        story += [Spacer(1, 10 * mm), Paragraph(_lines(footer), styles["body"])]
+    if config["introductory_text"]:
+        story += [Paragraph(_lines(config["introductory_text"]), styles["body"]), Spacer(1, 4 * mm)]
+    story.append(_items(order, styles))
+    if config["show_payments"]:
+        summary = (
+            refund_summary(order)
+            if getattr(order, "pk", None)
+            else {
+                "paid": order.total if order.payment_date else Decimal("0.00"),
+                "refunded": Decimal("0.00"),
+                "net_paid": order.total if order.payment_date else Decimal("0.00"),
+            }
+        )
+        rows = [
+            (_("Paid"), summary["paid"]),
+            (_("Refunded"), summary["refunded"]),
+            (_("Net paid"), summary["net_paid"]),
+        ]
+        story += [Spacer(1, 5 * mm)]
+        for label, amount in rows:
+            story.append(Paragraph(escape(f"{label}: {money_filter(amount, order.currency)}"), styles["body"]))
+    for field in ("additional_text", "footer_text"):
+        if config[field]:
+            story += [Spacer(1, 7 * mm), Paragraph(_lines(config[field]), styles["body"])]
 
     output = BytesIO()
     doc = BaseDocTemplate(
@@ -181,10 +369,9 @@ def render_order_invoice_pdf(order: ExhibitionOrder) -> bytes:
         rightMargin=18 * mm,
         topMargin=18 * mm,
         bottomMargin=18 * mm,
-        title=f"{_('Invoice')} {order.code}",
-        author=event.organizer.name,
+        title=f"{heading} {number}",
+        author=str(config["issuer_name"] or event.organizer.name),
     )
-    # No frame padding, so text and tables share the same left edge.
     frame = Frame(
         doc.leftMargin,
         doc.bottomMargin,
@@ -200,8 +387,42 @@ def render_order_invoice_pdf(order: ExhibitionOrder) -> bytes:
     return output.getvalue()
 
 
+def render_invoice_template_preview(event, *, config=None):
+    """Synthetic sample for organizer previews; no persisted order or invoice number is consumed."""
+    config = config if config is not None else invoice_settings_config(event)
+    sample = SimpleNamespace(
+        pk=None,
+        event=event,
+        code="SAMPLE",
+        created=timezone.now(),
+        payment_date=timezone.now(),
+        payment_provider="",
+        payment_reference="SAMPLE-REF",
+        organization_name="Example Company",
+        name="Example Buyer",
+        email="buyer@example.invalid",
+        phone="",
+        billing_address="Example Street 1",
+        vat_id="",
+        total=Decimal("100.00"),
+        currency=get_exhibition_currency(event),
+        invoice_language=event.settings.locale,
+        positions=SimpleNamespace(
+            all=lambda: [
+                SimpleNamespace(
+                    localized_name=str(_("Sample exhibition product")), includes_booth=True, price=Decimal("100.00")
+                )
+            ]
+        ),
+    )
+    return render_order_invoice_pdf(sample, config=config, number="PREVIEW")
+
+
 def invoice_response(order: ExhibitionOrder) -> HttpResponse:
-    """The invoice as a PDF download."""
-    response = HttpResponse(render_order_invoice_pdf(order), content_type="application/pdf")
-    response["Content-Disposition"] = f'attachment; filename="invoice-{order.code}.pdf"'
+    """Serve only a persisted invoice; never regenerate an issued document."""
+    invoice = issue_order_invoice(order)
+    if invoice is None:
+        raise ExhibitionOrderError(_("An invoice is not available for this order."))
+    response = HttpResponse(bytes(invoice.pdf), content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="invoice-{invoice.number}.pdf"'
     return response

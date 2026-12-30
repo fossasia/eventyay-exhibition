@@ -49,6 +49,7 @@ from .forms import (
     ExhibitionDefaultFieldForm,
     ExhibitionEmailQueueForm,
     ExhibitionGeneralSettingsForm,
+    ExhibitionInvoiceSettingsForm,
     ExhibitionLayoutForm,
     ExhibitionMailTemplatesForm,
     ExhibitionOrderBookingForm,
@@ -82,7 +83,7 @@ from .forms import (
     SponsorGroupForm,
     social_link_prefixes,
 )
-from .invoice import invoice_response
+from .invoice import invoice_response, invoice_settings_config, render_invoice_template_preview
 from .mail import order_public_url
 from .models import (
     LOG_CALL_SETTINGS_CHANGED,
@@ -121,6 +122,7 @@ from .models import (
     ExhibitionCustomEmailTemplate,
     ExhibitionEmailDraft,
     ExhibitionEmailQueue,
+    ExhibitionInvoiceSettings,
     ExhibitionOrder,
     ExhibitionOrderAnswer,
     ExhibitionOrderError,
@@ -496,6 +498,46 @@ class DashboardView(EventPermissionRequiredMixin, TemplateView):
         ):
             context["exhibition_settings"] = ExhibitorSettings.objects.filter(event=event).first()
         return context
+
+
+class ExhibitionInvoiceSettingsView(EventPermissionRequiredMixin, TemplateView):
+    permission = "can_change_event_settings"
+    template_name = "exhibitors/invoice_settings.html"
+
+    def get_form(self, data=None, instance=None):
+        event = self.request.event
+        if instance is None:
+            instance = ExhibitionInvoiceSettings.objects.filter(event=event).first() or ExhibitionInvoiceSettings(
+                event=event
+            )
+        return ExhibitionInvoiceSettingsForm(data=data, instance=instance, event=event)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["form"] = kwargs.get("form") or self.get_form()
+        return context
+
+    def post(self, request, *args, **kwargs):
+        if request.POST.get("action") == "preview":
+            form = self.get_form(data=request.POST)
+            if not form.is_valid():
+                return self.render_to_response(self.get_context_data(form=form), status=400)
+            config = invoice_settings_config(request.event, form.instance)
+            response = HttpResponse(
+                render_invoice_template_preview(request.event, config=config), content_type="application/pdf"
+            )
+            response["Content-Disposition"] = 'inline; filename="exhibition-invoice-preview.pdf"'
+            return response
+
+        with transaction.atomic():
+            settings, _created = ExhibitionInvoiceSettings.objects.get_or_create(event=request.event)
+            settings = ExhibitionInvoiceSettings.objects.select_for_update().get(pk=settings.pk)
+            form = self.get_form(data=request.POST, instance=settings)
+            if not form.is_valid():
+                return self.render_to_response(self.get_context_data(form=form))
+            form.save()
+        messages.success(request, _("Your changes have been saved."))
+        return redirect("plugins:exhibition:settings.invoice", **event_kwargs(request.event))
 
 
 class SettingsView(EventPermissionRequiredMixin, ListView):
@@ -2770,7 +2812,7 @@ class ExhibitionOrderInvoiceView(ExhibitionOrderMixin, View):
 
     def get(self, request, *args, **kwargs):
         if not self.order.can_download_invoice:
-            messages.error(request, _("An invoice is available once the order has been paid."))
+            messages.error(request, _("An invoice is not available for this order."))
             return redirect(self.get_order_url())
         return invoice_response(self.order)
 

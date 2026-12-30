@@ -1341,6 +1341,6 @@ class ShopOrderInvoiceView(ShopOrderMixin, View):
 
     def get(self, request, *args, **kwargs):
         if not self.order.can_download_invoice:
-            messages.error(request, _("An invoice is available once the order has been paid."))
+            messages.error(request, _("An invoice is not available for this order."))
             return redirect(self.order_url())
         return invoice_response(self.order)
