@@ -1,0 +1,24 @@
+.invoice-field-picker {
+    padding: 14px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    background: #fff;
+}
+.invoice-field-picker [hidden] { display: none !important; }
+.invoice-field-picker__description { color: #606873; font-size: .95em; margin: 0 0 12px; }
+.invoice-field-picker__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.invoice-field-picker__search { flex: 1 1 200px; margin: 0; }
+.invoice-field-picker__actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.invoice-field-picker__count { margin: 0; white-space: nowrap; font-size: .9em; }
+.invoice-field-picker__group { margin: 0 0 14px; border: 0; padding: 0; min-width: 0; }
+.invoice-field-picker__group legend { font-size: 1em; font-weight: 600; padding: 8px 0; margin: 0 0 7px; border-bottom: 1px solid #e6e6e6; }
+.invoice-field-picker__rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 7px; }
+.invoice-field-picker__row { display: flex; align-items: flex-start; gap: 9px; padding: 10px; margin: 0; border: 1px solid #d9dee5; border-radius: 4px; cursor: pointer; font-weight: normal; min-width: 0; }
+.invoice-field-picker__row:hover { background: #f5f8fc; }
+.invoice-field-picker__row:focus-within { outline: 2px solid #337ab7; outline-offset: 1px; }
+.invoice-field-picker__row:has(input:checked) { background: #f0f7fc; border-color: #76a6ca; }
+.invoice-field-picker__row input { flex: 0 0 auto; margin-top: 3px; }
+.invoice-field-picker__field { min-width: 0; overflow-wrap: anywhere; }
+.invoice-field-picker__field strong, .invoice-field-picker__field small { display: block; }
+.invoice-field-picker__field small { margin-top: 3px; color: #606873; }
+.invoice-field-picker__empty { margin: 0 0 12px; color: #606873; }

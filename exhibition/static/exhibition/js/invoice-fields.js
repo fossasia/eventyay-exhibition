@@ -1,0 +1,50 @@
+(function () {
+    'use strict';
+    function initialize(picker) {
+        const tools = picker.querySelector('[data-invoice-field-tools]');
+        const search = picker.querySelector('[data-invoice-field-search]');
+        const groups = Array.from(picker.querySelectorAll('[data-invoice-field-group]'));
+        const rows = Array.from(picker.querySelectorAll('[data-invoice-field-option]'));
+        const count = picker.querySelector('[data-invoice-field-count]');
+        const empty = picker.querySelector('[data-invoice-field-empty]');
+        if (!tools || !search || !count || !empty) return;
+        tools.hidden = false;
+        function updateCount() {
+            count.textContent = String(rows.filter(row => row.querySelector('input[type=checkbox]').checked).length);
+        }
+        function filter() {
+            const term = search.value.trim().toLocaleLowerCase();
+            let any = false;
+            groups.forEach(group => {
+                let visible = false;
+                group.querySelectorAll('[data-invoice-field-option]').forEach(row => {
+                    row.hidden = Boolean(term) && !row.textContent.toLocaleLowerCase().includes(term);
+                    visible = visible || !row.hidden;
+                });
+                group.hidden = !visible;
+                any = any || visible;
+            });
+            empty.hidden = any;
+        }
+        picker.querySelectorAll('[data-invoice-field-select]').forEach(button => {
+            button.addEventListener('click', () => {
+                const selection = button.dataset.invoiceFieldSelect;
+                rows.forEach(row => {
+                    const input = row.querySelector('input[type=checkbox]');
+                    if (!input.disabled) {
+                        input.checked = selection === 'all' || (selection === 'defaults' && row.hasAttribute('data-invoice-field-default'));
+                    }
+                });
+                updateCount();
+            });
+        });
+        picker.addEventListener('change', updateCount);
+        search.addEventListener('input', filter);
+        updateCount();
+    }
+    function start() {
+        document.querySelectorAll('[data-invoice-field-picker]').forEach(initialize);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
+})();
