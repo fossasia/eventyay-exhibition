@@ -1,6 +1,13 @@
 {% extends "exhibitors/base.html" %}
-{% load i18n %}
+{% load i18n static %}
 {% load bootstrap3 %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-designs.css' %}">
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-fields.css' %}">
+    <script defer src="{% static 'exhibition/js/invoice-fields.js' %}"></script>
+{% endblock %}
 
 {% block title %}{% trans "Invoice template" %}{% endblock %}
 {% block exhibitors_header %}<h1>{% if object %}{% trans "Edit invoice template" %}{% else %}{% trans "Add invoice template" %}{% endif %}</h1>{% endblock %}
@@ -11,9 +18,15 @@
         {% bootstrap_form_errors form error_types="all" %}
         {% bootstrap_field form.name layout="control" %}
         {% bootstrap_field form.is_default layout="control" %}
+        {% include "exhibitors/_invoice_design_picker.html" %}
         <fieldset>
             <legend>{% trans "Invoice presentation" %}</legend>
             {% for field in form.presentation_fields %}{% bootstrap_field field layout="control" %}{% endfor %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Include optional invoice fields" %}</legend>
+            {{ form.optional_fields.errors }}
+            {{ form.optional_fields }}
         </fieldset>
         <div class="form-group submit-group">
             <a class="btn btn-default" href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Cancel" %}</a>

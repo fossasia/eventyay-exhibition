@@ -281,3 +281,41 @@ def test_custom_invoice_validates_required_order_details(event, required, field,
     assert client.post(url, _template_data(action="issue")).status_code == 302
     with scopes_disabled():
         assert ExhibitionInvoice.objects.filter(order=order).exists()
+
+
+@pytest.mark.parametrize("design", ["classic", "modern", "heritage", "minimal"])
+def test_builtin_design_gallery_preview_and_save(event, design):
+    _configure(event)
+    client = _organizer_client(event, can_change_event_settings=True)
+    gallery = client.get(_url(event, "settings.invoice_templates"))
+    assert gallery.status_code == 200
+    assert f"design={design}" in gallery.content.decode()
+    add = _url(event, "settings.invoice_templates.add")
+    form = client.get(f"{add}?design={design}")
+    assert form.status_code == 200
+    assert form.context["form"]["design"].value() == design
+    assert f"invoice-designs/{design}.png" in form.content.decode()
+    preview = client.get(f"{add}?design={design}&preview=1")
+    assert preview.status_code == 200
+    assert "PREVIEW" in _text(preview.content)
+    assert "100.00" in _text(preview.content)
+    assert "Example Buyer" in _text(preview.content)
+    assert client.post(add, _template_data(design=design, is_default="on")).status_code == 302
+    with scopes_disabled():
+        template = ExhibitionInvoiceTemplate.objects.get(event=event, is_default=True)
+        assert template.configuration["design"] == design
+        assert not ExhibitionInvoice.objects.filter(event=event).exists()
+
+
+def test_invalid_design_rejected_and_old_templates_keep_default(event):
+    _configure(event)
+    client = _organizer_client(event, can_change_event_settings=True)
+    add = _url(event, "settings.invoice_templates.add")
+    assert client.get(f"{add}?design=unknown&preview=1").status_code == 404
+    assert client.post(add, _template_data(design="unknown")).status_code == 200
+    with scopes_disabled():
+        assert not ExhibitionInvoiceTemplate.objects.filter(event=event).exists()
+    assert client.post(add, _template_data()).status_code == 302
+    with scopes_disabled():
+        template = ExhibitionInvoiceTemplate.objects.get(event=event)
+        assert template.configuration["design"] == "classic"

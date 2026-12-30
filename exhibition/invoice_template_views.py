@@ -19,6 +19,7 @@ from .invoice import (
     render_invoice_template_preview,
     render_order_invoice_pdf,
 )
+from .invoice_designs import DEFAULT_INVOICE_DESIGN, INVOICE_DESIGNS, invoice_design
 from .invoice_template_forms import InvoiceTemplateForm, OrderCustomInvoiceForm
 from .models import ExhibitionInvoice, ExhibitionInvoiceTemplate, ExhibitionOrderError
 from .views import ExhibitionOrderActionMixin, event_kwargs
@@ -30,6 +31,7 @@ def _presentation_initial(event, template=None):
     config["issuer_name"] = config.get("issuer_name") or str(event.organizer.name)
     if template:
         config.update(template.configuration)
+    config["design"] = invoice_design(config.get("design"))
     return config
 
 
@@ -54,6 +56,9 @@ class InvoiceTemplateListView(InvoiceTemplateMixin, ListView):
     template_name = "exhibitors/invoice_templates.html"
     context_object_name = "templates"
 
+    def get_context_data(self, **kwargs):
+        return dict(super().get_context_data(**kwargs), invoice_designs=INVOICE_DESIGNS)
+
 
 class InvoiceTemplateFormView(InvoiceTemplateMixin, FormView):
     form_class = InvoiceTemplateForm
@@ -69,7 +74,20 @@ class InvoiceTemplateFormView(InvoiceTemplateMixin, FormView):
         initial = _presentation_initial(self.request.event, self.object)
         if self.object:
             initial.update(name=self.object.name, is_default=self.object.is_default)
+        else:
+            design = self.request.GET.get("design", DEFAULT_INVOICE_DESIGN)
+            if design not in INVOICE_DESIGNS:
+                raise Http404()
+            initial.update(design=design, name=INVOICE_DESIGNS[design]["name"])
         return initial
+
+    def get(self, request, *args, **kwargs):
+        if not self.object and request.GET.get("preview") == "1":
+            design = request.GET.get("design", DEFAULT_INVOICE_DESIGN)
+            if design not in INVOICE_DESIGNS:
+                raise Http404()
+            return _template_preview(request.event, {"design": design})
+        return super().get(request, *args, **kwargs)
 
     def get_form_kwargs(self):
         return dict(super().get_form_kwargs(), event=self.request.event, instance=self.object)

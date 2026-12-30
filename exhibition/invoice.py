@@ -23,6 +23,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
+from .invoice_designs import INVOICE_DESIGNS, invoice_design
+from .invoice_fields import preview_optional_invoice_fields, resolve_optional_invoice_fields
 from .models import (
     LOG_ORDER_INVOICE_ISSUED,
     ExhibitionInvoice,
@@ -44,7 +46,6 @@ FONT_FILES = {
 PAGE_WIDTH = A4[0] - 36 * mm
 TEXT_COLOR = colors.HexColor("#374151")
 LINE_COLOR = colors.HexColor("#d1d5db")
-HEADER_BACKGROUND = colors.HexColor("#f3f4f6")
 
 
 def register_fonts():
@@ -58,14 +59,44 @@ def register_fonts():
     )
 
 
-def _styles():
+def _styles(design):
+    theme = INVOICE_DESIGNS[design]
     body = ParagraphStyle("body", fontName="OpenSans", fontSize=9, leading=13, textColor=TEXT_COLOR)
     return {
         "body": body,
         "right": ParagraphStyle("right", parent=body, alignment=2),
-        "title": ParagraphStyle("title", parent=body, fontName="OpenSansBd", fontSize=18, leading=22),
+        "title": ParagraphStyle(
+            "title",
+            parent=body,
+            fontName="OpenSansBd",
+            fontSize=theme["title"],
+            leading=theme["title"] + 5,
+            textColor=colors.HexColor(theme["accent"]),
+        ),
         "label": ParagraphStyle("label", parent=body, fontName="OpenSansBd"),
         "label_right": ParagraphStyle("label_right", parent=body, fontName="OpenSansBd", alignment=2),
+        "table_header": ParagraphStyle(
+            "table_header",
+            parent=body,
+            fontName="OpenSansBd",
+            textColor=colors.white if design == "modern" else colors.HexColor(theme["accent"]),
+        ),
+        "table_header_right": ParagraphStyle(
+            "table_header_right",
+            parent=body,
+            fontName="OpenSansBd",
+            alignment=2,
+            textColor=colors.white if design == "modern" else colors.HexColor(theme["accent"]),
+        ),
+        "center_title": ParagraphStyle(
+            "center_title",
+            parent=body,
+            fontName="OpenSansBd",
+            alignment=1,
+            fontSize=theme["title"],
+            leading=theme["title"] + 5,
+            textColor=colors.HexColor(theme["accent"]),
+        ),
     }
 
 
@@ -107,12 +138,15 @@ def _borderless(rows, widths):
     return table
 
 
-def _items(order, styles):
+def _items(order, styles, design):
+    theme = INVOICE_DESIGNS[design]
+    accent = colors.HexColor(theme["accent"])
+    pale = colors.HexColor(theme["pale"])
     rows = [
         [
-            Paragraph(escape(_("Product")), styles["label"]),
-            Paragraph(escape(_("Exhibition booth")), styles["label"]),
-            Paragraph(escape(_("Price")), styles["label_right"]),
+            Paragraph(escape(_("Product")), styles["table_header"]),
+            Paragraph(escape(_("Exhibition booth")), styles["table_header"]),
+            Paragraph(escape(_("Price")), styles["table_header_right"]),
         ]
     ]
     for position in order.positions.all():
@@ -155,7 +189,9 @@ def _items(order, styles):
     table.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), HEADER_BACKGROUND),
+                ("BACKGROUND", (0, 0), (-1, 0), accent if design == "modern" else pale),
+                ("BACKGROUND", (0, -1), (-1, -1), pale),
+                ("LINEBELOW", (0, 0), (-1, 0), 1.2, accent),
                 ("LINEBELOW", (0, 0), (-1, -2), 0.5, LINE_COLOR),
                 ("LINEABOVE", (0, -1), (-1, -1), 1, TEXT_COLOR),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -193,6 +229,8 @@ INVOICE_CONFIG_FIELDS = (
 )
 INVOICE_OVERRIDE_FIELDS = frozenset(
     {
+        "design",
+        "optional_fields",
         "issuer_name",
         "issuer_address",
         "issuer_vat_id",
@@ -321,7 +359,9 @@ def render_order_invoice_pdf(order: ExhibitionOrder, *, config=None, number=None
 
 def _render_pdf(order, config, number):
     register_fonts()
-    styles = _styles()
+    design = invoice_design(config.get("design"))
+    theme = INVOICE_DESIGNS[design]
+    styles = _styles(design)
     event = order.event
     heading = config.get("heading") or _("Invoice")
     details = [f"<b>{escape(_('Invoice number'))}:</b> {escape(number)}"]
@@ -335,27 +375,53 @@ def _render_pdf(order, config, number):
             details.append(f"<b>{escape(_('Payment method'))}:</b> {escape(str(provider.public_name))}")
         if order.payment_reference:
             details.append(f"<b>{escape(_('Payment reference'))}:</b> {escape(order.payment_reference)}")
-    story = [
-        _borderless(
-            [
-                [
-                    Paragraph(_issuer(order, config), styles["body"]),
-                    [
-                        Paragraph(escape(str(heading)), styles["title"]),
-                        Paragraph("<br/>".join(details), styles["body"]),
-                    ],
-                ]
-            ],
-            [PAGE_WIDTH * 0.5, PAGE_WIDTH * 0.5],
-        ),
-        Spacer(1, 10 * mm),
-        Paragraph(f"<b>{escape(_('Bill to'))}</b>", styles["body"]),
-        Paragraph(_bill_to(order), styles["body"]),
-        Spacer(1, 8 * mm),
-    ]
+    issuer = Paragraph(_issuer(order, config), styles["body"])
+    buyer = [Paragraph(f"<b>{escape(_('Bill to'))}</b>", styles["body"]), Paragraph(_bill_to(order), styles["body"])]
+    meta = Paragraph("<br/>".join(details), styles["body"])
+    title = Paragraph(escape(str(heading)), styles["title"])
+    if design == "classic":
+        story = [_borderless([[issuer, [title, meta]]], [PAGE_WIDTH / 2] * 2), Spacer(1, 10 * mm), *buyer]
+    elif design == "modern":
+        story = [
+            title,
+            Spacer(1, 3 * mm),
+            meta,
+            Spacer(1, 8 * mm),
+            _borderless([[issuer, buyer]], [PAGE_WIDTH / 2] * 2),
+        ]
+    elif design == "heritage":
+        story = [
+            Paragraph(escape(str(heading)), styles["center_title"]),
+            Spacer(1, 5 * mm),
+            _borderless([[issuer, meta]], [PAGE_WIDTH / 2] * 2),
+            Spacer(1, 8 * mm),
+            *buyer,
+        ]
+    else:
+        story = [
+            _borderless([[title, issuer]], [PAGE_WIDTH / 2] * 2),
+            Spacer(1, 9 * mm),
+            _borderless([[buyer, meta]], [PAGE_WIDTH / 2] * 2),
+        ]
+    story.append(Spacer(1, 8 * mm))
     if config["introductory_text"]:
         story += [Paragraph(_lines(config["introductory_text"]), styles["body"]), Spacer(1, 4 * mm)]
-    story.append(_items(order, styles))
+    selection = config.get("optional_fields", [])
+    optional_rows = (
+        (
+            resolve_optional_invoice_fields(order, selection)
+            if getattr(order, "pk", None)
+            else preview_optional_invoice_fields(event, selection)
+        )
+        if selection
+        else []
+    )
+    if optional_rows:
+        story.append(Paragraph(escape(_("Additional details")), styles["label"]))
+        for label, value in optional_rows:
+            story.append(Paragraph(f"<b>{escape(label)}:</b> {_lines(value)}", styles["body"]))
+        story.append(Spacer(1, 6 * mm))
+    story.append(_items(order, styles, design))
     if config["show_payments"]:
         summary = (
             refund_summary(order)
@@ -399,7 +465,32 @@ def _render_pdf(order, config, number):
         topPadding=0,
         bottomPadding=0,
     )
-    doc.addPageTemplates([PageTemplate(id="invoice", frames=[frame])])
+
+    def page_decoration(canvas, document):
+        width, height = document.pagesize
+        canvas.saveState()
+        accent = colors.HexColor(theme["accent"])
+        canvas.setStrokeColor(accent)
+        canvas.setFillColor(accent)
+        if design == "modern":
+            canvas.rect(0, height - 9 * mm, width, 9 * mm, stroke=0, fill=1)
+        elif design == "heritage":
+            canvas.setStrokeColor(colors.HexColor("#b08a4a"))
+            canvas.setLineWidth(0.9)
+            canvas.rect(10 * mm, 10 * mm, width - 20 * mm, height - 20 * mm, stroke=1, fill=0)
+            canvas.setStrokeColor(accent)
+            canvas.rect(12 * mm, 12 * mm, width - 24 * mm, height - 24 * mm, stroke=1, fill=0)
+        elif design == "minimal":
+            canvas.rect(0, 0, 4 * mm, height, stroke=0, fill=1)
+        else:
+            canvas.setLineWidth(2)
+            canvas.line(doc.leftMargin, height - 12 * mm, width - doc.rightMargin, height - 12 * mm)
+        canvas.setFont("OpenSans", 8)
+        canvas.setFillColor(accent)
+        canvas.drawRightString(width - doc.rightMargin, 14 * mm, str(document.page))
+        canvas.restoreState()
+
+    doc.addPageTemplates([PageTemplate(id="invoice", frames=[frame], onPage=page_decoration)])
     doc.build(story)
     return output.getvalue()
 

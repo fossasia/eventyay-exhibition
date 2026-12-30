@@ -468,3 +468,22 @@ def test_invoice_uses_recorded_exhibition_tax_breakdown_when_available(event, mo
     assert "1,250.00" in taxed
     assert "250.00" in taxed
     assert "1,500.00" in taxed
+
+
+@pytest.mark.django_db
+def test_visual_designs_preserve_order_facts(event):
+    from exhibition.invoice import invoice_settings_config
+    from exhibition.invoice_designs import INVOICE_DESIGNS
+
+    order = _paid_order(event, billing_address="1 Main Street", vat_id="VAT-123")
+    with scopes_disabled():
+        config = invoice_settings_config(event)
+        designs = []
+        for design in INVOICE_DESIGNS:
+            content = render_order_invoice_pdf(order, config={**config, "design": design})
+            page = PdfReader(BytesIO(content)).pages[0]
+            text = _pdf_text(content)
+            for expected in (order.code, "Ada Lovelace", "1 Main Street", "VAT-123", "1,500.00", "Gold Sponsor"):
+                assert expected in text
+            designs.append(page.get_contents().get_data())
+    assert len(set(designs)) == len(INVOICE_DESIGNS)

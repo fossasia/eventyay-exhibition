@@ -1,7 +1,14 @@
 {% extends "exhibitors/base.html" %}
-{% load i18n %}
+{% load i18n static %}
 {% load bootstrap3 %}
 {% load money %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-designs.css' %}">
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-fields.css' %}">
+    <script defer src="{% static 'exhibition/js/invoice-fields.js' %}"></script>
+{% endblock %}
 
 {% block title %}{% trans "Create custom invoice" %}{% endblock %}
 {% block exhibitors_header %}<h1>{% trans "Create custom invoice" %}</h1>{% endblock %}
@@ -26,9 +33,15 @@
         {% csrf_token %}
         {% bootstrap_form_errors form error_types="all" %}
         {{ form.template }}
+        {% include "exhibitors/_invoice_design_picker.html" %}
         <fieldset>
             <legend>{% trans "Customize invoice" %}</legend>
             {% for field in form.presentation_fields %}{% bootstrap_field field layout="control" %}{% endfor %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Include optional invoice fields" %}</legend>
+            {{ form.optional_fields.errors }}
+            {{ form.optional_fields }}
         </fieldset>
         <div class="form-group submit-group">
             <a class="btn btn-default" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "Cancel" %}</a>

@@ -3,9 +3,13 @@
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from .invoice_designs import DEFAULT_INVOICE_DESIGN, INVOICE_DESIGNS
+from .invoice_fields import InvoiceOptionalFieldsField
 from .models import ExhibitionInvoiceTemplate
 
 PRESENTATION_FIELDS = (
+    "design",
+    "optional_fields",
     "issuer_name",
     "issuer_address",
     "issuer_vat_id",
@@ -21,6 +25,13 @@ PRESENTATION_FIELDS = (
 class PresentationForm(forms.Form):
     # These fields only control presentation. Never accept financial fields,
     # invoice numbers, recipient identity or payment references from POST data.
+    design = forms.ChoiceField(
+        label=_("Invoice design"),
+        choices=[(value, theme["name"]) for value, theme in INVOICE_DESIGNS.items()],
+        required=False,
+        initial=DEFAULT_INVOICE_DESIGN,
+        widget=forms.RadioSelect,
+    )
     issuer_name = forms.CharField(label=_("Issuer name"), max_length=255)
     issuer_address = forms.CharField(
         label=_("Issuer address"), max_length=1000, widget=forms.Textarea(attrs={"rows": 3})
@@ -43,7 +54,10 @@ class PresentationForm(forms.Form):
 
     @property
     def presentation_fields(self):
-        return [self[name] for name in PRESENTATION_FIELDS]
+        return [self[name] for name in PRESENTATION_FIELDS if name not in ("design", "optional_fields")]
+
+    def clean_design(self):
+        return self.cleaned_data["design"] or DEFAULT_INVOICE_DESIGN
 
     @property
     def configuration(self):
@@ -58,6 +72,7 @@ class InvoiceTemplateForm(PresentationForm):
         super().__init__(*args, **kwargs)
         self.event = event
         self.instance = instance
+        self.fields["optional_fields"] = InvoiceOptionalFieldsField(event=event)
 
     def clean_name(self):
         name = self.cleaned_data["name"]
@@ -77,3 +92,4 @@ class OrderCustomInvoiceForm(PresentationForm):
     def __init__(self, *args, event, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["template"].queryset = ExhibitionInvoiceTemplate.objects.filter(event=event)
+        self.fields["optional_fields"] = InvoiceOptionalFieldsField(event=event)
