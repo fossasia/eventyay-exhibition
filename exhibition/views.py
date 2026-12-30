@@ -170,6 +170,7 @@ from .utils import (
     claim_pool_vouchers,
     event_exhibitor_settings,
     invitation_account,
+    parse_id,
     pending_voucher_emails,
     pool_remaining,
     provision_exhibitor_devices,
@@ -846,7 +847,8 @@ class ExhibitorListView(EventPermissionRequiredMixin, FilteredListMixin, ListVie
         queryset = self.get_queryset()
         selected_pks = self.request.GET.getlist("pk")
         if selected_pks:
-            queryset = queryset.filter(pk__in=selected_pks)
+            pks = [pk for pk in map(parse_id, selected_pks) if pk is not None]
+            queryset = queryset.filter(pk__in=pks)
         exporter = OrganizationsExporter(self.request, queryset, self.organization_type)
         return export_download_response(exporter, export_format)
 
@@ -4393,7 +4395,7 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
         pk = self.request.GET.get("draft")
         if not pk:
             return None
-        return get_object_or_404(ExhibitionEmailDraft, event=self.request.event, pk=pk)
+        return get_object_or_404(ExhibitionEmailDraft, event=self.request.event, pk=parse_id(pk))
 
     @property
     def saving_draft(self):
@@ -4439,7 +4441,9 @@ class EmailComposeView(EventPermissionRequiredMixin, FormView):
             )
         template_pk = self.request.GET.get("template")
         if template_pk:
-            template = ExhibitionCustomEmailTemplate.objects.filter(event=self.request.event, pk=template_pk).first()
+            template = ExhibitionCustomEmailTemplate.objects.filter(
+                event=self.request.event, pk=parse_id(template_pk)
+            ).first()
             if template:
                 initial["subject"] = template.subject
                 initial["body"] = template.body
