@@ -359,4 +359,5 @@ When each one is sent:
 - Marking an order as paid sends **Order confirmed** only if **Send the order
   confirmation email to the buyer** stays ticked.
 - **Resend link** on the order page sends the template that matches the
-  order's current status again.
+  order's current status again. It is not offered for expired or cancelled
+  orders, which the buyer can no longer pay.
