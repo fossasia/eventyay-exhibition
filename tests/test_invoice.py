@@ -380,3 +380,26 @@ def test_order_email_attaches_private_invoice_snapshot_only_when_enabled(event):
         assert disabled.attachment is None
         assert not ExhibitionInvoice.objects.filter(order=second).exists()
         assert "You can download your invoice here:" not in disabled.body
+
+
+@pytest.mark.django_db
+def test_invoice_uses_recorded_exhibition_tax_breakdown_when_available(event, monkeypatch):
+    order = _paid_order(event)
+    with scopes_disabled():
+        untaxed = _pdf_text(render_order_invoice_pdf(order))
+        assert "Net total" not in untaxed
+        # #487 supplies exactly this property contract from order-position
+        # snapshots. Until its schema merges, exercise the renderer contract.
+        monkeypatch.setattr(
+            ExhibitionOrder,
+            "tax_breakdown",
+            property(lambda self: [{"name": "Exhibition VAT", "rate": Decimal("20"), "amount": Decimal("250")}]),
+            raising=False,
+        )
+        monkeypatch.setattr(ExhibitionOrder, "net_total", property(lambda self: Decimal("1250")), raising=False)
+        taxed = _pdf_text(render_order_invoice_pdf(order))
+    assert "Net total" in taxed
+    assert "Exhibition VAT (20%)" in taxed
+    assert "1,250.00" in taxed
+    assert "250.00" in taxed
+    assert "1,500.00" in taxed

@@ -246,3 +246,38 @@ def test_default_template_applies_to_future_automatic_invoices(event):
         # Order number and total are still allocated by the normal issuer.
         assert invoice.number == order.code
         assert "125.00" in _text(bytes(invoice.pdf))
+
+
+@pytest.mark.parametrize(
+    ("required", "field", "message"),
+    [
+        ("require_billing_address", "billing_address", "Please enter a billing address."),
+        ("require_vat_id", "vat_id", "Please enter a VAT ID."),
+    ],
+)
+def test_custom_invoice_validates_required_order_details(event, required, field, message):
+    _configure(event)
+    order = _order(event, paid=False)
+    with scopes_disabled():
+        settings = ExhibitionInvoiceSettings.objects.get(event=event)
+        settings.numbering = "sequential"
+        setattr(settings, required, True)
+        settings.save()
+        setattr(order, field, " ")
+        order.save(update_fields=[field])
+        next_number = settings.next_number
+
+    client = _organizer_client(event, can_change_orders=True, can_view_orders=True)
+    url = _url(event, "orders.invoice.custom", code=order.code)
+    response = client.post(url, _template_data(action="issue"))
+    assert response.status_code == 200
+    assert message in response.content.decode()
+    with scopes_disabled():
+        assert not ExhibitionInvoice.objects.filter(order=order).exists()
+        settings.refresh_from_db()
+        assert settings.next_number == next_number
+        setattr(order, field, "Verified detail")
+        order.save(update_fields=[field])
+    assert client.post(url, _template_data(action="issue")).status_code == 302
+    with scopes_disabled():
+        assert ExhibitionInvoice.objects.filter(order=order).exists()

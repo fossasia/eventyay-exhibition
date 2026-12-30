@@ -123,6 +123,10 @@ def _items(order, styles):
                 Paragraph(escape(money_filter(position.price, order.currency)), styles["right"]),
             ]
         )
+    # The independent Exhibition tax feature supplies these properties from
+    # immutable order-position snapshots. Orders on installations without
+    # that feature have no recorded tax data; never infer it from live rules
+    # or Ticket taxes.
     tax_breakdown = getattr(order, "tax_breakdown", [])
     if tax_breakdown:
         rows.append(
@@ -248,6 +252,13 @@ def issue_order_invoice(order, *, overrides=None, force=False, reject_existing=F
         config = invoice_settings_config(current.event, settings)
         if not invoice_is_eligible(current, config, force=force):
             return None
+        if force:
+            # Required buyer details cannot be replaced by presentation overrides.
+            # Read the saved order and current settings beneath both issuance locks.
+            if config["require_billing_address"] and not (current.billing_address or "").strip():
+                raise ExhibitionOrderError(_("Please enter a billing address."))
+            if config["require_vat_id"] and not (current.vat_id or "").strip():
+                raise ExhibitionOrderError(_("Please enter a VAT ID."))
         default_template = ExhibitionInvoiceTemplate.objects.filter(event=current.event, is_default=True).first()
         if default_template:
             config.update(
