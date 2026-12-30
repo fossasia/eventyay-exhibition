@@ -24,6 +24,7 @@ from .models import (
     exhibition_general_settings,
     waiting_list_sales_open,
 )
+from .views import ClampedPaginationMixin, list_return_url
 from .waitinglist import (
     assign_automatically,
     waiting_list_enabled,
@@ -114,7 +115,7 @@ class ExhibitionWaitingListMixin(EventPermissionRequiredMixin):
         return self.request.event
 
 
-class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
+class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ClampedPaginationMixin, ListView):
     template_name = "exhibitors/waitinglist.html"
     context_object_name = "entries"
     paginate_by = 50
@@ -256,6 +257,15 @@ class ExhibitionWaitingListDeleteView(ExhibitionWaitingListMixin, TemplateView):
             invite_redeemed_at__isnull=True,
         )
 
+    def get_success_url(self):
+        return list_return_url(
+            self.request,
+            reverse(
+                "plugins:exhibition:products.waitinglist",
+                kwargs={"organizer": self.request.event.organizer.slug, "event": self.request.event.slug},
+            ),
+        )
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         ctx["entry"] = self.entry
@@ -266,12 +276,7 @@ class ExhibitionWaitingListDeleteView(ExhibitionWaitingListMixin, TemplateView):
         entry.log_action(LOG_WAITINGLIST_DELETED, user=request.user)
         entry.delete()
         messages.success(request, _("The waiting list entry has been deleted."))
-        return redirect(
-            reverse(
-                "plugins:exhibition:products.waitinglist",
-                kwargs={"organizer": request.event.organizer.slug, "event": request.event.slug},
-            )
-        )
+        return redirect(self.get_success_url())
 
 
 class ExhibitionWaitingListAutoAssignView(ExhibitionWaitingListMixin, View):
