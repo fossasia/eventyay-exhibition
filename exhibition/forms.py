@@ -3061,6 +3061,7 @@ class ExhibitionProductForm(I18nModelForm):
             "min_per_order",
             "max_per_order",
             "require_approval",
+            "allow_cancel",
             "allow_waitinglist",
             "start_next_variation_on_sellout",
         ]
