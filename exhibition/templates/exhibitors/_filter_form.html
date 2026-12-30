@@ -6,15 +6,16 @@
         <div class="advanced-filter-search-bar">
             <div class="advanced-filter-search-query-group exhibition-search-control">
                 <label class="sr-only" for="{{ filter_form.query.id_for_label }}">{% trans "Search" %}</label>
-                <i class="fa fa-search exhibition-search-icon" aria-hidden="true"></i>
                 {{ filter_form.query }}
-                <button class="btn btn-primary exhibition-search-submit" type="submit">{% trans "Search" %}</button>
+                <button class="btn btn-primary exhibition-search-submit" type="submit" aria-label="{% trans 'Search' %}" title="{% trans 'Search' %}">
+                    <i class="fa fa-search" aria-hidden="true"></i>
+                </button>
             </div>
             <div class="advanced-filter-search-actions">
                 <a href="{{ request.path }}" class="btn btn-default btn-clear-filter"
                    aria-label="{% trans 'Clear filters' %}" title="{% trans 'Clear filters' %}"
                    data-toggle="tooltip">
-                    <span class="fa fa-times-circle-o" aria-hidden="true"></span>
+                    <span class="fa fa-eraser" aria-hidden="true"></span>
                     <span class="sr-only">{% trans "Clear filters" %}</span>
                 </a>
                 {% if filter_form.advanced_fields %}

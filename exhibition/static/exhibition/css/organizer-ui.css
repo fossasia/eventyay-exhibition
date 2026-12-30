@@ -247,7 +247,6 @@
     border-radius: 8px;
     box-shadow: var(--ex-shadow);
 }
-.exhibition-admin .exhibition-search-icon { color: var(--ex-muted); flex: 0 0 auto; }
 .exhibition-admin .exhibition-search-control .form-control {
     border: 0;
     background: transparent;
@@ -260,7 +259,7 @@
 }
 .exhibition-admin .exhibition-search-control .form-control:focus { outline: none; box-shadow: none; }
 .exhibition-admin .exhibition-search-control:focus-within { border-color: var(--ex-primary); box-shadow: 0 0 0 2px rgb(37 92 217 / 15%); }
-.exhibition-admin .exhibition-search-control .exhibition-search-submit { min-height: 30px; padding: 4px 10px; white-space: nowrap; border-radius: 5px; flex: 0 0 auto; }
+.exhibition-admin .exhibition-search-control .exhibition-search-submit { min-height: 30px; padding: 4px 8px; min-width: 32px; width: 32px; white-space: nowrap; border-radius: 5px; flex: 0 0 auto; }
 .exhibition-admin .advanced-filter-search-actions { flex: 0 0 auto; align-items: center; justify-content: flex-start; }
 .exhibition-admin .advanced-filter-search-actions > .btn { min-height: 38px; }
 .exhibition-admin .exhibition-request-layout { display: grid; grid-template-columns: minmax(290px, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
@@ -348,3 +347,29 @@
 .exhibition-admin .organization-list-toolbar > .btn-group > .btn,
 .exhibition-admin .exhibition-request-layout .request-bulk-bar .btn,
 .exhibition-admin .exhibition-list-topbar > .list-toolbar > .btn { min-height: 44px; }
+
+/* Short, restrained motion without altering the shared Eventyay controls. */
+.exhibition-admin .advanced-filter-advanced.exhibition-filter-closing[hidden] { display: block !important; }
+@keyframes exhibition-menu-enter {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .exhibition-admin .open > .dropdown-menu,
+    .exhibition-admin .exhibition-row-actions-list:popover-open { animation: exhibition-menu-enter 150ms ease-out both; }
+    .exhibition-admin :is(.btn-default, .btn-primary, .advanced-filter-toggle):not(.header-nav) { transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease; }
+}
+
+/* Links have the same vertical centering as native toolbar buttons. */
+.exhibition-admin .organization-list-toolbar > a.btn-primary,
+.exhibition-admin .exhibition-list-topbar > .list-toolbar > a.btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 14px;
+    line-height: 1.4;
+    font-weight: 600;
+    white-space: nowrap;
+}
