@@ -283,7 +283,9 @@ def test_custom_invoice_validates_required_order_details(event, required, field,
         assert ExhibitionInvoice.objects.filter(order=order).exists()
 
 
-@pytest.mark.parametrize("design", ["classic", "modern", "heritage", "minimal"])
+@pytest.mark.parametrize(
+    "design", ["classic", "modern", "heritage", "minimal", "event_showcase", "botanical", "aurora", "expo_grid"]
+)
 def test_builtin_design_gallery_preview_and_save(event, design):
     _configure(event)
     client = _organizer_client(event, can_change_event_settings=True)

@@ -32,6 +32,34 @@ INVOICE_DESIGNS = {
         "pale": "#f4f4f4",
         "title": 30,
     },
+    "event_showcase": {
+        "name": _("Event showcase"),
+        "description": _("Your event image or header as a wide photographic banner, with slate blue details."),
+        "accent": "#183c70",
+        "pale": "#e8effa",
+        "title": 28,
+    },
+    "botanical": {
+        "name": _("Botanical studio"),
+        "description": _("Soft sage stationery, hand-drawn leaves and a balanced two-column layout."),
+        "accent": "#315c45",
+        "pale": "#e5efe6",
+        "title": 27,
+    },
+    "aurora": {
+        "name": _("Aurora creative"),
+        "description": _("Lavender and ocean-blue abstract shapes, with bright editorial details."),
+        "accent": "#573ca0",
+        "pale": "#eee9fa",
+        "title": 29,
+    },
+    "expo_grid": {
+        "name": _("Expo architecture"),
+        "description": _("Illustrated exhibition booths, structured orange and navy details and a lined margin."),
+        "accent": "#a34415",
+        "pale": "#fff0dc",
+        "title": 27,
+    },
 }
 
 

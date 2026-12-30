@@ -1,12 +1,15 @@
 """Independent Exhibition invoice issuance, rendering and immutable PDF snapshots."""
 
+import logging
 from decimal import Decimal
 from io import BytesIO
+from pathlib import PurePosixPath
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from django.contrib.staticfiles import finders
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.http import HttpResponse
 from django.template.defaultfilters import floatformat
@@ -15,13 +18,23 @@ from django.utils.formats import date_format
 from django.utils.timezone import localtime
 from django.utils.translation import gettext as _, override
 from eventyay.base.templatetags.money import money_filter
+from PIL import Image, ImageDraw, ImageOps
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    Image as PDFImage,
+    PageTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from .invoice_designs import INVOICE_DESIGNS, invoice_design
 from .invoice_fields import preview_optional_invoice_fields, resolve_optional_invoice_fields
@@ -36,6 +49,8 @@ from .models import (
     get_exhibition_currency,
 )
 from .refunds import refund_summary
+
+logger = logging.getLogger(__name__)
 
 FONT_FILES = {
     "OpenSans": "fonts/OpenSans-Regular.ttf",
@@ -357,6 +372,122 @@ def render_order_invoice_pdf(order: ExhibitionOrder, *, config=None, number=None
         return _render_pdf(order, config, number or f"{config['number_prefix']}{order.code}")
 
 
+def _stored_event_banner(event):
+    """Read only the current event's configured storage image, never a remote URL."""
+    for path, preserve in (
+        (getattr(event, "_visible_preview_image_path", None), False),
+        (getattr(event, "_visible_header_image_path", None), False),
+        (getattr(event, "_visible_logo_path", None) or getattr(getattr(event, "logo", None), "name", None), True),
+    ):
+        if not path:
+            continue
+        name = str(path)
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or ":" in name or "\\" in name:
+            continue
+        try:
+            with default_storage.open(name, "rb") as source:
+                data = source.read(8 * 1024 * 1024 + 1)
+            if len(data) > 8 * 1024 * 1024:
+                continue
+            with Image.open(BytesIO(data)) as image:
+                if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 16_000_000:
+                    continue
+                normalized = ImageOps.exif_transpose(image).convert("RGB")
+                if preserve:
+                    return ImageOps.pad(normalized, (1400, 340), method=Image.Resampling.LANCZOS, color="white")
+                return ImageOps.fit(normalized, (1400, 340), method=Image.Resampling.LANCZOS)
+        except Exception:
+            # A missing or malformed optional decoration must never block invoice issuance.
+            logger.warning("Could not load an optional Exhibition invoice image")
+            continue
+    return None
+
+
+def _illustrated_banner(design):
+    """Original, deterministic illustrations for events without a stored image."""
+    image = Image.new("RGB", (1400, 340), "#142b48" if design == "event_showcase" else "#f8ebd7")
+    draw = ImageDraw.Draw(image)
+    if design == "event_showcase":
+        draw.ellipse((865, -235, 1530, 420), fill="#245c8a")
+        draw.ellipse((1030, -140, 1500, 330), fill="#34799a")
+        draw.polygon([(0, 270), (465, 40), (790, 340), (0, 340)], fill="#1d466e")
+        draw.polygon([(0, 340), (450, 165), (665, 340)], fill="#318698")
+        for x in range(120, 1010, 145):
+            draw.line((x, 340, x + 220, 130), fill="#407fa2", width=3)
+        for x, y in ((525, 90), (720, 110), (810, 48), (1080, 260)):
+            draw.ellipse((x, y, x + 10, y + 10), fill="#e5f5f4")
+    else:
+        draw.rectangle((0, 0, 1400, 26), fill="#c56832")
+        draw.line((0, 294, 1400, 294), fill="#c49d79", width=3)
+        for x, roof, shade in (
+            (55, 116, "#245466"),
+            (275, 82, "#6f8e8c"),
+            (520, 132, "#c56832"),
+            (760, 74, "#23445e"),
+            (1010, 115, "#b48e58"),
+        ):
+            draw.rectangle((x, roof, x + 175, 290), fill=shade)
+            draw.polygon([(x - 16, roof), (x + 87, roof - 48), (x + 191, roof)], fill="#19334d")
+            draw.rectangle((x + 27, roof + 30, x + 148, roof + 87), fill="#fff5df")
+            draw.rectangle((x + 58, roof + 125, x + 117, 290), fill="#f1d5ae")
+            draw.line((x + 26, roof + 100, x + 150, roof + 100), fill="#f8e2ca", width=5)
+        draw.rectangle((0, 303, 1400, 340), fill="#e6d3b8")
+    return image
+
+
+def _banner_flowable(event, design):
+    image = _stored_event_banner(event) if design == "event_showcase" else None
+    if image is None:
+        image = _illustrated_banner(design)
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=88, optimize=True)
+    buffer.seek(0)
+    return PDFImage(buffer, width=PAGE_WIDTH, height=PAGE_WIDTH * 340 / 1400)
+
+
+def _creative_page_background(canvas, width, height, design):
+    """Decorations stay in the page margins, behind an opaque readable content area."""
+    if design == "botanical":
+        canvas.setFillColor(colors.HexColor("#f7faf4"))
+        canvas.rect(0, 0, width, height, stroke=0, fill=1)
+        canvas.setStrokeColor(colors.HexColor("#a4b9a5"))
+        for x, y, angle in ((6 * mm, height - 9 * mm, -65), (width - 6 * mm, 10 * mm, 110)):
+            canvas.saveState()
+            canvas.translate(x, y)
+            canvas.rotate(angle)
+            canvas.setLineWidth(1.2)
+            canvas.line(0, 0, 75, 0)
+            for i in range(11, 67, 14):
+                canvas.ellipse(i, 0, i + 14, 7, stroke=1, fill=0)
+                canvas.ellipse(i, -7, i + 14, 0, stroke=1, fill=0)
+            canvas.restoreState()
+    elif design == "aurora":
+        canvas.setFillColor(colors.HexColor("#fbf9ff"))
+        canvas.rect(0, 0, width, height, stroke=0, fill=1)
+        for x, y, radius, color in (
+            (width - 4 * mm, height + 2 * mm, 40 * mm, "#d8d5f5"),
+            (width + 9 * mm, height - 20 * mm, 25 * mm, "#d8edf4"),
+            (-7 * mm, 8 * mm, 29 * mm, "#e5ddfa"),
+            (5 * mm, -12 * mm, 21 * mm, "#dceffa"),
+        ):
+            canvas.setFillColor(colors.HexColor(color))
+            canvas.circle(x, y, radius, stroke=0, fill=1)
+        canvas.setFillColor(colors.HexColor("#ffffff"))
+        canvas.roundRect(13 * mm, 13 * mm, width - 26 * mm, height - 26 * mm, 4 * mm, stroke=0, fill=1)
+    elif design == "expo_grid":
+        canvas.setFillColor(colors.HexColor("#fbf7ef"))
+        canvas.rect(0, 0, width, height, stroke=0, fill=1)
+        canvas.setStrokeColor(colors.HexColor("#e3c7aa"))
+        canvas.setLineWidth(0.4)
+        for offset in range(0, 18, 4):
+            canvas.line(offset * mm, 0, offset * mm, height)
+        for offset in range(0, int(height / mm), 4):
+            canvas.line(0, offset * mm, 14 * mm, offset * mm)
+        canvas.setFillColor(colors.white)
+        canvas.rect(15 * mm, 15 * mm, width - 30 * mm, height - 30 * mm, stroke=0, fill=1)
+
+
 def _render_pdf(order, config, number):
     register_fonts()
     design = invoice_design(config.get("design"))
@@ -396,6 +527,38 @@ def _render_pdf(order, config, number):
             _borderless([[issuer, meta]], [PAGE_WIDTH / 2] * 2),
             Spacer(1, 8 * mm),
             *buyer,
+        ]
+    elif design == "event_showcase":
+        story = [
+            _banner_flowable(event, design),
+            Spacer(1, 5 * mm),
+            _borderless([[[title, meta], issuer]], [PAGE_WIDTH * 0.55, PAGE_WIDTH * 0.45]),
+            Spacer(1, 6 * mm),
+            *buyer,
+        ]
+    elif design == "botanical":
+        story = [
+            Paragraph(escape(str(heading)), styles["center_title"]),
+            Spacer(1, 7 * mm),
+            _borderless([[issuer, buyer]], [PAGE_WIDTH / 2] * 2),
+            Spacer(1, 6 * mm),
+            meta,
+        ]
+    elif design == "aurora":
+        story = [
+            _borderless([[title, meta]], [PAGE_WIDTH * 0.52, PAGE_WIDTH * 0.48]),
+            Spacer(1, 10 * mm),
+            _borderless([[buyer, issuer]], [PAGE_WIDTH / 2] * 2),
+        ]
+    elif design == "expo_grid":
+        story = [
+            _banner_flowable(event, design),
+            Spacer(1, 5 * mm),
+            title,
+            Spacer(1, 4 * mm),
+            _borderless([[issuer, buyer]], [PAGE_WIDTH / 2] * 2),
+            Spacer(1, 5 * mm),
+            meta,
         ]
     else:
         story = [
@@ -469,6 +632,7 @@ def _render_pdf(order, config, number):
     def page_decoration(canvas, document):
         width, height = document.pagesize
         canvas.saveState()
+        _creative_page_background(canvas, width, height, design)
         accent = colors.HexColor(theme["accent"])
         canvas.setStrokeColor(accent)
         canvas.setFillColor(accent)
@@ -482,6 +646,8 @@ def _render_pdf(order, config, number):
             canvas.rect(12 * mm, 12 * mm, width - 24 * mm, height - 24 * mm, stroke=1, fill=0)
         elif design == "minimal":
             canvas.rect(0, 0, 4 * mm, height, stroke=0, fill=1)
+        elif design in {"event_showcase", "botanical", "aurora", "expo_grid"}:
+            pass
         else:
             canvas.setLineWidth(2)
             canvas.line(doc.leftMargin, height - 12 * mm, width - doc.rightMargin, height - 12 * mm)

@@ -1,6 +1,6 @@
 .exhibition-invoice-gallery {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 16px;
     margin: 0 0 24px;
 }
@@ -33,7 +33,7 @@
 }
 .exhibition-invoice-design-picker {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
     margin-bottom: 24px;
 }
@@ -52,4 +52,14 @@
     border: 2px solid #1479ba;
     padding: 11px;
     background: #f4f9ff;
+}
+
+@media (max-width: 1199px) {
+    .exhibition-invoice-gallery,
+    .exhibition-invoice-design-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+    .exhibition-invoice-gallery,
+    .exhibition-invoice-design-picker { grid-template-columns: minmax(0, 1fr); }
 }

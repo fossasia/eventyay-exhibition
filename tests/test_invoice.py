@@ -487,3 +487,45 @@ def test_visual_designs_preserve_order_facts(event):
                 assert expected in text
             designs.append(page.get_contents().get_data())
     assert len(set(designs)) == len(INVOICE_DESIGNS)
+
+
+@pytest.mark.django_db
+def test_event_showcase_embeds_the_actual_stored_event_image(event, monkeypatch):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from exhibition import invoice as invoice_module
+
+    order = _paid_order(event)
+    sample = BytesIO()
+    Image.new("RGB", (800, 400), "#dd4050").save(sample, "PNG")
+    image_bytes = sample.getvalue()
+    original_open = invoice_module.default_storage.open
+    opened = Mock(
+        side_effect=lambda name, mode: (
+            BytesIO(image_bytes) if name == "pub/invoice-test.png" else original_open(name, mode)
+        )
+    )
+    monkeypatch.setattr(invoice_module.default_storage, "open", opened)
+    monkeypatch.setattr(order.event, "_visible_preview_image_path", "pub/invoice-test.png")
+    with scopes_disabled():
+        config = invoice_module.invoice_settings_config(order.event)
+        pdf = render_order_invoice_pdf(order, config={**config, "design": "event_showcase"})
+    opened.assert_any_call("pub/invoice-test.png", "rb")
+    images = PdfReader(BytesIO(pdf)).pages[0].images
+    assert images
+    assert any(image.image.width == 1400 and image.image.height == 340 for image in images)
+    assert "1,500.00" in _pdf_text(pdf)
+
+    # Externally referenced URLs and unsafe paths must not trigger network or storage reads.
+    from types import SimpleNamespace
+
+    opened.reset_mock()
+    remote = SimpleNamespace(
+        _visible_preview_image_path="https://example.invalid/private.png",
+        _visible_header_image_path="../outside.png",
+        _visible_logo_path=None,
+    )
+    assert invoice_module._stored_event_banner(remote) is None
+    opened.assert_not_called()
