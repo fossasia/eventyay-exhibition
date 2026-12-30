@@ -21,10 +21,10 @@
                 <td>{% if entry.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
                 <td class="text-right">
                     {% if entry.original_price %}
-                        <del>{{ entry.original_price|money:event.currency }}</del>
-                        <ins>{{ entry.price|money:event.currency }}</ins>
+                        <del>{{ entry.original_price|money:exhibition_currency }}</del>
+                        <ins>{{ entry.price|money:exhibition_currency }}</ins>
                     {% else %}
-                        {{ entry.price|money:event.currency }}
+                        {{ entry.price|money:exhibition_currency }}
                     {% endif %}
                 </td>
             </tr>
@@ -37,8 +37,8 @@
                     </td>
                     <td>{% if addon.product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
                     <td class="text-right">
-                        {% if addon.original_price %}<del>{{ addon.original_price|money:event.currency }}</del> <ins>{% endif %}
-                        {% if addon.price %}{{ addon.price|money:event.currency }}{% else %}{% trans "Free" %}{% endif %}
+                        {% if addon.original_price %}<del>{{ addon.original_price|money:exhibition_currency }}</del> <ins>{% endif %}
+                        {% if addon.price %}{{ addon.price|money:exhibition_currency }}{% else %}{% trans "Free" %}{% endif %}
                         {% if addon.original_price %}</ins>{% endif %}
                     </td>
                 </tr>
@@ -48,7 +48,7 @@
                 <tr>
                     <td>{{ product.name|event_localize }}</td>
                     <td>{% if product.includes_booth %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                    <td class="text-right">{{ product.price|money:event.currency }}</td>
+                    <td class="text-right">{{ product.price|money:exhibition_currency }}</td>
                 </tr>
             {% endfor %}
         {% endfor %}
@@ -56,7 +56,7 @@
     <tfoot>
         <tr>
             <th scope="row" colspan="2">{% trans "Total" %}</th>
-            <th class="text-right">{{ total|money:event.currency }}</th>
+            <th class="text-right">{{ total|money:exhibition_currency }}</th>
         </tr>
     </tfoot>
 </table>

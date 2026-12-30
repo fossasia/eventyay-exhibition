@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("exhibition", "0045_exhibitionproduct_free_price"),
+        ("exhibition", "0052_exhibition_stripe_checkout"),
     ]
 
     operations = [

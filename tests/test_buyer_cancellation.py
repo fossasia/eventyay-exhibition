@@ -16,6 +16,8 @@ from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
     ExhibitionQuota,
+    ExhibitionStripeCheckout,
+    ExhibitionStripeCheckoutState,
 )
 from exhibition.orders import place_exhibition_order
 
@@ -307,6 +309,42 @@ def test_event_approval_requirement_does_not_allow_immediate_buyer_cancellation(
         assert order.status == ExhibitionOrderStatus.PAID
     organizer = _organizer_client(event)
     assert organizer.post(_url(event, "orders.cancel", code=order.code)).status_code == 302
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.CANCELLED
+
+
+@pytest.mark.parametrize("state", [ExhibitionStripeCheckoutState.OPEN, ExhibitionStripeCheckoutState.REVIEW])
+def test_buyer_cancellation_waits_for_stripe_resolution(enabled_event, state):
+    event = enabled_event
+    with scopes_disabled():
+        product = _product(event, price=Decimal("10.00"))
+        order = _order(event, product)
+    client = Client()
+    url = _buyer_url(order, "shop.order.cancel")
+    assert client.get(url).status_code == 200
+    with scopes_disabled():
+        checkout = ExhibitionStripeCheckout.objects.create(
+            order=order,
+            state=state,
+            amount_minor=1000,
+            currency=order.currency,
+            stripe_api_account="acct_test",
+            livemode=False,
+            success_url="https://testserver/success",
+            cancel_url="https://testserver/cancel",
+        )
+    assert url not in client.get(_buyer_url(order)).content.decode()
+    assert client.get(url).url == _buyer_url(order)
+    assert client.post(url).url == _buyer_url(order)
+    with scopes_disabled():
+        order.refresh_from_db()
+        assert order.status == ExhibitionOrderStatus.PENDING
+        assert not LogEntry.objects.filter(action_type=LOG_ORDER_CANCELLED, object_id=order.pk).exists()
+        checkout.state = ExhibitionStripeCheckoutState.EXPIRED
+        checkout.save(update_fields=["state"])
+    assert client.get(url).status_code == 200
+    assert client.post(url).url == _buyer_url(order)
     with scopes_disabled():
         order.refresh_from_db()
         assert order.status == ExhibitionOrderStatus.CANCELLED

@@ -1,5 +1,6 @@
 {% extends "exhibitors/base.html" %}
 {% load i18n %}
+{% load exhibition_currency %}
 {% load bootstrap3 %}
 {% load money %}
 
@@ -10,6 +11,7 @@
 {% endblock %}
 
 {% block exhibitors_content %}
+    {% exhibition_currency_for request.event as exhibition_currency %}
     <p>
         {% blocktrans trimmed %}
             Book a negotiated sponsorship, a complimentary booth or an offline agreement. The order counts against
@@ -18,7 +20,10 @@
     </p>
     {% if not products %}
         <form action="" method="get" class="form-horizontal">
-            {% bootstrap_form products_form layout="control" %}
+            <fieldset>
+                <legend>{% trans "Products" %}</legend>
+                {% bootstrap_form products_form layout="control" %}
+            </fieldset>
             <div class="form-group submit-group">
                 <button type="submit" class="btn btn-primary btn-save">{% trans "Continue" %}</button>
                 <a class="btn btn-default btn-lg" href="{% url 'plugins:exhibition:orders' organizer=request.event.organizer.slug event=request.event.slug %}">
@@ -39,15 +44,17 @@
             <fieldset>
                 <legend>{% trans "Products" %}</legend>
                 <ul>
-                    {% for product, variation in line_items %}
+                    {% for line, count in product_lines %}
+                        {% with product=line.0 variation=line.1 %}
                         <li>
                             {% if variation %}
-                                {{ product }} – {{ variation }} ({{ variation.display_price|money:request.event.currency }})
+                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} – {{ variation }} ({{ variation.display_price|money:exhibition_currency }})
                             {% else %}
-                                {{ product }} ({{ product.price|money:request.event.currency }})
+                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} ({{ product.price|money:exhibition_currency }})
                             {% endif %}
                             {% if not product.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
                         </li>
+                        {% endwith %}
                     {% endfor %}
                 </ul>
                 {% if prices_form.fields %}
