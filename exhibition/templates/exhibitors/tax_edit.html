@@ -1,0 +1,25 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n bootstrap3 %}
+{% block title %}{% trans "Tax rule" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Tax rule" %}</h1>{% endblock %}
+{% block exhibitors_content %}
+    <form method="post" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form_errors form %}
+        <fieldset>
+            <legend>{% trans "General" %}</legend>
+            {% include "exhibitors/_i18n_language_switcher.html" %}
+            {% bootstrap_field form.name layout="control" %}
+            {% bootstrap_field form.rate addon_after="%" layout="control" %}
+            {% bootstrap_field form.price_includes_tax layout="control" %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Advanced" %}</legend>
+            <p class="alert alert-info">{% trans "Reverse charge and custom country rules are not supported for exhibition orders because structured billing country and verified VAT IDs are not available." %}</p>
+        </fieldset>
+        <div class="form-group submit-group">
+            <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
+            <a href="{% url 'plugins:exhibition:settings.tax' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-default btn-lg">{% trans "Cancel" %}</a>
+        </div>
+    </form>
+{% endblock %}

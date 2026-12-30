@@ -10,6 +10,7 @@
         <p>{% trans "Please review the details below and confirm your order." %}</p>
         <form method="post">
             {% csrf_token %}
+            <input type="hidden" name="checkout_quote" value="{{ checkout_quote }}">
             <div class="panel panel-primary cart">
                 <div class="panel-heading">
                     <div class="pull-right flip">

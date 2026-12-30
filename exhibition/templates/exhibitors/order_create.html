@@ -48,9 +48,9 @@
                         {% with product=line.0 variation=line.1 %}
                         <li>
                             {% if variation %}
-                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} – {{ variation }} ({{ variation.display_price|money:exhibition_currency }})
+                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} – {{ variation }} ({{ variation.shop_price|money:exhibition_currency }}{% if product.shop_tax_label %} {{ product.shop_tax_label }}{% endif %})
                             {% else %}
-                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} ({{ product.price|money:exhibition_currency }})
+                                {% if count > 1 %}{{ count }} &times; {% endif %}{{ product }} ({{ product.shop_price|money:exhibition_currency }}{% if product.shop_tax_label %} {{ product.shop_tax_label }}{% endif %})
                             {% endif %}
                             {% if not product.active %}<span class="label label-default">{% trans "Inactive" %}</span>{% endif %}
                         </li>

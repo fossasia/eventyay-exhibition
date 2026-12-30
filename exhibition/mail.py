@@ -14,12 +14,14 @@ from django.conf import settings as django_settings
 from django.db import transaction
 from django.db.models import F, Q
 from django.db.models.functions import Lower, Trim
+from django.template.defaultfilters import floatformat
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
 from django.utils.translation import gettext, gettext_lazy as _lazy, gettext_noop, ngettext, override
 from eventyay.base.models import PriceModeChoices
 from eventyay.base.services.mail import expand_email_variable_chips, mail
+from eventyay.base.templatetags.money import money_filter
 from eventyay.base.templatetags.rich_text import is_tiptap_email_html
 from i18nfield.strings import LazyI18nString
 
@@ -546,7 +548,22 @@ def order_invoice_url(exhibition_order):
 
 
 def order_product_list(exhibition_order):
-    return "\n".join(f"- {position}" for position in exhibition_order.positions.all())
+    lines = [f"- {position}" for position in exhibition_order.positions.all()]
+    if exhibition_order.tax_breakdown:
+        lines.append(
+            gettext("Net total: %(amount)s")
+            % {"amount": money_filter(exhibition_order.net_total, exhibition_order.currency)}
+        )
+        for row in exhibition_order.tax_breakdown:
+            lines.append(
+                gettext("%(name)s (%(rate)s%%): %(amount)s")
+                % {
+                    "name": row["name"],
+                    "rate": floatformat(row["rate"], -2),
+                    "amount": money_filter(row["amount"], exhibition_order.currency),
+                }
+            )
+    return "\n".join(lines)
 
 
 def waiting_list_invite_url(entry):

@@ -91,6 +91,7 @@
                             {% else %}
                                 {{ product.min_price|money:exhibition_currency }}
                             {% endif %}
+                            {% if product.shop_tax_label %}<small class="text-muted">{{ product.shop_tax_label }}</small>{% endif %}
                         </div>
                         <div class="col-md-2 col-xs-6 availability-box variation-toggle-box">
                             <a href="#" data-toggle="variations"
@@ -163,14 +164,14 @@
                                             <span class="input-group-addon">{{ exhibition_currency }}</span>
                                             <input type="number" class="form-control input-product-price" placeholder="0"
                                                    id="price-exhibition-variation-{{ variation.pk }}"
-                                                   min="{{ variation.effective_min_price|money_numberfield:exhibition_currency }}"
+                                                   min="{{ variation.shop_min_price|money_numberfield:exhibition_currency }}"
                                                    name="price_{{ product.pk }}_{{ variation.pk }}"
                                                    title="{% blocktrans trimmed with variation=variation.value|event_localize %}Modify price for {{ variation }}{% endblocktrans %}"
                                                    step="any"
-                                                   value="{{ variation.initial_price|default_if_none:variation.effective_min_price|money_numberfield:exhibition_currency }}">
+                                                   value="{{ variation.initial_price|default_if_none:variation.shop_min_price|money_numberfield:exhibition_currency }}">
                                         </div>
-                                    {% elif variation.display_price %}
-                                        {{ variation.display_price|money:exhibition_currency }}
+                                    {% elif variation.shop_price %}
+                                        {{ variation.shop_price|money:exhibition_currency }}
                                     {% else %}
                                         {% trans "FREE" context "price" %}
                                     {% endif %}
@@ -178,6 +179,7 @@
                                         </ins>
                                     {% endif %}
                                     </span>
+                                    {% if product.shop_tax_label %}<small class="text-muted">{{ product.shop_tax_label }}</small>{% endif %}
                                 </div>
                                 {% if variation.sales_state != "upcoming" %}
                                     {% if variation.sold_out %}
@@ -283,14 +285,16 @@
                                 <input type="number" class="form-control input-product-price" placeholder="0"
                                        id="price-exhibition-product-{{ product.pk }}"
                                        {% if product.sold_out %}disabled{% endif %}
-                                       min="{{ product.effective_min_price|money_numberfield:exhibition_currency }}"
+                                       min="{{ product.shop_min_price|money_numberfield:exhibition_currency }}"
                                        name="price_{{ product.pk }}"
                                        title="{% blocktrans trimmed with product=product.name|event_localize %}Modify price for {{ product }}{% endblocktrans %}"
                                        step="any"
-                                       value="{{ product.initial_price|default_if_none:product.effective_min_price|money_numberfield:exhibition_currency }}">
+                                       value="{{ product.initial_price|default_if_none:product.shop_min_price|money_numberfield:exhibition_currency }}">
                             </div>
-                        {% elif product.price %}
-                            {{ product.price|money:exhibition_currency }}
+                            {% if product.shop_tax_label %}<small class="text-muted">{{ product.shop_tax_label }}</small>{% endif %}
+                        {% elif product.shop_price %}
+                            {{ product.shop_price|money:exhibition_currency }}
+                            {% if product.shop_tax_label %}<small class="text-muted">{{ product.shop_tax_label }}</small>{% endif %}
                         {% else %}
                             {% trans "FREE" context "price" %}
                         {% endif %}

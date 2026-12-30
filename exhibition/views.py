@@ -32,6 +32,7 @@ from eventyay.common.utils.language import localize_event_text
 from eventyay.control.forms.filter import advanced_filter_count, advanced_filters_open_from_get
 from eventyay.control.permissions import EventPermissionRequiredMixin
 from eventyay.control.views import CreateView, PaginationMixin, UpdateView
+from i18nfield.strings import LazyI18nString
 
 from . import mail as mail_helpers
 from .exports import EXPORT_FORMAT_XLSX, EXPORT_FORMATS, OrganizationsExporter, RequestsExporter
@@ -72,6 +73,8 @@ from .forms import (
     ExhibitionRequestReviewForm,
     ExhibitionRequestReviewNotesForm,
     ExhibitionRequestSocialLinkFormSet,
+    ExhibitionTaxRuleForm,
+    ExhibitionTaxSettingsForm,
     ExhibitorDeviceDefaultsForm,
     ExhibitorDeviceProvisionForm,
     ExhibitorExtraLinkFormSet,
@@ -113,6 +116,10 @@ from .models import (
     LOG_REQUEST_CHANGED,
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
+    LOG_TAX_RULE_ADDED,
+    LOG_TAX_RULE_CHANGED,
+    LOG_TAX_RULE_DELETED,
+    LOG_TAX_SETTINGS_CHANGED,
     ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
     REQUEST_DEFAULT_FIELD_KEYS,
@@ -140,11 +147,13 @@ from .models import (
     ExhibitionRequest,
     ExhibitionRequestState,
     ExhibitionStripeCheckoutState,
+    ExhibitionTaxRule,
     ExhibitorDevice,
     ExhibitorInfo,
     ExhibitorSettings,
     ExhibitorVoucher,
     SponsorGroup,
+    exhibition_display_net_prices,
     exhibition_general_settings,
     get_exhibition_currency,
     get_exhibition_currency_setting,
@@ -159,7 +168,7 @@ from .orders import (
     send_order_email,
 )
 from .refunds import refund_summary
-from .shop import checkout_session_key, group_by_category, shop_products
+from .shop import cart_price_basis, checkout_session_key, group_by_category, shop_products
 from .social_links import serialize_social_link
 from .utils import (
     VOUCHER_CSV_FILENAME,
@@ -1092,21 +1101,35 @@ class PublicCallView(PublicCallEnabledMixin, TemplateView):
             if raw_price in (None, ""):
                 continue
             try:
-                selected_prices[(pk, variation_id)] = Decimal(str(raw_price))
+                price = Decimal(str(raw_price))
+                if price.is_finite() and price >= 0:
+                    selected_prices[(pk, variation_id)] = price
             except (InvalidOperation, ValueError):
                 continue
         selected_products = Counter(
             pk for pk, variation_id in zip(cart_products, cart_variations, strict=False) if not variation_id
         )
         selected_variations = Counter(pk for pk in cart_variations if pk)
+        basis = cart_price_basis(cart)
+        context["price_basis"] = "net" if exhibition_display_net_prices(self.request.event) else "gross"
         for product in self.packages:
             product.selected_count = selected_products.get(product.pk, 0)
-            product.initial_price = selected_prices.get((product.pk, None), product.effective_min_price)
+            selected_price = selected_prices.get((product.pk, None))
+            product.initial_price = (
+                product.shop_display_price(selected_price, base_price_is=basis)
+                if selected_price is not None
+                else product.shop_min_price
+            )
             if product.free_price:
                 product.display_original_price = product.original_price_for_display(product.initial_price)
             for variation in getattr(product, "shop_variations", []):
                 variation.selected_count = selected_variations.get(variation.pk, 0)
-                variation.initial_price = selected_prices.get((product.pk, variation.pk), variation.effective_min_price)
+                selected_price = selected_prices.get((product.pk, variation.pk))
+                variation.initial_price = (
+                    product.shop_display_price(selected_price, base_price_is=basis)
+                    if selected_price is not None
+                    else variation.shop_min_price
+                )
                 if product.free_price and variation.sales_state == "active":
                     variation.display_original_price = product.original_price_for_display(
                         variation.initial_price, variation
@@ -2499,6 +2522,102 @@ class ExhibitionProductDeleteView(ExhibitionProductMixin, DeleteView):
             user=self.request.user,
         )
         return super().form_valid(form)
+
+
+class ExhibitionTaxRuleMixin(EventPermissionRequiredMixin):
+    permission = "can_change_event_settings"
+
+    def get_queryset(self):
+        return ExhibitionTaxRule.objects.filter(event=self.request.event)
+
+    def get_success_url(self):
+        return reverse("plugins:exhibition:settings.tax", kwargs=event_kwargs(self.request.event))
+
+
+class ExhibitionTaxRuleListView(ExhibitionTaxRuleMixin, ListView):
+    template_name = "exhibitors/tax_index.html"
+    context_object_name = "taxrules"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        settings = ExhibitorSettings.objects.filter(event=self.request.event).first()
+        context["settings_form"] = kwargs.get("settings_form") or ExhibitionTaxSettingsForm(instance=settings)
+        return context
+
+    def post(self, request, *args, **kwargs):
+        with transaction.atomic():
+            settings, _created = ExhibitorSettings.objects.select_for_update().get_or_create(event=request.event)
+            form = ExhibitionTaxSettingsForm(request.POST, instance=settings)
+            if form.is_valid():
+                form.save()
+                if form.has_changed():
+                    settings.log_action(
+                        LOG_TAX_SETTINGS_CHANGED,
+                        data=dict(form.cleaned_data),
+                        user=request.user,
+                    )
+                messages.success(request, _("Your changes have been saved."))
+                return redirect(self.get_success_url())
+        self.object_list = self.get_queryset()
+        return self.render_to_response(self.get_context_data(settings_form=form))
+
+
+class ExhibitionTaxRuleFormMixin(ExhibitionTaxRuleMixin):
+    model = ExhibitionTaxRule
+    form_class = ExhibitionTaxRuleForm
+    template_name = "exhibitors/tax_edit.html"
+
+    def form_invalid(self, form):
+        messages.error(self.request, _("We could not save your changes. See below for details."))
+        return super().form_invalid(form)
+
+
+class ExhibitionTaxRuleCreateView(ExhibitionTaxRuleFormMixin, CreateView):
+    def get_initial(self):
+        return {"name": LazyI18nString.from_gettext(_("VAT"))}
+
+    @transaction.atomic
+    def form_valid(self, form):
+        form.instance.event = self.request.event
+        response = super().form_valid(form)
+        self.object.log_action(LOG_TAX_RULE_ADDED, data={"name": str(self.object.name)}, user=self.request.user)
+        messages.success(self.request, _("The new tax rule has been created."))
+        return response
+
+
+class ExhibitionTaxRuleEditView(ExhibitionTaxRuleFormMixin, UpdateView):
+    @transaction.atomic
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        if form.has_changed():
+            self.object.log_action(LOG_TAX_RULE_CHANGED, data={"changed": form.changed_data}, user=self.request.user)
+        messages.success(self.request, _("Your changes have been saved."))
+        return response
+
+
+class ExhibitionTaxRuleDeleteView(ExhibitionTaxRuleMixin, DeleteView):
+    model = ExhibitionTaxRule
+    template_name = "exhibitors/tax_delete.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["possible"] = self.object.allow_delete()
+        return context
+
+    def form_valid(self, form):
+        try:
+            with transaction.atomic():
+                rule = self.get_queryset().select_for_update().get(pk=self.object.pk)
+                if not rule.allow_delete():
+                    messages.error(self.request, _("The selected tax rule can not be deleted."))
+                    return redirect(self.get_success_url())
+                rule.log_action(LOG_TAX_RULE_DELETED, user=self.request.user)
+                rule.delete()
+        except RestrictedError:
+            messages.error(self.request, _("The selected tax rule can not be deleted."))
+        else:
+            messages.success(self.request, _("The selected tax rule has been deleted."))
+        return redirect(self.get_success_url())
 
 
 class ExhibitionProductCategoryMixin(EventPermissionRequiredMixin):

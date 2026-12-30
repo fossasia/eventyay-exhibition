@@ -1,0 +1,45 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n bootstrap3 presale_locale %}
+{% block title %}{% trans "Tax rules" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Tax rules" %}</h1>{% endblock %}
+{% block exhibitors_content %}
+    <form method="post" class="form-horizontal" id="exhibition-tax-settings">
+        {% csrf_token %}
+        {% bootstrap_form_errors settings_form %}
+        <fieldset>
+            <legend>{% trans "Price display" %}</legend>
+            {% bootstrap_field settings_form.display_net_prices layout="control" %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Tax rates" %}</legend>
+            {% if not taxrules %}
+                <div class="empty-collection">
+                    <p>{% trans "You haven't created any tax rules yet." %}</p>
+                    <a href="{% url 'plugins:exhibition:settings.tax.add' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-primary btn-lg"><i class="fa fa-plus" aria-hidden="true"></i> {% trans "Create a new tax rule" %}</a>
+                </div>
+            {% else %}
+                <p><a href="{% url 'plugins:exhibition:settings.tax.add' organizer=request.event.organizer.slug event=request.event.slug %}" class="btn btn-default"><i class="fa fa-plus" aria-hidden="true"></i> {% trans "Create a new tax rule" %}</a></p>
+                <div class="table-responsive">
+                    <table class="table table-hover table-quotas">
+                        <thead><tr><th>{% trans "Name" %}</th><th>{% trans "Rate" %}</th><th class="action-col-2"></th></tr></thead>
+                        <tbody>
+                        {% for tr in taxrules %}
+                            <tr>
+                                <td><strong><a href="{% url 'plugins:exhibition:settings.tax.edit' organizer=request.event.organizer.slug event=request.event.slug pk=tr.pk %}">{{ tr.name|event_localize }}</a></strong></td>
+                                <td>{{ tr.rate }} %</td>
+                                <td class="text-right flip">
+                                    <a href="{% url 'plugins:exhibition:settings.tax.edit' organizer=request.event.organizer.slug event=request.event.slug pk=tr.pk %}" class="btn btn-default btn-sm" aria-label="{% trans 'Edit' %}"><i class="fa fa-edit" aria-hidden="true"></i></a>
+                                    <a href="{% url 'plugins:exhibition:settings.tax.delete' organizer=request.event.organizer.slug event=request.event.slug pk=tr.pk %}" class="btn btn-delete btn-danger btn-sm" aria-label="{% trans 'Delete' %}"><i class="fa fa-trash" aria-hidden="true"></i></a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </fieldset>
+        <div class="form-group submit-group">
+            <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
+        </div>
+    </form>
+{% endblock %}

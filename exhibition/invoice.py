@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.staticfiles import finders
 from django.http import HttpResponse
+from django.template.defaultfilters import floatformat
 from django.utils.formats import date_format
 from django.utils.timezone import localtime
 from django.utils.translation import gettext as _
@@ -96,7 +97,7 @@ def _items(order, styles):
         [
             Paragraph(escape(_("Product")), styles["label"]),
             Paragraph(escape(_("Exhibition booth")), styles["label"]),
-            Paragraph(escape(_("Price")), styles["label_right"]),
+            Paragraph(escape(_("Gross price") if order.tax_breakdown else _("Price")), styles["label_right"]),
         ]
     ]
     for position in order.positions.all():
@@ -107,6 +108,22 @@ def _items(order, styles):
                 Paragraph(escape(money_filter(position.price, order.currency)), styles["right"]),
             ]
         )
+    if order.tax_breakdown:
+        rows.append(
+            [
+                Paragraph(escape(_("Net total")), styles["label"]),
+                "",
+                Paragraph(escape(money_filter(order.net_total, order.currency)), styles["right"]),
+            ]
+        )
+        for tax in order.tax_breakdown:
+            rows.append(
+                [
+                    Paragraph(escape(f"{tax['name']} ({floatformat(tax['rate'], -2)}%)"), styles["body"]),
+                    "",
+                    Paragraph(escape(money_filter(tax["amount"], order.currency)), styles["right"]),
+                ]
+            )
     rows.append(
         [
             Paragraph(escape(_("Total")), styles["label"]),

@@ -87,6 +87,7 @@ from .models import (
     ExhibitionRequestExtraLink,
     ExhibitionRequestSocialLink,
     ExhibitionRequestState,
+    ExhibitionTaxRule,
     ExhibitionWaitingListEntry,
     ExhibitorExtraLink,
     ExhibitorGroup,
@@ -3029,6 +3030,18 @@ def clean_free_price_bounds(cleaned_data, form=None):
         raise ValidationError(errors)
 
 
+class ExhibitionTaxRuleForm(I18nModelForm):
+    class Meta:
+        model = ExhibitionTaxRule
+        fields = ["name", "rate", "price_includes_tax"]
+
+
+class ExhibitionTaxSettingsForm(forms.ModelForm):
+    class Meta:
+        model = ExhibitorSettings
+        fields = ["display_net_prices"]
+
+
 class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
 
@@ -3051,6 +3064,7 @@ class ExhibitionProductForm(I18nModelForm):
             "purpose",
             "includes_booth",
             "price",
+            "tax_rule",
             "free_price",
             "free_price_min",
             "free_price_max",
@@ -3085,6 +3099,8 @@ class ExhibitionProductForm(I18nModelForm):
         change_decimal_field(self.fields["free_price_min"], currency)
         change_decimal_field(self.fields["free_price_max"], currency)
         change_decimal_field(self.fields["original_price"], currency)
+        self.fields["tax_rule"].queryset = self.event.exhibition_tax_rules.all()
+        self.fields["tax_rule"].empty_label = _("No taxation")
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
 
@@ -3232,21 +3248,31 @@ class ExhibitionOrderProductsForm(forms.Form):
             ExhibitionProduct.objects.filter(event=event)
             .annotate(_has_active_variation=Exists(has_active_variation))
             .filter(_has_active_variation=False)
+            .select_related("tax_rule")
             .in_sales_order()
         )
+
         currency = get_exhibition_currency(event)
+
+        def price_label(product, price):
+            amount = money_filter(price, currency)
+            tax_label = product.shop_tax_label
+            return f"{amount} {tax_label}" if tax_label else amount
+
         self.variations = list(
             ExhibitionProductVariation.objects.filter(product__event=event, active=True)
-            .select_related("product")
+            .select_related("product__tax_rule")
             .order_by("product__position", "product_id", "position", "id")
         )
         for product in self.products:
+            product.event = event
             self.fields[self.quantity_field_name(product)] = self.quantity_field(
-                f"{product} ({money_filter(product.price, currency)})", product
+                f"{product} ({price_label(product, product.shop_price)})", product
             )
         for variation in self.variations:
+            variation.product.event = event
             self.fields[self.variation_quantity_field_name(variation)] = self.quantity_field(
-                f"{variation.product} – {variation} ({money_filter(variation.display_price, currency)})",
+                f"{variation.product} – {variation} ({price_label(variation.product, variation.shop_price)})",
                 variation.product,
             )
 
@@ -3334,7 +3360,8 @@ class ExhibitionOrderPricesForm(forms.Form):
                     max_digits=13,
                     decimal_places=2,
                     required=False,
-                    initial=variation.display_price if variation else product.price,
+                    initial=product.price_in_basis(variation.display_price if variation else product.price, "gross"),
+                    help_text=_("New price (gross)") if product.tax_rule_id else "",
                 )
                 change_decimal_field(self.fields[key], self.current_currency)
 

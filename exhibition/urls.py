@@ -89,6 +89,10 @@ from .views import (
     ExhibitionQuotaDeleteView,
     ExhibitionQuotaEditView,
     ExhibitionQuotaListView,
+    ExhibitionTaxRuleCreateView,
+    ExhibitionTaxRuleDeleteView,
+    ExhibitionTaxRuleEditView,
+    ExhibitionTaxRuleListView,
     ExhibitorCopyKeyView,
     ExhibitorCreateView,
     ExhibitorDeleteView,
@@ -266,6 +270,26 @@ urlpatterns = [
         "<str:organizer>/<str:event>/exhibition/<int:pk>/",
         PublicExhibitorDetailView.as_view(),
         name="public_detail",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/tax",
+        ExhibitionTaxRuleListView.as_view(),
+        name="settings.tax",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/tax/add",
+        ExhibitionTaxRuleCreateView.as_view(),
+        name="settings.tax.add",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/tax/<int:pk>",
+        ExhibitionTaxRuleEditView.as_view(),
+        name="settings.tax.edit",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/tax/<int:pk>/delete",
+        ExhibitionTaxRuleDeleteView.as_view(),
+        name="settings.tax.delete",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings",

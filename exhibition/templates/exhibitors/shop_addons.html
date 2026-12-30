@@ -82,10 +82,11 @@
                                                         {% else %}
                                                             {% if prod.display_original_price %}
                                                                 <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
-                                                                <ins>{{ prod.price|money:exhibition_currency }}</ins>
+                                                                <ins>{{ prod.shop_price|money:exhibition_currency }}</ins>
                                                             {% else %}
-                                                                <strong>{{ prod.price|money:exhibition_currency }}</strong>
+                                                                <strong>{{ prod.shop_price|money:exhibition_currency }}</strong>
                                                             {% endif %}
+                                                            {% if prod.shop_tax_label %}<small>{{ prod.shop_tax_label }}</small>{% endif %}
                                                         {% endif %}
                                                     </span>
                                                 </label>
@@ -116,11 +117,14 @@
                                                                 <span class="label label-danger">{% trans "Sold out" %}</span>
                                                             {% elif cat_group.rule.price_included %}
                                                                 <span class="text-success font-weight-bold">{% trans "Free" %}</span>
-                                                            {% elif prod.display_original_price %}
-                                                                <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
-                                                                <ins>{{ prod.price|money:exhibition_currency }}</ins>
                                                             {% else %}
-                                                                {{ prod.price|money:exhibition_currency }}
+                                                                {% if prod.display_original_price %}
+                                                                    <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
+                                                                    <ins>{{ prod.shop_price|money:exhibition_currency }}</ins>
+                                                                {% else %}
+                                                                    {{ prod.shop_price|money:exhibition_currency }}
+                                                                {% endif %}
+                                                                {% if prod.shop_tax_label %}<small>{{ prod.shop_tax_label }}</small>{% endif %}
                                                             {% endif %}
                                                         </td>
                                                         <td class="text-right">

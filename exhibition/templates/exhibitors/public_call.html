@@ -84,6 +84,7 @@
             {% if products_by_category %}
             <form method="post" action="{% url 'plugins:exhibition:shop' organizer=request.event.organizer.slug event=request.event.slug %}">
                 {% csrf_token %}
+                <input type="hidden" name="price_basis" value="{{ price_basis }}">
                 <fieldset{% if not sale_open %} disabled{% endif %}>
                     {% include "exhibitors/_shop_product_list.html" %}
                 </fieldset>
