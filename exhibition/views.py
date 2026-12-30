@@ -1,6 +1,5 @@
 import json
 import logging
-import time
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -13,7 +12,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q
 from django.db.models.deletion import RestrictedError
 from django.forms.models import inlineformset_factory
@@ -1945,12 +1944,6 @@ def _is_booth_number_unique_violation(exc):
     return "exhibition_event_booth_number_uniq" in str(exc)
 
 
-def _is_deadlock_error(exc):
-    """Return True only for PostgreSQL deadlock detected (SQLSTATE 40P01)."""
-    cause = getattr(exc, "__cause__", None)
-    return getattr(cause, "sqlstate", None) == "40P01" or getattr(cause, "pgcode", None) == "40P01"
-
-
 class RequestDetailView(EventPermissionRequiredMixin, UpdateView):
     model = ExhibitionRequest
     permission = ("can_change_event_settings", "can_change_exhibition_proposals", "is_exhibition_reviewer")
@@ -2095,20 +2088,18 @@ class RequestActionView(EventPermissionRequiredMixin, View):
     permission = ("can_change_event_settings", "can_change_exhibition_proposals")
     valid_actions = set(REQUEST_REVIEW_ACTIONS)
 
-    MAX_DEADLOCK_RETRIES = 3
-
     def get_requests(self, request, select_all, codes):
         """Every request matching the active filters when selecting across pages, else the checked rows."""
         queryset = ExhibitionRequest.objects.filter(event=request.event).select_related("approved_exhibitor")
         if not select_all:
-            return queryset.filter(code__in=codes).order_by("booth_number", "pk")
+            return queryset.filter(code__in=codes)
         filter_form = RequestFilterForm(
             data=request.POST,
             hide_emails=should_hide_applicant_emails(request.user, request.event, request=request),
         )
         if filter_form.is_valid():
             queryset = filter_form.filter_qs(queryset)
-        return queryset.order_by("booth_number", "pk")
+        return queryset
 
     def post(self, request, *args, **kwargs):
         action = request.POST.get("action")
@@ -2117,37 +2108,30 @@ class RequestActionView(EventPermissionRequiredMixin, View):
         if action not in self.valid_actions or not (codes or select_all):
             return self.respond(request, False, _("No valid action was selected."), [], 0)
 
-        for attempt in range(self.MAX_DEADLOCK_RETRIES):
-            exhibition_requests = self.get_requests(request, select_all, codes)
-            results = []
-            changed = 0
-            skipped = 0
-            try:
-                with transaction.atomic():
-                    for exhibition_request in exhibition_requests:
-                        if not exhibition_request.can_apply_action(action):
-                            skipped += 1
-                            continue
-                        if not self.apply_action(exhibition_request, action):
-                            skipped += 1
-                            continue
-                        changed += 1
-                        if select_all:
-                            continue
-                        results.append(
-                            {
-                                "code": exhibition_request.code,
-                                "state": exhibition_request.state,
-                                "state_display": exhibition_request.get_state_display(),
-                                "actions": exhibition_request.available_review_actions(),
-                                "bulk_actions": exhibition_request.available_bulk_actions(),
-                            }
-                        )
-                break
-            except OperationalError as exc:
-                if not _is_deadlock_error(exc) or attempt == self.MAX_DEADLOCK_RETRIES - 1:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
+        exhibition_requests = self.get_requests(request, select_all, codes)
+        results = []
+        changed = 0
+        skipped = 0
+        with transaction.atomic():
+            for exhibition_request in exhibition_requests:
+                if not exhibition_request.can_apply_action(action):
+                    skipped += 1
+                    continue
+                if not self.apply_action(exhibition_request, action):
+                    skipped += 1
+                    continue
+                changed += 1
+                if select_all:
+                    continue
+                results.append(
+                    {
+                        "code": exhibition_request.code,
+                        "state": exhibition_request.state,
+                        "state_display": exhibition_request.get_state_display(),
+                        "actions": exhibition_request.available_review_actions(),
+                        "bulk_actions": exhibition_request.available_bulk_actions(),
+                    }
+                )
 
         return self.respond(
             request,
