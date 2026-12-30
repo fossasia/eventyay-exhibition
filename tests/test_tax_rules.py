@@ -821,11 +821,14 @@ def test_checkout_summary_reuses_taxed_prices_and_currency(event, display_net):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(("locale", "formatted_rate"), [("en", "19.5%"), ("de", "19,5%")])
-def test_tax_rate_in_email_and_invoice_uses_recipient_locale(event, locale, formatted_rate):
+@pytest.mark.parametrize(
+    ("locale", "rate", "formatted_rate"),
+    [("en", "19.50", "19.50%"), ("de", "19.50", "19,50%"), ("en", "20.00", "20%"), ("de", "20.00", "20%")],
+)
+def test_tax_rate_in_email_and_invoice_uses_recipient_locale(event, locale, rate, formatted_rate):
     with scopes_disabled():
         enable_plugin(event)
-        item = product(event, rule(event, includes_tax=False, rate="19.50"))
+        item = product(event, rule(event, includes_tax=False, rate=rate))
         order = place_exhibition_order(event, [item], payment_provider="manual", **CUSTOMER)
         with override(locale):
             assert formatted_rate in order_product_list(order)
