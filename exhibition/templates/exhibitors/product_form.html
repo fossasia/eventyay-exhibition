@@ -10,6 +10,9 @@
     <link rel="stylesheet" href="{% static 'vendored/cropperjs/cropper.min.css' %}">
     <link rel="stylesheet" href="{% static 'eventyay-common/css/settings.css' %}">
     <script defer src="{% static 'exhibition/js/exhibition-products.js' %}"></script>
+    {% if form.quota_option %}
+        <script defer src="{% static 'exhibition/js/product-quota-options.js' %}"></script>
+    {% endif %}
 {% endblock %}
 
 {% block title %}{{ request.event.name }} - {% if object %}{{ object }}{% else %}{% trans "Create a new product" %}{% endif %}{% endblock %}
@@ -56,6 +59,21 @@
                         {% bootstrap_field form.max_per_order layout="control" %}
                         {% bootstrap_field form.allow_waitinglist layout="control" %}
                     </fieldset>
+                    {% if form.quota_option %}
+                        <fieldset>
+                            <legend>{% trans "Quota settings" %}</legend>
+                            <p>{% trans "A quota set here applies to the entire product, including all its variations. You can manage individual variation quotas later under Products → Quotas." %}</p>
+                            {% bootstrap_field form.quota_option layout="control" %}
+                            <div data-exhibition-existing-quota data-display-dependency="input[name=quota_option][value=existing]">
+                                {% bootstrap_field form.quota_add_existing layout="control" %}
+                            </div>
+                            <div data-exhibition-new-quota data-display-dependency="input[name=quota_option][value=new]">
+                                {% bootstrap_field form.quota_add_new_name layout="control" %}
+                                {% bootstrap_field form.quota_add_new_size layout="control" %}
+                                {% bootstrap_field form.quota_add_new_booth_capacity layout="control" %}
+                            </div>
+                        </fieldset>
+                    {% endif %}
                     <fieldset>
                         <legend>{% trans "Variations" %}</legend>
                         <p>

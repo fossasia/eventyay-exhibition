@@ -12,11 +12,16 @@ from eventyay.base.models.auth import User
 from exhibition.forms import ExhibitionProductForm
 from exhibition.models import (
     LOG_PRODUCT_ADDED,
+    LOG_QUOTA_ADDED,
+    LOG_QUOTA_CHANGED,
     ExhibitionCurrency,
     ExhibitionProduct,
     ExhibitionProductCategory,
     ExhibitionProductPurpose,
+    ExhibitionQuota,
+    ExhibitionQuotaExceeded,
 )
+from exhibition.orders import place_exhibition_order
 
 
 def _product(event, name="Gold Sponsor", **kwargs):
@@ -454,3 +459,206 @@ def test_api_is_read_only(event):
     assert client.delete(_api_url(event, id=product.pk)).status_code == 405
     with scopes_disabled():
         assert ExhibitionProduct.objects.filter(pk=product.pk).exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_with_new_quota_and_variations(event):
+    client = _organizer_client(event)
+    data = _form_data(
+        purpose="exhibition",
+        includes_booth=None,  # Exhibitions always have booths, including without the disabled checkbox.
+        quota_option="new",
+        quota_add_new_name="Hall capacity",
+        quota_add_new_size="1",
+        quota_add_new_booth_capacity="on",
+        **{
+            "variations-TOTAL_FORMS": "2",
+            "variations-INITIAL_FORMS": "0",
+            "variations-0-value_0": "Small",
+            "variations-0-active": "on",
+            "variations-0-ORDER": "0",
+            "variations-1-value_0": "Large",
+            "variations-1-active": "on",
+            "variations-1-ORDER": "1",
+        },
+    )
+    response = client.post(_url(event, "products.add"), data)
+    assert response.status_code == 302
+    with scopes_disabled():
+        event.settings.set("payment_manual__enabled", True)
+        product = ExhibitionProduct.objects.get(event=event)
+        quota = ExhibitionQuota.objects.get(event=event)
+        assert quota.name == "Hall capacity"
+        assert quota.size == 1
+        assert quota.booth_capacity
+        assert list(quota.products.all()) == [product]
+        assert not quota.variations.exists()
+        variations = list(product.variations.order_by("position"))
+        assert len(variations) == 2
+        assert all(quota.matches_item(product, variation) for variation in variations)
+        assert LogEntry.objects.filter(action_type=LOG_QUOTA_ADDED, object_id=quota.pk).exists()
+        place_exhibition_order(
+            event,
+            [product],
+            variations=[variations[0]],
+            name="Buyer",
+            email="buyer@example.com",
+            payment_provider="manual",
+        )
+        with pytest.raises(ExhibitionQuotaExceeded):
+            place_exhibition_order(
+                event,
+                [product],
+                variations=[variations[1]],
+                name="Buyer",
+                email="buyer@example.com",
+                payment_provider="manual",
+            )
+        assert quota.count_used() == 1
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_adds_to_existing_shared_quota(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        old_product = _product(event)
+        quota = ExhibitionQuota.objects.create(event=event, name="Shared quota", size=3)
+        quota.products.add(old_product)
+        foreign_quota = ExhibitionQuota.objects.create(event=_other_event(event), name="Foreign quota", size=3)
+
+    page = client.get(_url(event, "products.add"))
+    assert page.status_code == 200
+    assert b"Quota settings" in page.content
+    assert b"product-quota-options.js" in page.content
+    assert b'data-display-dependency="input[name=quota_option][value=existing]"' in page.content
+    assert b'data-display-dependency="input[name=quota_option][value=new]"' in page.content
+    assert b"Shared quota" in page.content
+    assert b"Foreign quota" not in page.content
+    response = client.post(
+        _url(event, "products.add"),
+        _form_data(name_0="New product", quota_option="existing", quota_add_existing=quota.pk),
+    )
+    assert response.status_code == 302
+    with scopes_disabled():
+        new_product = ExhibitionProduct.objects.exclude(pk=old_product.pk).get(event=event)
+        assert set(quota.products.all()) == {old_product, new_product}
+        assert ExhibitionQuota.objects.filter(event=event).count() == 1
+        assert not foreign_quota.products.exists()
+        assert LogEntry.objects.filter(action_type=LOG_QUOTA_CHANGED, object_id=quota.pk).exists()
+        edit_page = client.get(_url(event, "products.edit", pk=new_product.pk))
+        assert b'id="id_quota_option_0"' not in edit_page.content
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"quota_option": "new", "quota_add_new_name": "", "quota_add_new_size": "3"},
+        {"quota_option": "new", "quota_add_new_name": "Capacity", "quota_add_new_size": "-1"},
+        {"quota_option": "new", "quota_add_new_name": "Capacity", "quota_add_new_size": "2147483648"},
+        {"quota_option": "new", "quota_add_new_name": "Capacity", "quota_add_new_booth_capacity": "on"},
+        {"quota_option": "existing"},
+        {"quota_option": "new", "quota_add_new_name": "Valid quota", "price": "-1"},
+        {
+            "quota_option": "new",
+            "quota_add_new_name": "Valid quota",
+            "variations-TOTAL_FORMS": "1",
+            "variations-INITIAL_FORMS": "0",
+            "variations-0-active": "on",
+            "variations-0-value_0": "",
+            "variations-0-price": "-5",
+            "variations-0-ORDER": "1",
+        },
+    ],
+)
+def test_create_product_invalid_quota_or_product_leaves_no_rows(event, changes):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        existing = ExhibitionQuota.objects.create(event=event, name="Existing", size=2)
+    response = client.post(_url(event, "products.add"), _form_data(includes_booth=None, **changes))
+    assert response.status_code == 200
+    with scopes_disabled():
+        assert not ExhibitionProduct.objects.filter(event=event).exists()
+        assert list(ExhibitionQuota.objects.filter(event=event)) == [existing]
+        assert not existing.products.exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_rejects_foreign_and_incompatible_booth_quota(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        foreign_quota = ExhibitionQuota.objects.create(event=_other_event(event), name="Foreign quota")
+        booth_quota = ExhibitionQuota.objects.create(event=event, name="Booth quota", booth_capacity=True)
+    for quota in (foreign_quota, booth_quota):
+        response = client.post(
+            _url(event, "products.add"),
+            _form_data(includes_booth=None, quota_option="existing", quota_add_existing=quota.pk),
+        )
+        assert response.status_code == 200
+    with scopes_disabled():
+        assert not ExhibitionProduct.objects.filter(event=event).exists()
+        assert not foreign_quota.products.exists()
+        assert not booth_quota.products.exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_with_no_quota_or_unlimited_quota(event):
+    client = _organizer_client(event)
+    response = client.post(
+        _url(event, "products.add"),
+        _form_data(quota_option="none", quota_add_new_name="Ignored", quota_add_new_size="10"),
+    )
+    assert response.status_code == 302
+    with scopes_disabled():
+        assert not ExhibitionQuota.objects.filter(event=event).exists()
+    response = client.post(
+        _url(event, "products.add"),
+        _form_data(quota_option="new", quota_add_new_name="Unlimited"),
+    )
+    assert response.status_code == 302
+    with scopes_disabled():
+        quota = ExhibitionQuota.objects.get(event=event)
+        assert quota.size is None
+        assert quota.products.count() == 1
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_with_quota_requires_settings_permission(event):
+    client = _organizer_client(event, can_view_orders=True)
+    response = client.post(
+        _url(event, "products.add"),
+        _form_data(quota_option="new", quota_add_new_name="Unauthorized"),
+    )
+    assert response.status_code in (302, 403, 404)
+    with scopes_disabled():
+        assert not ExhibitionProduct.objects.filter(event=event).exists()
+        assert not ExhibitionQuota.objects.filter(event=event).exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_create_product_rolls_back_quota_and_product_on_save_error(event, monkeypatch):
+    from exhibition.views import ExhibitionProductCreateView
+
+    client = _organizer_client(event)
+    original = ExhibitionProductCreateView.save_quota
+
+    def broken_save(view, form, existing_quota):
+        original(view, form, existing_quota)
+        raise RuntimeError("Test rollback")
+
+    monkeypatch.setattr(ExhibitionProductCreateView, "save_quota", broken_save)
+    with pytest.raises(RuntimeError, match="Test rollback"):
+        client.post(
+            _url(event, "products.add"),
+            _form_data(quota_option="new", quota_add_new_name="Rolled back", quota_add_new_size="3"),
+        )
+    with scopes_disabled():
+        assert not ExhibitionProduct.objects.filter(event=event).exists()
+        assert not ExhibitionQuota.objects.filter(event=event).exists()

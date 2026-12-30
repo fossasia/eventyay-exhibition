@@ -61,6 +61,7 @@ from .forms import (
     ExhibitionProductAddOnForm,
     ExhibitionProductAddOnsFormSet,
     ExhibitionProductCategoryForm,
+    ExhibitionProductCreateForm,
     ExhibitionProductForm,
     ExhibitionProductVariationForm,
     ExhibitionProductVariationsFormSet,
@@ -2402,6 +2403,27 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
 
 
 class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
+    form_class = ExhibitionProductCreateForm
+
+    def save_quota(self, form, existing_quota):
+        option = form.cleaned_data.get("quota_option")
+        if option == form.NEW_QUOTA:
+            quota = ExhibitionQuota.objects.create(
+                event=self.request.event,
+                name=form.cleaned_data["quota_add_new_name"],
+                size=form.cleaned_data["quota_add_new_size"],
+                booth_capacity=form.cleaned_data["quota_add_new_booth_capacity"],
+            )
+            quota.products.add(self.object)
+            quota.log_action(
+                LOG_QUOTA_ADDED,
+                data={"name": quota.name, "size": quota.size, "products": [self.object.pk]},
+                user=self.request.user,
+            )
+        elif option == form.EXISTING_QUOTA:
+            existing_quota.products.add(self.object)
+            existing_quota.log_action(LOG_QUOTA_CHANGED, data={"product_added": self.object.pk}, user=self.request.user)
+
     @transaction.atomic
     def post(self, request, *args, **kwargs):
         # Serialize product/inline variation validation and writes with currency changes.
@@ -2416,12 +2438,21 @@ class ExhibitionProductCreateView(ExhibitionProductFormMixin, CreateView):
         form.instance.event = self.request.event
         blocked = False
         with self.product_save_transaction(form):
-            if not self._lock_and_check_addon_variations(form):
+            existing_quota = None
+            if form.cleaned_data.get("quota_option") == form.EXISTING_QUOTA:
+                existing_quota = (
+                    ExhibitionQuota.objects.select_for_update()
+                    .filter(event=self.request.event, pk=form.cleaned_data["quota_add_existing"].pk)
+                    .first()
+                )
+                blocked = not form.validate_existing_quota(existing_quota)
+            if not blocked and not self._lock_and_check_addon_variations(form):
                 blocked = True
-            else:
+            if not blocked:
                 response = super().form_valid(form)
                 self.save_variations()
                 self.save_addons()
+                self.save_quota(form, existing_quota)
                 self.object.log_action(
                     LOG_PRODUCT_ADDED,
                     data={"name": self.object.localized_name},

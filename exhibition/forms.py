@@ -3179,6 +3179,91 @@ class ExhibitionProductForm(I18nModelForm):
         return cleaned_data
 
 
+class ExhibitionQuotaSelect(forms.Select):
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex, attrs)
+        if value and value.instance.booth_capacity:
+            option["attrs"]["data-booth-capacity"] = "true"
+        return option
+
+
+class ExhibitionProductCreateForm(ExhibitionProductForm):
+    NO_QUOTA = "none"
+    EXISTING_QUOTA = "existing"
+    NEW_QUOTA = "new"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        quotas = ExhibitionQuota.objects.filter(event=self.event)
+        choices = [(self.NO_QUOTA, _("Do not add to a quota now"))]
+        if quotas.exists():
+            choices.append((self.EXISTING_QUOTA, _("Add product to an existing quota")))
+        choices.append((self.NEW_QUOTA, _("Create a new quota for this product")))
+        self.fields["quota_option"] = forms.ChoiceField(
+            label=_("Quota options"),
+            widget=forms.RadioSelect,
+            choices=choices,
+            initial=self.NO_QUOTA,
+            required=False,
+        )
+        self.fields["quota_add_existing"] = forms.ModelChoiceField(
+            label=_("Add to existing quota"),
+            queryset=quotas,
+            widget=ExhibitionQuotaSelect,
+            required=False,
+        )
+        self.fields["quota_add_new_name"] = forms.CharField(
+            label=_("Name"),
+            max_length=200,
+            required=False,
+            widget=forms.TextInput(attrs={"placeholder": _("New quota name")}),
+        )
+        self.fields["quota_add_new_size"] = forms.IntegerField(
+            label=_("Total capacity"),
+            min_value=0,
+            max_value=2147483647,
+            help_text=_("Leave empty for an unlimited number of sales."),
+            required=False,
+        )
+        self.fields["quota_add_new_booth_capacity"] = forms.BooleanField(
+            label=_("Booth capacity"),
+            help_text=_("Only products including an exhibition booth can use a booth capacity quota."),
+            required=False,
+        )
+
+    def includes_booth_for_quota(self):
+        return self.cleaned_data.get("purpose") == ExhibitionProductPurpose.EXHIBITION or self.cleaned_data.get(
+            "includes_booth"
+        )
+
+    def validate_existing_quota(self, quota):
+        """Repeat this check after locking the existing quota, before saving the product."""
+        if quota is None:
+            self.add_error("quota_add_existing", _("Please select an existing quota."))
+            return False
+        if quota.booth_capacity and not self.includes_booth_for_quota():
+            self.add_error(
+                "quota_add_existing", _("A booth capacity quota can only hold products that include a booth.")
+            )
+            return False
+        return True
+
+    def clean(self):
+        cleaned_data = super().clean()
+        option = cleaned_data.get("quota_option")
+        if option == self.EXISTING_QUOTA:
+            self.validate_existing_quota(cleaned_data.get("quota_add_existing"))
+        elif option == self.NEW_QUOTA:
+            if not cleaned_data.get("quota_add_new_name"):
+                self.add_error("quota_add_new_name", _("Quota name is required."))
+            if cleaned_data.get("quota_add_new_booth_capacity") and not self.includes_booth_for_quota():
+                self.add_error(
+                    "quota_add_new_booth_capacity",
+                    _("A booth capacity quota can only hold products that include a booth."),
+                )
+        return cleaned_data
+
+
 class ExhibitionWaitingListForm(forms.ModelForm):
     class Meta:
         model = ExhibitionWaitingListEntry
