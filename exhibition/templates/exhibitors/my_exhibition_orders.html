@@ -51,7 +51,7 @@
                                 <td class="event-name-col" data-label="{% translate 'Order' %}"><a href="{{ detail_url }}">{{ order.code }}</a></td>
                                 <td data-label="{% translate 'Event' %}">{{ order.event.name }}</td>
                                 <td data-label="{% translate 'Packages' %}">
-                                    {% for position in order.positions.all %}
+                                    {% for position in order.history_positions %}
                                         <div{% if position.is_addon %} class="text-muted"{% endif %}>
                                             {% if position.is_addon %}<span class="label label-info">{% translate "Add-on" %}</span>{% endif %}
                                             {{ position.name }}

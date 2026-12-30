@@ -122,6 +122,8 @@ class MyExhibitionOrdersView(LoginRequiredMixin, PaginationMixin, ListView):
         context = super().get_context_data(**kwargs)
         context["filter_form"] = self.filter_form
         context["has_active_filters"] = bool(self.request.GET.get("event"))
+        for order in context["orders"]:
+            order.history_positions = order.nested_positions(order.positions.all())
         return context
 
 

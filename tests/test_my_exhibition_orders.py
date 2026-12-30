@@ -248,3 +248,24 @@ def test_empty_state_and_navigation_without_orders(event):
     assert "personal-empty-state" in html
     request = _nav_request("plugins:exhibition:my_exhibition_purchases", user)
     assert exhibition_orders_nav_global(None, request=request) == []
+
+
+def test_addons_are_displayed_beside_their_parent_without_extra_queries(event, django_assert_num_queries):
+    with scopes_disabled():
+        owner = _user("owner@example.invalid")
+        order = _order(event, owner)
+        first = ExhibitionProduct.objects.create(event=event, name="Booth A", price=Decimal("10"))
+        second = ExhibitionProduct.objects.create(event=event, name="Booth B", price=Decimal("10"))
+        screen = ExhibitionProduct.objects.create(event=event, name="Screen for Booth A", price=Decimal("2"))
+        first_pos = ExhibitionOrderPosition.for_product(order, first)
+        first_pos.save()
+        ExhibitionOrderPosition.for_product(order, second).save()
+        ExhibitionOrderPosition.for_product(order, screen, addon_to=first_pos).save()
+        # Match the dashboard prefetch and ensure nesting consumes the cached queryset.
+        prefetched = ExhibitionOrder.objects.prefetch_related("positions").get(pk=order.pk)
+        with django_assert_num_queries(0):
+            positions = prefetched.nested_positions(prefetched.positions.all())
+        assert [str(position.name) for position in positions] == ["Booth A", "Screen for Booth A", "Booth B"]
+
+    html = _client(owner).get(_url()).content.decode()
+    assert html.index("Booth A") < html.index("Screen for Booth A") < html.index("Booth B")

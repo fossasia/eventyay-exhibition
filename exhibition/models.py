@@ -2298,14 +2298,16 @@ class ExhibitionOrder(LoggedModel):
             self.currency = self.currency or get_exhibition_currency(self.event, initialize=True)
         return super().save(*args, **kwargs)
 
-    def nested_positions(self):
+    def nested_positions(self, positions=None):
         """Base positions with each add-on listed immediately under its parent.
 
         Insertion order from two-pass ``bulk_create`` puts every base position
         before every add-on, so id-ordered querysets do not nest. Views that
-        render an order should use this list instead.
+        render an order should use this list instead. Callers that have already
+        prefetched positions can pass them explicitly to avoid additional queries.
         """
-        positions = list(self.positions.select_related("product").all())
+        if positions is None:
+            positions = self.positions.select_related("product").all()
         addons_by_base = defaultdict(list)
         bases = []
         for position in positions:
