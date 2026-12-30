@@ -531,6 +531,14 @@ def test_row_actions_return_to_the_list_page_they_came_from(event, action):
 
     assert response.url == came_from
     assert client.get(response.url).status_code == 200
+    with scopes_disabled():
+        remaining = ExhibitionWaitingListEntry.objects.filter(pk=entry.pk).first()
+    if action == "send":
+        assert remaining.invite_code
+    elif action == "move_top":
+        assert remaining.priority == 1
+    else:
+        assert remaining is None
 
 
 @pytest.mark.django_db
