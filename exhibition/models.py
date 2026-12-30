@@ -2698,6 +2698,17 @@ class ExhibitionInvoiceSettings(models.Model):
     additional_text = models.TextField(blank=True, default="", verbose_name=_("Additional text"))
     footer_text = models.TextField(blank=True, default="", verbose_name=_("Footer text"))
 
+    def save(self, *args, **kwargs):
+        # Issuance advances this counter under a row lock. Saving a settings
+        # instance loaded earlier must not write its stale counter back.
+        if not self._state.adding and not kwargs.get("force_insert") and kwargs.get("update_fields") is None:
+            kwargs["update_fields"] = [
+                field.attname
+                for field in self._meta.concrete_fields
+                if not field.primary_key and field.name != "next_number" and field.attname in self.__dict__
+            ]
+        return super().save(*args, **kwargs)
+
     def __str__(self):
         return str(self.event)
 

@@ -550,8 +550,8 @@ def order_invoice_url(exhibition_order):
     return urljoin(django_settings.SITE_URL, path)
 
 
-def order_invoice_notice(order):
-    url = order_invoice_url(order)
+def order_invoice_notice(exhibition_order):
+    url = order_invoice_url(exhibition_order)
     return gettext("You can download your invoice here: %(url)s") % {"url": url} if url else ""
 
 
