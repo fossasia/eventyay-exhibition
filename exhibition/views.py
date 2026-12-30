@@ -1576,7 +1576,7 @@ class ExhibitorLinkFormsetMixin:
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs["event"] = self.request.event
+        kwargs["event"] = self.exhibition_event
         return kwargs
 
     @property

@@ -1,5 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.utils import timezone
@@ -642,7 +643,20 @@ def test_exhibitor_create_view_restores_empty_files_and_cleans_up_on_booth_confl
 
         ExhibitorInfo.objects.create(event=event, name="Winner", is_exhibitor=True, booth_number="B-202")
 
-        response = view.form_valid(form)
+        uploaded_names = {}
+        original_restore = view._restore_files_after_conflict
+
+        def capture_and_restore(target_form, persisted_files):
+            for field_name in ("logo", "banner"):
+                name = getattr(getattr(target_form.instance, field_name, None), "name", None)
+                assert name
+                assert name.endswith(".webp")
+                assert default_storage.exists(name)
+                uploaded_names[field_name] = name
+            return original_restore(target_form, persisted_files)
+
+        with patch.object(view, "_restore_files_after_conflict", side_effect=capture_and_restore):
+            response = view.form_valid(form)
 
         assert response.status_code == 200
         assert "booth_number" in form.errors
@@ -652,8 +666,9 @@ def test_exhibitor_create_view_restores_empty_files_and_cleans_up_on_booth_confl
         assert not form.instance.banner
         assert form.data["name_0"] == "Upload Conflict Create"
         assert form["booth_number"].value() == "B-202"
-        assert not default_storage.exists("exhibitors/logos/upload-conflict-create/logo.png")
-        assert not default_storage.exists("exhibitors/banners/upload-conflict-create/banner.png")
+        assert set(uploaded_names) == {"logo", "banner"}
+        assert not default_storage.exists(uploaded_names["logo"])
+        assert not default_storage.exists(uploaded_names["banner"])
 
 
 @pytest.mark.django_db
