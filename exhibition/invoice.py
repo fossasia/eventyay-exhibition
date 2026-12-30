@@ -140,7 +140,10 @@ def _bill_to(order):
 
 
 def _borderless(rows, widths):
-    table = Table(rows, colWidths=widths)
+    # A buyer's billing address can exceed one page. Let ReportLab split
+    # paragraphs inside a single-row header table rather than moving the
+    # whole row to a new page and raising LayoutError.
+    table = Table(rows, colWidths=widths, splitInRow=1)
     table.setStyle(
         TableStyle(
             [

@@ -7,12 +7,13 @@
             <input type="search" class="form-control" data-invoice-field-search placeholder="{% trans 'Search fields…' %}" autocomplete="off">
         </label>
         <div class="invoice-field-picker__actions">
-            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="defaults">{% trans "Select defaults" %}</button>
-            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="all">{% trans "Select all" %}</button>
-            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="none">{% trans "Deselect all" %}</button>
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="defaults" data-global-label="{% trans 'Select defaults' %}" data-matching-label="{% trans 'Select matching defaults' %}">{% trans "Select defaults" %}</button>
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="all" data-global-label="{% trans 'Select all fields (including custom)' %}" data-matching-label="{% trans 'Select matching fields' %}">{% trans "Select all fields (including custom)" %}</button>
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="none" data-global-label="{% trans 'Deselect all' %}" data-matching-label="{% trans 'Deselect matching fields' %}">{% trans "Deselect all" %}</button>
         </div>
         <p class="invoice-field-picker__count" aria-live="polite" aria-atomic="true">
             {% trans "Selected fields:" %} <strong data-invoice-field-count>0</strong>
+            <span data-invoice-field-hidden-summary hidden>(<strong data-invoice-field-hidden-count>0</strong> {% trans "outside the current search" %})</span>
         </p>
     </div>
     {% for group in widget.registry_groups %}
@@ -32,5 +33,5 @@
         </fieldset>
     {% endfor %}
     <p class="invoice-field-picker__empty" data-invoice-field-empty hidden>{% trans "No fields match your search." %}</p>
-    <p class="invoice-field-picker__description">{% trans "Examples are synthetic. Uploaded files, link fields and known credential fields are excluded. Do not select fields containing confidential answers." %}</p>
+    <p class="invoice-field-picker__description">{% trans "Examples are synthetic. Uploaded files, link fields and known credential fields are excluded. Answers exceeding the display limit are omitted. Do not select fields containing confidential answers." %}</p>
 </div>

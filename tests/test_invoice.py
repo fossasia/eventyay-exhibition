@@ -529,3 +529,22 @@ def test_event_showcase_embeds_the_actual_stored_event_image(event, monkeypatch)
     )
     assert invoice_module._stored_event_banner(remote) is None
     opened.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_all_invoice_designs_paginate_long_billing_addresses(event):
+    from exhibition.invoice import invoice_settings_config
+    from exhibition.invoice_designs import INVOICE_DESIGNS
+
+    address_lines = [f"Address line {index:03d} - room {index:03d}" for index in range(1, 91)]
+    order = _paid_order(event, billing_address="\n".join(address_lines), vat_id="VAT-517")
+    with scopes_disabled():
+        config = invoice_settings_config(event)
+        for design in INVOICE_DESIGNS:
+            pdf = render_order_invoice_pdf(order, config={**config, "design": design})
+            assert len(PdfReader(BytesIO(pdf)).pages) > 1, design
+            text = _pdf_text(pdf)
+            for line in address_lines:
+                assert line in text, (design, line)
+            for detail in (order.code, "VAT-517", "Ada Lovelace", "Gold Sponsor", "1,500.00"):
+                assert detail in text, (design, detail)

@@ -53,6 +53,9 @@ def test_builtin_field_selection_and_widget_render_without_database():
     assert len(html.select("[data-invoice-field-default]")) == 2
     assert html.select_one("[data-invoice-field-select=defaults]")
     assert html.select_one("[data-invoice-field-search]")
+    assert html.select_one('[data-invoice-field-select="all"]')["data-matching-label"] == "Select matching fields"
+    assert html.select_one('[data-invoice-field-select="none"]')["data-matching-label"] == "Deselect matching fields"
+    assert html.select_one("[data-invoice-field-hidden-count]")
     assert "always included" in html.get_text()
     for forbidden in (
         "order.secret",
@@ -140,3 +143,20 @@ def test_resolve_only_this_orders_selected_safe_answers(event):
         choice.variant = ExhibitionQuestionVariant.FILE
         choice.save(update_fields=["variant"])
         assert resolve_optional_invoice_fields(order, [_key(choice)]) == []
+
+
+def test_optional_answers_are_bounded_before_pattern_scanning(monkeypatch):
+    from exhibition import invoice_fields
+
+    limit = invoice_fields.MAX_OPTIONAL_FIELD_LENGTH
+    assert invoice_fields._plain_text("x" * limit) == "x" * limit
+    assert invoice_fields._plain_text("safe text https://example.invalid") == ""
+    assert invoice_fields._plain_text("password: secret") == ""
+
+    class NoScan:
+        def search(self, text):
+            raise AssertionError("Oversized answers must not reach a regex")
+
+    monkeypatch.setattr(invoice_fields, "_UNSAFE_VALUE", NoScan())
+    assert invoice_fields._plain_text("a." * 32768) == ""
+    assert invoice_fields._plain_text("x" * (limit + 1) + "password: secret") == ""

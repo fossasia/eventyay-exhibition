@@ -37,6 +37,8 @@ class OptionalInvoiceField:
     question_id: int | None = None
 
 
+MAX_OPTIONAL_FIELD_LENGTH = 2000
+
 EVENT_FIELDS = (
     OptionalInvoiceField("event.name", _("Event name"), _("Example Exhibition"), default=True),
     OptionalInvoiceField("event.dates", _("Event dates"), "2027-04-10 — 2027-04-12", default=True),
@@ -89,7 +91,11 @@ def _safe_question(question):
     labels = [question.localized_question, *translations.values()]
     # A typed field's title may itself include a URL or credential; do not show
     # it in the selector or transfer it to a downloadable document.
-    return all(not (_SENSITIVE_LABEL.search(str(label)) or _UNSAFE_VALUE.search(str(label))) for label in labels)
+    for label in labels:
+        text = str(label)
+        if len(text) > MAX_OPTIONAL_FIELD_LENGTH or _SENSITIVE_LABEL.search(text) or _UNSAFE_VALUE.search(text):
+            return False
+    return True
 
 
 def _example(variant):
@@ -144,11 +150,15 @@ def preview_optional_invoice_fields(event, selected_ids):
 
 
 def _plain_text(value):
-    text = str(value or "").strip()
+    text = str(value or "")
+    # Reject oversized supplemental answers before any pattern scan. Scanning only
+    # a truncated prefix could print a partial credential, so omit the whole answer.
+    if len(text) > MAX_OPTIONAL_FIELD_LENGTH:
+        return ""
+    text = text.strip()
     if not text or _UNSAFE_VALUE.search(text):
         return ""
-    # Never allow unbounded answer text to expand an invoice PDF indefinitely.
-    return text[:2000]
+    return text
 
 
 def _date_display(value, tz):
@@ -194,6 +204,8 @@ def _answer_value(answer, tz):
             for option in answer.options.all()
             if option.question_id == question.pk and (text := _plain_text(str(option)))
         )
+    if not isinstance(raw, str) or len(raw) > MAX_OPTIONAL_FIELD_LENGTH:
+        return ""
     if variant == ExhibitionQuestionVariant.BOOLEAN:
         return {"True": _("Yes"), "False": _("No")}.get(raw, "")
     if variant == ExhibitionQuestionVariant.COUNTRY:
