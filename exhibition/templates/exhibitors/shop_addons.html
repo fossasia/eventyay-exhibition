@@ -91,7 +91,7 @@
                                                     {% if prod.sold_out %}
                                                         <span class="text-muted">—</span>
                                                     {% else %}
-                                                        <label for="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                        <label class="sr-only" for="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
                                                                id="addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">
                                                             {% trans "Quantity" %}
                                                         </label>

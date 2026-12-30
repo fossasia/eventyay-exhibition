@@ -102,12 +102,6 @@
     text-decoration: none;
 }
 
-#addons_group .exhibition-addon-quantity label {
-    display: block;
-    font-weight: normal;
-    text-align: end;
-}
-
 #addons_group .exhibition-addon-quantity .form-control {
     width: 100%;
     min-width: 0;
