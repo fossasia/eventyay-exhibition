@@ -17,6 +17,7 @@ def test_shared_organizer_style_and_disclosure_preserve_order_access(event):
     with scopes_disabled():
         event.plugins = "exhibition"
         event.save(update_fields=["plugins"])
+        event.settings.set("payment_manual__enabled", True)
         user = User.objects.create_user(email="organizer@example.invalid", password="secret", fullname="Organizer")
         team = event.organizer.teams.create(
             name="Organizers", all_events=True, can_view_orders=True, can_change_orders=True
@@ -24,7 +25,9 @@ def test_shared_organizer_style_and_disclosure_preserve_order_access(event):
         team.members.add(user)
         p1 = ExhibitionProduct.objects.create(event=event, name={"en": "Premium Booth"}, price=Decimal("15"))
         p2 = ExhibitionProduct.objects.create(event=event, name={"en": "Display"}, price=Decimal("20"))
-        order = place_exhibition_order(event, [p1, p2], name="Buyer", email="buyer@example.invalid")
+        order = place_exhibition_order(
+            event, [p1, p2], name="Buyer", email="buyer@example.invalid", payment_provider="manual"
+        )
     kwargs = {"organizer": event.organizer.slug, "event": event.slug}
     client = Client()
     client.force_login(user)
