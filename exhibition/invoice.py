@@ -27,6 +27,7 @@ from .models import (
     LOG_ORDER_INVOICE_ISSUED,
     ExhibitionInvoice,
     ExhibitionInvoiceSettings,
+    ExhibitionInvoiceTemplate,
     ExhibitionOrder,
     ExhibitionOrderError,
     ExhibitionOrderStatus,
@@ -247,6 +248,11 @@ def issue_order_invoice(order, *, overrides=None, force=False, reject_existing=F
         config = invoice_settings_config(current.event, settings)
         if not invoice_is_eligible(current, config, force=force):
             return None
+        default_template = ExhibitionInvoiceTemplate.objects.filter(event=current.event, is_default=True).first()
+        if default_template:
+            config.update(
+                {k: value for k, value in default_template.configuration.items() if k in INVOICE_OVERRIDE_FIELDS}
+            )
         if overrides:
             config.update({k: value for k, value in overrides.items() if k in INVOICE_OVERRIDE_FIELDS})
         prefix = config["number_prefix"]

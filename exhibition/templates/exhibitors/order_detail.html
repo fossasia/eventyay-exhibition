@@ -122,6 +122,12 @@
                                 </a>
                             </dd>
                         {% endif %}
+                        {% if can_issue_custom_invoice %}
+                            <dt>{% trans "Custom invoice" %}</dt>
+                            <dd><a class="btn btn-default btn-sm" href="{% url 'plugins:exhibition:orders.invoice.custom' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
+                                <i class="fa fa-file-text-o" aria-hidden="true"></i> {% trans "Create custom invoice" %}
+                            </a></dd>
+                        {% endif %}
                         {% if order.status == "pending" or order.status == "expired" %}
                             {% if order.expires %}
                                 <dt>{% trans "Expiration date" %}</dt>

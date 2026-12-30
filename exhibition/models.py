@@ -3675,3 +3675,26 @@ class ExhibitionCustomEmailTemplate(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ExhibitionInvoiceTemplate(models.Model):
+    """Reusable, event-specific invoice presentation; issued invoices store their own snapshot."""
+
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="exhibition_invoice_templates")
+    name = models.CharField(max_length=190, verbose_name=_("Template name"))
+    is_default = models.BooleanField(default=False, verbose_name=_("Default template"))
+    configuration = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "pk")
+        constraints = [
+            models.UniqueConstraint(fields=("event", "name"), name="exhibition_invoice_template_name_unique"),
+            models.UniqueConstraint(
+                fields=("event",), condition=Q(is_default=True), name="exhibition_invoice_template_one_default"
+            ),
+        ]
+
+    def __str__(self):
+        return self.name

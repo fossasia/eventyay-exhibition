@@ -56,6 +56,11 @@
           </a>
         </li>
         <li>
+          <a href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}" {% if 'settings.invoice_templates' in url_name %}class="active"{% endif %}>
+            <span class="sidebar-text">{% trans "Invoice templates" %}</span>
+          </a>
+        </li>
+        <li>
           <a href="{% url 'plugins:exhibition:settings.leads' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'settings.leads' %}class="active"{% endif %}>
             <span class="sidebar-text">{% trans "Lead scanning" %}</span>
           </a>
@@ -122,7 +127,7 @@
   {% endif %}
   {% if 'can_change_event_settings' in request.eventpermset or 'can_view_orders' in request.eventpermset %}
     <li>
-      <a href="{% url 'plugins:exhibition:orders' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'orders' or url_name == 'orders.detail' or url_name == 'orders.mark_paid' or url_name == 'orders.cancel' or url_name == 'orders.add' %}class="active"{% endif %}>
+      <a href="{% url 'plugins:exhibition:orders' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'orders' or url_name == 'orders.detail' or url_name == 'orders.mark_paid' or url_name == 'orders.cancel' or url_name == 'orders.add' or url_name == 'orders.invoice.custom' %}class="active"{% endif %}>
         <span class="fa fa-fw fa-shopping-cart"></span>
         <span class="sidebar-text">{% trans "Orders" %}</span>
       </a>

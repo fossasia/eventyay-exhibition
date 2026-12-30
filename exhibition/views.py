@@ -2804,6 +2804,14 @@ class ExhibitionOrderDetailView(ExhibitionOrderMixin, TemplateView):
         context["buyer_url"] = order_public_url(self.order)
         context["refund_summary"] = refund_summary(self.order)
         context["refunds"] = self.order.refunds.all()
+        from .invoice import invoice_is_eligible, invoice_settings_config
+        from .models import ExhibitionInvoice
+
+        context["can_issue_custom_invoice"] = (
+            context["can_change_orders"]
+            and invoice_is_eligible(self.order, invoice_settings_config(self.request.event), force=True)
+            and not ExhibitionInvoice.objects.filter(order=self.order).exists()
+        )
         return context
 
 

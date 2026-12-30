@@ -1,0 +1,24 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+{% load bootstrap3 %}
+
+{% block title %}{% trans "Invoice template" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% if object %}{% trans "Edit invoice template" %}{% else %}{% trans "Add invoice template" %}{% endif %}</h1>{% endblock %}
+
+{% block exhibitors_content %}
+    <form method="post" action="" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form_errors form error_types="all" %}
+        {% bootstrap_field form.name layout="control" %}
+        {% bootstrap_field form.is_default layout="control" %}
+        <fieldset>
+            <legend>{% trans "Invoice presentation" %}</legend>
+            {% for field in form.presentation_fields %}{% bootstrap_field field layout="control" %}{% endfor %}
+        </fieldset>
+        <div class="form-group submit-group">
+            <a class="btn btn-default" href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Cancel" %}</a>
+            <button type="submit" class="btn btn-default" name="action" value="preview">{% trans "Preview PDF" %}</button>
+            <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
+        </div>
+    </form>
+{% endblock %}

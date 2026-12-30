@@ -1,0 +1,15 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n %}
+
+{% block title %}{% trans "Delete invoice template" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Delete invoice template" %}</h1>{% endblock %}
+{% block exhibitors_content %}
+    <p>{% blocktrans trimmed with name=object.name %}Delete the invoice template “{{ name }}”? Previously issued invoices are not affected.{% endblocktrans %}</p>
+    <form method="post">
+        {% csrf_token %}
+        <div class="form-group submit-group">
+            <a class="btn btn-default" href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Cancel" %}</a>
+            <button class="btn btn-danger" type="submit">{% trans "Delete template" %}</button>
+        </div>
+    </form>
+{% endblock %}
