@@ -19,6 +19,7 @@ from exhibition.models import (
     ExhibitionProduct,
 )
 from exhibition.orders import ExhibitionOrderError, expire_overdue_orders, place_exhibition_order
+from exhibition.views import ExhibitionOrderResendView
 
 
 def _product(event, name="Gold Sponsor", price="1500.00", **kwargs):
@@ -265,6 +266,28 @@ def test_an_expired_order_does_not_ask_the_buyer_to_pay_again(event, django_capt
     assert resend_url not in client.get(_url(event, "orders.detail", code=order.code)).content.decode()
     with django_capture_on_commit_callbacks(execute=True):
         client.post(resend_url)
+
+    with scopes_disabled():
+        assert not ExhibitionEmailQueue.objects.filter(exhibition_order=order).exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_resending_checks_the_current_status_of_the_order(event, monkeypatch, django_capture_on_commit_callbacks):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        _enable_manual_payment(event)
+        order = _order(event, _product(event))
+    original_post = ExhibitionOrderResendView.post
+
+    def expire_after_loading(view, request, *args, **kwargs):
+        assert view.order.status == ExhibitionOrderStatus.PENDING
+        order.expire()
+        return original_post(view, request, *args, **kwargs)
+
+    monkeypatch.setattr(ExhibitionOrderResendView, "post", expire_after_loading)
+    with django_capture_on_commit_callbacks(execute=True):
+        client.post(_url(event, "orders.resend", code=order.code))
 
     with scopes_disabled():
         assert not ExhibitionEmailQueue.objects.filter(exhibition_order=order).exists()

@@ -2988,13 +2988,15 @@ class ExhibitionOrderStripeCancelView(ExhibitionOrderActionMixin, View):
 class ExhibitionOrderResendView(ExhibitionOrderActionMixin, View):
     """Send the buyer the current order email again, with the link to their order page."""
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        if self.order.status == ExhibitionOrderStatus.CANCELLED:
+        order = ExhibitionOrder.objects.select_for_update().get(pk=self.order.pk)
+        if order.status == ExhibitionOrderStatus.CANCELLED:
             messages.error(request, _("This order has been cancelled."))
-        elif self.order.status == ExhibitionOrderStatus.EXPIRED:
+        elif order.status == ExhibitionOrderStatus.EXPIRED:
             messages.error(request, _("This order has expired."))
         else:
-            send_order_email(self.order, user=request.user)
+            send_order_email(order, user=request.user)
             messages.success(request, _("The email has been queued to be sent."))
         return redirect(self.get_order_url())
 
