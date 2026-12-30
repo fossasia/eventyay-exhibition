@@ -139,6 +139,7 @@
                     <thead>
                     <tr>
                         {% if "can_change_event_settings" in request.eventpermset %}
+                            <th class="dragsort-handle-column"><span class="sr-only">{% trans 'Order' %}</span></th>
                             <th class="organization-select-col">
                                 <label class="batch-select-label" aria-label="{% trans 'Select all organizations' %}">
                                     <input type="checkbox" data-organization-select-all>
@@ -168,6 +169,7 @@
                     <thead>
                     <tr>
                         {% if "can_change_event_settings" in request.eventpermset %}
+                            <th class="dragsort-handle-column"><span class="sr-only">{% trans 'Order' %}</span></th>
                             <th class="organization-select-col">
                                 <label class="batch-select-label" aria-label="{% trans 'Select all organizations' %}">
                                     <input type="checkbox" data-organization-select-all>
