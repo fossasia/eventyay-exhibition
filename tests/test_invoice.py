@@ -301,7 +301,11 @@ def test_invoice_snapshot_keeps_original_bytes_after_changes_and_refund(event):
         assert "ORIGINAL FOOTER" in _pdf_text(original)
         settings.footer_text = "UPDATED FOOTER"
         settings.number_prefix = "NEW-"
+        # The instance predates issuance and still contains the old counter.
+        assert settings.next_number == 1
         settings.save()
+        settings.refresh_from_db()
+        assert settings.next_number == 2
         event.settings.set("invoice_footer_text", {"en": "TICKET CHANGE"})
         order.refunds.create(currency=order.currency, amount=Decimal("100"), state="done")
         order.cancel()
