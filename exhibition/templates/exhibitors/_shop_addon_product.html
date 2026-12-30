@@ -1,0 +1,24 @@
+{% load i18n %}
+{% load thumb %}
+{% load presale_locale %}
+<div class="exhibition-addon-product">
+    {% if prod.picture %}
+        <a href="{{ prod.picture.url }}" class="productpicture exhibition-addon-picture"
+           data-title="{{ prod.name|event_localize|force_escape|force_escape }}"
+           data-lightbox="exhibition-addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+           aria-label="{% blocktrans trimmed with product=prod.name|event_localize %}Show full-size image of {{ product }}{% endblocktrans %}">
+            <img src="{{ prod.picture|thumb:'60x60^' }}" width="60" height="60"
+                 alt="{{ prod.name|event_localize }}">
+        </a>
+    {% endif %}
+    <div class="exhibition-addon-description">
+        {% if quantity %}
+            <strong id="addon-name-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">{{ prod.name|event_localize }}</strong>
+        {% else %}
+            <label for="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">{{ prod.name|event_localize }}</label>
+        {% endif %}
+        {% if prod.description %}
+            <p class="text-muted" id="addon-description-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">{{ prod.description|event_localize }}</p>
+        {% endif %}
+    </div>
+</div>

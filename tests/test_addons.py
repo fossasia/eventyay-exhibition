@@ -1,10 +1,15 @@
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
+from bs4 import BeautifulSoup
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, override_settings
 from django.urls import reverse
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
+from eventyay.helpers.models import Thumbnail
+from PIL import Image
 
 from exhibition.models import (
     ExhibitionOrder,
@@ -346,3 +351,137 @@ def test_addon_formset_preserves_rule_ids_when_swapping_categories(event):
         rules = list(ExhibitionProductAddOn.objects.filter(base_product=product).order_by("position"))
         assert [rule.pk for rule in rules] == [rule_a.pk, rule_b.pk]
         assert [rule.addon_category_id for rule in rules] == [cat_b.pk, cat_a.pk]
+
+
+def _addon_picture():
+    data = BytesIO()
+    Image.new("RGB", (120, 90), color="red").save(data, format="PNG")
+    return SimpleUploadedFile("addon.png", data.getvalue(), content_type="image/png")
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_checkout_addon_rows_show_picture_price_and_accessible_radio_controls(event, settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
+    _enable_plugin(event)
+    with scopes_disabled():
+        base = _product(event, "Main Booth")
+        category = _category(event, "Extras", is_addon=True)
+        pictured = _product(
+            event,
+            "Discounted display",
+            price="50.00",
+            category=category,
+            original_price=Decimal("80.00"),
+            picture=_addon_picture(),
+            description={"en": "A very long description of the additional display."},
+        )
+        free = _product(event, "Complimentary internet", price="0.00", category=category)
+        unavailable = _product(event, "Sold out display", price="90.00", category=category)
+        quota = ExhibitionQuota.objects.create(event=event, name="Sold out", size=0)
+        quota.products.set([unavailable])
+        rule = ExhibitionProductAddOn.objects.create(
+            base_product=base, addon_category=category, min_count=0, max_count=1
+        )
+
+    client = Client()
+    assert client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]}
+    ).url == _url(event, "shop.checkout.addons")
+    addon_url = _url(event, "shop.checkout.addons")
+    response = client.get(addon_url)
+    assert response.status_code == 200
+    soup = BeautifulSoup(response.content, "html.parser")
+    assert soup.select_one('link[href*="shop-addons.css"]') is not None
+    radio = soup.find("input", attrs={"name": f"addon_0_{rule.pk}", "value": str(pictured.pk)})
+    assert radio is not None
+    row = radio.find_parent(class_="exhibition-addon-option")
+    assert row.find("label", attrs={"for": radio["id"]}).get_text(strip=True) == "Discounted display"
+    description_ids = radio["aria-describedby"].split()
+    assert row.find(id=description_ids[0]).select_one("ins") is not None
+    assert row.find(id=description_ids[1]).get_text(strip=True) == "A very long description of the additional display."
+    picture = row.select_one("a.productpicture")
+    assert picture["href"] == pictured.picture.url
+    thumbnail = Thumbnail.objects.get(source=pictured.picture.name, size="60x60^")
+    assert picture.img["src"] == thumbnail.thumb.url
+    assert picture.img["alt"] == "Discounted display"
+    assert row.select_one(".exhibition-addon-price del") is not None
+    assert row.select_one(".exhibition-addon-price ins") is not None
+    free_row = soup.find("input", attrs={"name": radio["name"], "value": str(free.pk)}).find_parent(
+        class_="exhibition-addon-option"
+    )
+    assert free_row.select_one(".productpicture") is None
+    assert "0" in free_row.select_one(".exhibition-addon-price").get_text(strip=True)
+    unavailable_radio = soup.find("input", attrs={"name": radio["name"], "value": str(unavailable.pk)})
+    assert unavailable_radio.has_attr("disabled")
+    assert "Sold out" in unavailable_radio.find_parent(class_="exhibition-addon-option").get_text()
+    assert soup.find("input", attrs={"name": radio["name"], "value": ""}).has_attr("checked")
+
+    assert client.post(addon_url, {radio["name"]: str(pictured.pk)}).url == _url(event, "shop.checkout.details")
+    assert _cart(client, event)["addons"][0]["price"] == "50.00"
+    restored = BeautifulSoup(client.get(addon_url).content, "html.parser")
+    assert restored.find("input", attrs={"name": radio["name"], "value": str(pictured.pk)}).has_attr("checked")
+    assert client.post(addon_url, {radio["name"]: ""}).url == _url(event, "shop.checkout.details")
+    assert not _cart(client, event)["addons"]
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("multi_allowed", [True, False])
+def test_checkout_addon_quantity_rows_keep_included_price_and_validation(event, settings, tmp_path, multi_allowed):
+    settings.MEDIA_ROOT = tmp_path
+    _enable_plugin(event)
+    with scopes_disabled():
+        base = _product(event, "Main Booth")
+        category = _category(event, "Included extras", is_addon=True)
+        pictured = _product(event, "Staff pass", category=category, price="50.00", picture=_addon_picture())
+        other = _product(event, "Additional chair", category=category, price="10.00")
+        rule = ExhibitionProductAddOn.objects.create(
+            base_product=base,
+            addon_category=category,
+            min_count=2,
+            max_count=2,
+            multi_allowed=multi_allowed,
+            price_included=True,
+        )
+
+    client = Client()
+    assert client.post(
+        _url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]}
+    ).url == _url(event, "shop.checkout.addons")
+    addon_url = _url(event, "shop.checkout.addons")
+    soup = BeautifulSoup(client.get(addon_url).content, "html.parser")
+    name = f"addon_0_{rule.pk}_{pictured.pk}"
+    other_name = f"addon_0_{rule.pk}_{other.pk}"
+    quantity = soup.find("input", attrs={"name": name})
+    assert quantity["type"] == "number"
+    assert quantity["min"] == "0"
+    assert quantity["max"] == ("2" if multi_allowed else "1")
+    assert quantity["value"] == "0"
+    row = quantity.find_parent(class_="exhibition-addon-option")
+    stepper = quantity.find_parent(attrs={"data-addon-stepper": True})
+    assert stepper is not None
+    for direction, label in (("-1", "Decrease quantity for Staff pass"), ("1", "Increase quantity for Staff pass")):
+        button = stepper.find("button", attrs={"data-addon-step": direction})
+        assert button["type"] == "button"
+        assert button["aria-controls"] == quantity["id"]
+        assert button["aria-label"] == label
+        assert button.has_attr("hidden")
+    assert "sr-only" in row.find(id=quantity["aria-labelledby"].split()[-1])["class"]
+    assert row.select_one("a.productpicture")["href"] == pictured.picture.url
+    assert row.select_one(".exhibition-addon-price").get_text(strip=True) == "Free"
+    assert row.find(id=quantity["aria-describedby"]).get_text(strip=True) == "Free"
+    assert [row.find(id=identifier).get_text(strip=True) for identifier in quantity["aria-labelledby"].split()] == [
+        "Staff pass",
+        "Quantity",
+    ]
+    invalid = client.post(addon_url, {name: "1"})
+    assert invalid.status_code == 200
+    invalid_soup = BeautifulSoup(invalid.content, "html.parser")
+    assert invalid_soup.find("input", attrs={"name": name})["value"] == "1"
+    assert not _cart(client, event).get("addons")
+
+    selection = {name: "2"} if multi_allowed else {name: "1", other_name: "1"}
+    assert client.post(addon_url, selection).url == _url(event, "shop.checkout.details")
+    assert len(_cart(client, event)["addons"]) == 2
+    assert all(addon["price"] == "0.00" for addon in _cart(client, event)["addons"])

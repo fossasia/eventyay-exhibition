@@ -1,0 +1,185 @@
+#addons_group .exhibition-addon-category {
+    margin-bottom: 25px;
+}
+
+#addons_group .exhibition-addon-category legend {
+    font-size: 16px;
+    font-weight: bold;
+    padding-bottom: 5px;
+}
+
+#addons_group .exhibition-addon-options {
+    display: grid;
+    gap: 8px;
+}
+
+#addons_group .exhibition-addon-option {
+    display: grid;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--color-grey-light, #ddd);
+    border-radius: var(--size-border-radius, 4px);
+}
+
+#addons_group .exhibition-addon-option--radio {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 22%);
+}
+
+#addons_group .exhibition-addon-option--none {
+    grid-template-columns: auto minmax(0, 1fr);
+}
+
+#addons_group .exhibition-addon-option--quantity {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22%) minmax(8em, 135px);
+}
+
+#addons_group .exhibition-addon-option:focus-within {
+    border-color: var(--color-primary, #337ab7);
+}
+
+#addons_group .exhibition-addon-option input:focus-visible,
+#addons_group .exhibition-addon-picture:focus-visible {
+    outline: 2px solid var(--color-primary, #337ab7);
+    outline-offset: 2px;
+}
+
+#addons_group .exhibition-addon-option input[type="radio"] {
+    margin: 0;
+    position: static;
+}
+
+#addons_group .exhibition-addon-product {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+}
+
+#addons_group .exhibition-addon-picture {
+    flex: 0 0 60px;
+}
+
+#addons_group .exhibition-addon-picture img {
+    display: block;
+    width: 60px;
+    height: 60px;
+    object-fit: cover;
+}
+
+#addons_group .exhibition-addon-description {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#addons_group .exhibition-addon-description p {
+    margin: 3px 0 0;
+    white-space: pre-line;
+}
+
+#addons_group .exhibition-addon-description label {
+    margin-bottom: 0;
+    cursor: pointer;
+}
+
+#addons_group .exhibition-addon-price {
+    text-align: end;
+    overflow-wrap: anywhere;
+}
+
+#addons_group .exhibition-addon-price del,
+#addons_group .exhibition-addon-price ins {
+    display: block;
+}
+
+#addons_group .exhibition-addon-price del {
+    color: var(--color-text-muted, #6c757d);
+}
+
+#addons_group .exhibition-addon-price ins {
+    color: var(--color-success, #3c763d);
+    font-weight: bold;
+    text-decoration: none;
+}
+
+#addons_group .exhibition-addon-quantity .form-control {
+    width: 100%;
+    min-width: 0;
+}
+
+#addons_group .exhibition-addon-option--unavailable .exhibition-addon-description {
+    color: var(--color-text-muted, #6c757d);
+}
+
+@media (max-width: 767px) {
+    #addons_group .exhibition-addon-option--radio {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    #addons_group .exhibition-addon-option--radio .exhibition-addon-price {
+        grid-column: 2;
+    }
+
+    #addons_group .exhibition-addon-option--quantity {
+        grid-template-columns: minmax(0, 1fr) minmax(8em, 135px);
+    }
+
+    #addons_group .exhibition-addon-option--quantity .exhibition-addon-product {
+        grid-column: 1 / -1;
+    }
+
+    #addons_group .exhibition-addon-price {
+        text-align: start;
+    }
+}
+
+/* Enhanced input remains an ordinary editable number input if JS is unavailable. */
+#addons_group .exhibition-addon-stepper[data-stepper-ready] {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+    align-items: stretch;
+    width: 100%;
+    min-height: 40px;
+    border: 1px solid #d2dce5;
+    border-radius: 8px;
+    background: #fff;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
+}
+#addons_group .exhibition-addon-stepper[data-stepper-ready] .form-control {
+    height: 40px;
+    min-height: 40px;
+    appearance: textfield;
+    text-align: center;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 0;
+    border-inline: 1px solid #e4eaf0;
+    border-radius: 0;
+    padding: 0 2px;
+    box-shadow: none;
+    background: #fff;
+}
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input::-webkit-inner-spin-button,
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+#addons_group .exhibition-addon-step {
+    border: 0;
+    color: var(--color-primary, #2185d0);
+    background: #f6f9fc;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+}
+#addons_group .exhibition-addon-step:not(:disabled):hover { background: #e6f0fa; }
+#addons_group .exhibition-addon-step:disabled { color: #aeb8c3; cursor: not-allowed; background: #f6f7f8; }
+#addons_group .exhibition-addon-stepper:focus-within { border-color: var(--color-primary, #2185d0); box-shadow: 0 0 0 2px rgba(33, 133, 208, .14); }
+#addons_group .exhibition-addon-step:focus-visible,
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input:focus-visible { outline: 2px solid var(--color-primary, #2185d0); outline-offset: -2px; }
+@media (max-width: 767px) {
+    #addons_group .exhibition-addon-stepper[data-stepper-ready] { min-height: 44px; }
+    #addons_group .exhibition-addon-stepper[data-stepper-ready] .form-control { min-height: 44px; height: 44px; font-size: 16px; }
+}

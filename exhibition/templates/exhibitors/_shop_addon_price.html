@@ -1,0 +1,14 @@
+{% load i18n %}
+{% load money %}
+<div class="exhibition-addon-price" id="addon-price-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">
+    {% if prod.sold_out %}
+        <span class="label label-danger">{% trans "Sold out" %}</span>
+    {% elif cat_group.rule.price_included %}
+        <span class="text-success font-weight-bold">{% trans "Free" %}</span>
+    {% elif prod.display_original_price %}
+        <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
+        <ins>{{ prod.price|money:exhibition_currency }}</ins>
+    {% else %}
+        <strong>{{ prod.price|money:exhibition_currency }}</strong>
+    {% endif %}
+</div>
