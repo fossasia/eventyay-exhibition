@@ -173,7 +173,7 @@
                         <dt>{% trans "Email" %}</dt>
                         <dd>
                             <a href="mailto:{{ order.email }}">{{ order.email }}</a>
-                            {% if can_change_orders and order.status != "cancelled" %}
+                            {% if can_change_orders and order.status != "cancelled" and order.status != "expired" %}
                                 <form class="form-inline helper-display-inline" method="post"
                                       action="{% url 'plugins:exhibition:orders.resend' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">
                                     {% csrf_token %}

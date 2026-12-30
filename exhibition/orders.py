@@ -13,6 +13,7 @@ from i18nfield.strings import LazyI18nString
 
 from . import mail
 from .models import (
+    LOG_ORDER_APPROVED,
     LOG_ORDER_PLACED,
     ExhibitionOrder,
     ExhibitionOrderError,
@@ -108,6 +109,8 @@ def send_order_email(order, *, user=None, role=None):
             role = mail.ORDER_PAID
         elif order.require_approval:
             role = mail.ORDER_PLACED_REQUIRE_APPROVAL
+        elif order.all_logentries().filter(action_type=LOG_ORDER_APPROVED).exists():
+            role = mail.ORDER_APPROVED
         else:
             role = mail.ORDER_PLACED
     transaction.on_commit(
