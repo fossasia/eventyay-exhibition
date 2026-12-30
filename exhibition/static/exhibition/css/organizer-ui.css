@@ -17,7 +17,6 @@
 
 .exhibition-admin .text-muted { color: var(--ex-muted); }
 .exhibition-admin #event-nav { margin-bottom: 20px; }
-.exhibition-admin #event-nav .navigation { gap: 12px; flex-wrap: wrap; }
 .exhibition-admin #event-nav h1 {
     color: var(--ex-ink);
     font-weight: 600;
@@ -25,20 +24,6 @@
     line-height: 1.25;
     letter-spacing: -0.025em;
 }
-.exhibition-admin #event-nav .navigation-button { display: flex; flex-wrap: wrap; gap: 0; }
-.exhibition-admin #event-nav .navigation-button .btn {
-    color: var(--ex-ink);
-    background: var(--ex-surface);
-    border: 1px solid var(--ex-border);
-    box-shadow: none;
-    border-radius: 0;
-    margin: 0;
-}
-.exhibition-admin #event-nav .navigation-button .btn + .btn { margin-inline-start: -1px; }
-.exhibition-admin #event-nav .navigation-button .btn:first-child { border-start-start-radius: var(--ex-radius); border-end-start-radius: var(--ex-radius); }
-.exhibition-admin #event-nav .navigation-button .btn:last-child { border-start-end-radius: var(--ex-radius); border-end-end-radius: var(--ex-radius); }
-.exhibition-admin #event-nav .navigation-button .btn:hover { background: var(--ex-hover); color: var(--ex-primary-hover); }
-
 /* Toolbars and filters have one consistent height and spacing. */
 .exhibition-admin .exhibition-list-topbar {
     display: flex;
@@ -63,7 +48,7 @@
     gap: 12px;
 }
 .exhibition-admin .exhibition-list-topbar > .advanced-filter-search { margin: 0; }
-.exhibition-admin .advanced-filter-search-bar { gap: 8px; align-items: center; }
+.exhibition-admin .advanced-filter-search-bar { gap: 8px; align-items: center; justify-content: flex-start; flex: 0 1 auto; width: 100%; flex-wrap: nowrap; }
 .exhibition-admin .advanced-filter-search-query-group { flex: 1 1 220px; max-width: 420px; }
 .exhibition-admin .advanced-filter-search-actions { gap: 8px; }
 .exhibition-admin .advanced-filter-search .form-control,
@@ -97,8 +82,8 @@
 .exhibition-admin .organization-publish-actions .dropdown-toggle { border-inline-start-color: var(--ex-border); }
 
 /* Buttons and inputs. Keep inverse/destructive meaning, disabled states, and focus visible. */
-.exhibition-admin .btn { border-radius: 6px; font-weight: 500; box-shadow: none; }
-.exhibition-admin .btn:not(.btn-sm):not(.btn-xs):not(.btn-lg) { min-height: 36px; }
+.exhibition-admin .btn:not(.header-nav) { border-radius: 6px; font-weight: 500; box-shadow: none; }
+.exhibition-admin .btn:where(:not(.header-nav):not(.btn-sm):not(.btn-xs):not(.btn-lg)) { min-height: 36px; }
 .exhibition-admin .btn-default { background: var(--ex-surface); color: var(--ex-ink); border: 1px solid #cbd5e1; }
 .exhibition-admin .btn-default:hover:not(:disabled):not(.disabled) { background: var(--ex-hover); border-color: #a9bbd2; color: var(--ex-ink); }
 .exhibition-admin .btn-primary { background: var(--ex-primary); border-color: var(--ex-primary); color: white; }
@@ -141,13 +126,41 @@
 .exhibition-admin .table .text-right.flip { white-space: nowrap; }
 .exhibition-admin .table th:has(.list-sort) { white-space: nowrap; }
 .exhibition-admin .table .dragsort-button { background: var(--ex-surface); border-color: var(--ex-border); color: var(--ex-muted); }
-.exhibition-admin .exhibition-row-actions { display: inline-block; vertical-align: middle; white-space: normal; }
-.exhibition-admin .exhibition-row-actions summary { list-style: none; cursor: pointer; }
-.exhibition-admin .exhibition-row-actions summary::-webkit-details-marker { display: none; }
-.exhibition-admin .exhibition-row-actions[open] { display: block; }
-.exhibition-admin .exhibition-row-actions-list { display: grid; gap: 3px; background: var(--ex-soft); padding: 6px; margin-top: 5px; border-radius: 6px; text-align: left; }
-.exhibition-admin .exhibition-row-actions-list .btn { display: block; width: 100%; text-align: start; }
-.exhibition-admin .exhibition-row-actions-list .organization-row-publish { display: block; }
+/* Native top-layer popovers never change row height or get clipped by the table. */
+.exhibition-admin .exhibition-row-actions-list {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 5px;
+    width: max-content;
+    min-width: 190px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow: auto;
+    border: 1px solid var(--ex-border);
+    border-radius: var(--ex-radius);
+    background: white;
+    color: var(--ex-ink);
+    box-shadow: 0 8px 24px rgb(24 36 54 / 16%);
+    text-align: start;
+    z-index: 1050;
+}
+.exhibition-admin .exhibition-row-actions-list .btn {
+    display: block;
+    width: 100%;
+    min-height: 34px;
+    padding: 7px 10px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    text-align: start;
+    white-space: normal;
+}
+.exhibition-admin .exhibition-row-actions-list .btn:hover:not(:disabled) { background: var(--ex-hover); }
+.exhibition-admin .exhibition-row-actions-list .btn-danger { color: #b42332; }
+.exhibition-admin .exhibition-row-actions-list .btn-danger:hover { background: #fdebec; color: #8c1c28; }
+.exhibition-admin .exhibition-row-actions-list .organization-row-publish { display: block; margin: 0; }
+.exhibition-admin .exhibition-row-actions-list .fa { width: 16px; margin-inline-end: 6px; text-align: center; }
 .exhibition-admin .organization-select-col { width: 38px; }
 .exhibition-admin .organization-select-col .batch-select-label { margin-bottom: 0; }
 .exhibition-admin .organization-vouchers-col,
@@ -174,7 +187,6 @@
 .exhibition-admin .table .label-info { color: #174e85; background: #e1effc; }
 .exhibition-admin .table .label-primary { color: #1d48b5; background: #e2eaff; }
 .exhibition-admin .table .label-default { color: #526278; background: #edf0f4; }
-.exhibition-admin .table :is(.label-success, .label-warning, .label-danger)::before { content: ''; flex: 0 0 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* Multi-product orders collapse naturally; keyboard users can expand the native details element. */
 .exhibition-admin .exhibition-orders-table { min-width: 900px; }
@@ -206,8 +218,6 @@
     .exhibition-admin .exhibition-organization-layout .organization-list-toolbar { grid-column: 1; grid-row: auto; justify-content: flex-start; }
 }
 @media (max-width: 767px) {
-    .exhibition-admin #event-nav .navigation-button { gap: 4px; }
-    .exhibition-admin #event-nav .navigation-button .btn { border-radius: 6px; margin: 0; }
     .exhibition-admin .exhibition-list-topbar > .advanced-filter-search { flex-basis: 100%; }
     .exhibition-admin .exhibition-list-topbar > .list-toolbar { margin-inline-start: 0; }
     .exhibition-admin .advanced-filter-search-bar { flex-direction: column; align-items: stretch; }
@@ -223,3 +233,118 @@
 @media print {
     .exhibition-admin .table-responsive, .exhibition-admin .panel-default { box-shadow: none; }
 }
+
+/* The search field and submit button are a single compact control. */
+.exhibition-admin .exhibition-search-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 4px 3px 12px;
+    min-width: 175px;
+    min-height: 38px;
+    background: var(--ex-surface);
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    box-shadow: var(--ex-shadow);
+}
+.exhibition-admin .exhibition-search-icon { color: var(--ex-muted); flex: 0 0 auto; }
+.exhibition-admin .exhibition-search-control .form-control {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 0;
+    height: 30px;
+    min-height: 30px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.exhibition-admin .exhibition-search-control .form-control:focus { outline: none; box-shadow: none; }
+.exhibition-admin .exhibition-search-control:focus-within { border-color: var(--ex-primary); box-shadow: 0 0 0 2px rgb(37 92 217 / 15%); }
+.exhibition-admin .exhibition-search-control .exhibition-search-submit { min-height: 30px; padding: 4px 10px; white-space: nowrap; border-radius: 5px; flex: 0 0 auto; }
+.exhibition-admin .advanced-filter-search-actions { flex: 0 0 auto; align-items: center; justify-content: flex-start; }
+.exhibition-admin .advanced-filter-search-actions > .btn { min-height: 38px; }
+.exhibition-admin .exhibition-request-layout { display: grid; grid-template-columns: minmax(290px, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.exhibition-admin .exhibition-request-layout > .advanced-filter-search { grid-column: 1; grid-row: 1; margin: 0; }
+.exhibition-admin .exhibition-request-layout > [data-ajax-results-region],
+.exhibition-admin .exhibition-request-layout .exhibition-request-scope { display: contents; }
+.exhibition-admin .exhibition-request-layout .request-bulk-bar { grid-column: 2; grid-row: 1; justify-content: flex-end; margin: 0; gap: 8px; }
+.exhibition-admin .exhibition-request-layout .request-bulk-buttons { margin-inline-start: 0; }
+.exhibition-admin .exhibition-request-layout .request-bulk-count { min-width: 0; }
+.exhibition-admin .exhibition-request-layout .request-bulk-count:empty,
+.exhibition-admin .exhibition-request-layout .request-action-feedback:empty { display: none; }
+.exhibition-admin .exhibition-request-layout :is(.request-action-feedback, .request-bulk-hint, .table-responsive, .pagination-container, .empty-collection) { grid-column: 1 / -1; min-width: 0; margin-bottom: 0; }
+.exhibition-admin .exhibition-request-layout .request-bulk-bar .btn { min-height: 38px; }
+@media (max-width: 1199px) {
+    .exhibition-admin .exhibition-request-layout { grid-template-columns: minmax(0, 1fr); }
+    .exhibition-admin .exhibition-request-layout .request-bulk-bar { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+}
+@media (max-width: 767px) {
+    .exhibition-admin .exhibition-search-control { flex-basis: auto; max-width: none; width: 100%; }
+    .exhibition-admin .exhibition-request-layout .request-bulk-buttons { flex-wrap: wrap; }
+}
+
+/* Toolbar dropdowns align exactly to their trigger group. */
+.exhibition-admin :is(.organization-list-toolbar, .request-bulk-bar, .list-toolbar) > .btn-group > .dropdown-menu {
+    width: 100%;
+    min-width: 100%;
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+    border: 1px solid var(--ex-border);
+    border-radius: var(--ex-radius);
+    box-shadow: 0 8px 24px rgb(24 36 54 / 14%);
+}
+.exhibition-admin :is(.organization-list-toolbar, .request-bulk-bar, .list-toolbar) > .btn-group > .dropdown-menu > li > :is(a, button) {
+    display: block;
+    padding: 8px 10px;
+    min-height: 34px;
+    width: 100%;
+    border-radius: 5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+.exhibition-admin :is(.organization-list-toolbar, .request-bulk-bar, .list-toolbar) > .btn-group > .dropdown-menu > li > :is(a, button):hover {
+    background: var(--ex-hover);
+}
+
+/* Expanded filters span the full results width, with a regular field grid.
+   The form remains one form so Search and Apply filters preserve ordering/filters. */
+.exhibition-admin .exhibition-list-topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.exhibition-admin :is(.exhibition-list-topbar, .exhibition-organization-layout, .exhibition-request-layout) > .advanced-filter-search,
+.exhibition-admin :is(.exhibition-list-topbar, .exhibition-organization-layout, .exhibition-request-layout) > .advanced-filter-search > .advanced-filter-search-form { display: contents; }
+.exhibition-admin :is(.exhibition-list-topbar, .exhibition-organization-layout, .exhibition-request-layout) > .advanced-filter-search .advanced-filter-search-bar { grid-column: 1; grid-row: 1; }
+.exhibition-admin :is(.exhibition-list-topbar, .exhibition-organization-layout, .exhibition-request-layout) > .advanced-filter-search .advanced-filter-advanced { grid-column: 1 / -1; grid-row: 2; margin: 0; }
+.exhibition-admin .exhibition-list-topbar > .list-toolbar { grid-column: 2; grid-row: 1; }
+.exhibition-admin .advanced-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; gap: 12px 16px; }
+.exhibition-admin .advanced-filter-field .form-control { width: 100%; }
+.exhibition-admin .advanced-filter-footer { justify-content: flex-end; }
+@media (max-width: 1199px) {
+    .exhibition-admin :is(.exhibition-organization-layout, .exhibition-request-layout) > .advanced-filter-search .advanced-filter-advanced { grid-row: auto; }
+}
+@media (max-width: 767px) {
+    .exhibition-admin .exhibition-list-topbar { grid-template-columns: minmax(0, 1fr); }
+    .exhibition-admin .exhibition-list-topbar > .list-toolbar { grid-column: 1; grid-row: auto; }
+    .exhibition-admin .advanced-filter-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.exhibition-admin .organization-list-toolbar > .btn,
+.exhibition-admin .organization-list-toolbar > .btn-group > .btn,
+.exhibition-admin .exhibition-list-topbar > .list-toolbar > .btn { min-height: 38px; }
+@media (max-width: 1199px) {
+    .exhibition-admin .advanced-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 991px) {
+    .exhibition-admin .advanced-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+    .exhibition-admin .advanced-filter-grid { grid-template-columns: minmax(0, 1fr); }
+    .exhibition-admin .advanced-filter-search-bar { flex-wrap: wrap; }
+}
+
+/* Equal-height toolbar hit targets, including the integrated search field. */
+.exhibition-admin .exhibition-search-control { min-height: 44px; }
+.exhibition-admin .advanced-filter-search-actions > .btn,
+.exhibition-admin .organization-list-toolbar > .btn,
+.exhibition-admin .organization-list-toolbar > .btn-group > .btn,
+.exhibition-admin .exhibition-request-layout .request-bulk-bar .btn,
+.exhibition-admin .exhibition-list-topbar > .list-toolbar > .btn { min-height: 44px; }

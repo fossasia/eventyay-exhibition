@@ -20,11 +20,12 @@
     {% trans "Submitter" as label_submitter %}
     {% trans "State" as label_state %}
     {% trans "Updated" as label_updated %}
+    <div class="exhibition-request-layout">
     {% include "exhibitors/_filter_form.html" %}
     <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
     {% if exhibition_requests %}
         <div class="request-action-feedback" data-request-feedback></div>
-        <div class="table-responsive"
+        <div class="exhibition-request-scope"
              data-request-actions-url="{% url 'plugins:exhibition:request.actions' organizer=request.event.organizer.slug event=request.event.slug %}"
              data-selection-ids="{{ selectable_ids|join:' ' }}"
              data-request-list>
@@ -36,7 +37,7 @@
                      data-request-skip-approve="{% trans '{count} selected requests cannot be approved and will be skipped.' %}"
                      data-request-skip-reject="{% trans '{count} selected requests cannot be rejected and will be skipped.' %}">
                     <div class="btn-group">
-                        <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" title="{% trans "Download the selected requests, or every request that matches the search and filters" %}">
+                        <button type="button" class="btn btn-default dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" title="{% trans "Download the selected requests, or every request that matches the search and filters" %}">
                             <i class="fa fa-download"></i> {% trans "Download requests" %}
                             <span class="caret"></span>
                         </button>
@@ -47,16 +48,17 @@
                     </div>
                     <span class="request-bulk-count text-muted" data-request-selected-count></span>
                     <span class="request-bulk-buttons">
-                        <button type="button" class="btn btn-success btn-sm request-action-btn request-action-approve" data-request-bulk="approve" disabled>
+                        <button type="button" class="btn btn-success request-action-btn request-action-approve" data-request-bulk="approve" disabled>
                             <i class="fa fa-check"></i> {% trans "Approve selected" %}
                         </button>
-                        <button type="button" class="btn btn-danger btn-sm request-action-btn request-action-reject" data-request-bulk="reject" disabled>
+                        <button type="button" class="btn btn-danger request-action-btn request-action-reject" data-request-bulk="reject" disabled>
                             <i class="fa fa-times"></i> {% trans "Reject selected" %}
                         </button>
                     </span>
                 </div>
                 <p class="request-bulk-hint text-muted" data-request-bulk-hint hidden></p>
             {% endif %}
+            <div class="table-responsive">
             <table class="table table-hover">
                 <thead>
                 <tr>
@@ -157,6 +159,7 @@
                 {% endfor %}
                 </tbody>
             </table>
+            </div>
         </div>
     {% else %}
         <div class="empty-collection">
@@ -168,6 +171,7 @@
         </div>
     {% endif %}
     {% include "pretixcontrol/pagination.html" %}
+    </div>
     </div>
     {% if can_manage %}
         <div data-request-i18n

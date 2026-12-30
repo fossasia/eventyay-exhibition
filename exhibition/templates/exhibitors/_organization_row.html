@@ -58,11 +58,11 @@
     <td class="text-right flip">
         {% if "can_change_event_settings" in request.eventpermset %}
             <a href="{% url "plugins:exhibition:edit" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Edit" %}" data-toggle="tooltip"><i class="fa fa-edit" aria-hidden="true"></i> <span class="exhibition-edit-label">{% trans "Edit" %}</span></a>
-            <details class="exhibition-row-actions">
-                <summary class="btn btn-default btn-sm" aria-label="{% blocktrans trimmed with name=e.name %}More actions for {{ name }}{% endblocktrans %}">
-                    <i class="fa fa-ellipsis-h" aria-hidden="true"></i>
-                </summary>
-                <div class="exhibition-row-actions-list">
+            <button type="button" class="btn btn-default btn-sm exhibition-row-menu-trigger" popovertarget="exhibition-actions-{{ e.id }}"
+                    aria-label="{% blocktrans trimmed with name=e.name %}More actions for {{ name }}{% endblocktrans %}" aria-controls="exhibition-actions-{{ e.id }}" aria-expanded="false">
+                <i class="fa fa-ellipsis-h" aria-hidden="true"></i>
+            </button>
+            <div class="exhibition-row-actions-list" id="exhibition-actions-{{ e.id }}" popover="auto">
                     <button type="button" class="btn btn-default btn-sm exhibitor-copy-key" data-url="{% url "plugins:exhibition:copy_key" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}" data-copied-label="{% trans "Copied!" %}" data-failed-label="{% trans "Copy failed" %}" title="{% trans "Key" %}" data-toggle="tooltip"><i class="fa fa-copy" aria-hidden="true"></i> {% trans "Copy key" %}</button>
                     <a href="{% url "plugins:exhibition:vouchers" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Vouchers" %}" data-toggle="tooltip"><i class="fa fa-ticket" aria-hidden="true"></i> {% trans "Vouchers" %}</a>
                     {% if e.is_exhibitor %}
@@ -83,8 +83,7 @@
                         </form>
                     {% endif %}
                     <a href="{% url "plugins:exhibition:delete" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-delete btn-danger btn-sm" title="{% trans "Delete" %}" data-toggle="tooltip"><i class="fa fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</a>
-                </div>
-            </details>
+            </div>
             {% if reorder_enabled %}
                 <button type="button" draggable="true" class="btn btn-default btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
                     <i class="fa fa-arrows"></i>
