@@ -24,6 +24,7 @@ from .models import (
     exhibition_general_settings,
     waiting_list_sales_open,
 )
+from .utils import parse_id
 from .waitinglist import (
     assign_automatically,
     waiting_list_enabled,
@@ -135,7 +136,8 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             qs = qs.filter(invite_redeemed_at__isnull=False)
         product = self.request.GET.get("product")
         if product:
-            qs = qs.filter(product_id=product)
+            product_id = parse_id(product)
+            qs = qs.none() if product_id is None else qs.filter(product_id=product_id)
         return qs
 
     def get_sales_estimate(self):
