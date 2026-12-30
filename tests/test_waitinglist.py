@@ -286,7 +286,7 @@ def test_invite_requires_at_least_one_hour(event):
         _quota(event, product)
         settings_obj = _enable_waiting_list(event)
         form = ExhibitionWaitingListSettingsForm(
-            {"waiting_list_enabled": True, "waiting_list_auto": True, "waiting_list_hours": 0},
+            {"waiting_list_auto": True, "waiting_list_hours": 0},
             instance=settings_obj,
         )
         assert not form.is_valid()

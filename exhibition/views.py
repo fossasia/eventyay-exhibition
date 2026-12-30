@@ -72,6 +72,7 @@ from .forms import (
     ExhibitionRequestReviewForm,
     ExhibitionRequestReviewNotesForm,
     ExhibitionRequestSocialLinkFormSet,
+    ExhibitionWaitingListSettingsForm,
     ExhibitorDeviceDefaultsForm,
     ExhibitorDeviceProvisionForm,
     ExhibitorExtraLinkFormSet,
@@ -510,13 +511,14 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     def get_active_tab(self):
         tab = self.request.GET.get("tab") or self.request.POST.get("tab") or self.active_tab
-        if tab not in {"general", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
+        if tab not in {"general", "general_waitinglist", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
             return "exhibitors"
         return tab
 
     def get_settings_url(self, tab):
         route_names = {
             "general": "plugins:exhibition:settings.general",
+            "general_waitinglist": "plugins:exhibition:settings.general.waitinglist",
             "call": "plugins:exhibition:settings.call",
             "sponsors": "plugins:exhibition:settings.sponsors",
             "vouchers": "plugins:exhibition:settings.vouchers",
@@ -563,6 +565,10 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
                 settings
             )
+        elif ctx["active_tab"] == "general_waitinglist":
+            ctx["waitinglist_settings_form"] = kwargs.get(
+                "waitinglist_settings_form"
+            ) or ExhibitionWaitingListSettingsForm(instance=settings)
 
         edit_group_forms = kwargs.get("edit_group_forms", {})
         sponsor_groups = list(
@@ -676,6 +682,15 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
             settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
             messages.success(request, _("Settings have been saved."))
             return redirect(self.get_settings_url("general"))
+
+        if action == "save_waitinglist_settings":
+            form = ExhibitionWaitingListSettingsForm(request.POST, instance=settings)
+            if not form.is_valid():
+                return self.render_to_response(self.get_context_data(waitinglist_settings_form=form))
+            form.save()
+            settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": form.changed_data}, user=request.user)
+            messages.success(request, _("Settings have been saved."))
+            return redirect(self.get_settings_url("general_waitinglist"))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")

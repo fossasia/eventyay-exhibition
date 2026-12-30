@@ -31,7 +31,7 @@
       </a>
       <ul class="nav nav-second-level">
         <li>
-          <a href="{% url 'plugins:exhibition:settings.general' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'settings.general' %}class="active"{% endif %}>
+          <a href="{% url 'plugins:exhibition:settings.general' organizer=request.event.organizer.slug event=request.event.slug %}" {% if url_name == 'settings.general' or url_name == 'settings.general.waitinglist' %}class="active"{% endif %}>
             <span class="sidebar-text">{% trans "General" %}</span>
           </a>
         </li>

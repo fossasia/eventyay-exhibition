@@ -278,6 +278,11 @@ urlpatterns = [
         name="settings.general",
     ),
     path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/general/waitinglist",
+        SettingsView.as_view(active_tab="general_waitinglist"),
+        name="settings.general.waitinglist",
+    ),
+    path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/exhibitors",
         SettingsView.as_view(active_tab="exhibitors"),
         name="settings.exhibitors",

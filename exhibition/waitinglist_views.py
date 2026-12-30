@@ -14,7 +14,7 @@ from eventyay.base.i18n import get_language_without_region
 from eventyay.control.permissions import EventPermissionRequiredMixin
 from eventyay.presale.views import EventViewMixin
 
-from .forms import ExhibitionWaitingListForm, ExhibitionWaitingListSettingsForm
+from .forms import ExhibitionWaitingListForm
 from .mail import send_waiting_list_joined
 from .models import (
     LOG_WAITINGLIST_DELETED,
@@ -154,7 +154,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
         ctx["selected_product"] = selected_product
         ctx["filtered"] = bool(status in ("w", "s", "r") or selected_product)
         ctx["wl_settings"] = waiting_list_settings(self.request.event)
-        ctx["settings_form"] = ExhibitionWaitingListSettingsForm(instance=ctx["wl_settings"])
         ctx["products"] = ExhibitionProduct.objects.filter(event=self.request.event).order_by("position", "id")
         ctx["estimate"] = self.get_sales_estimate()
         sales_open = waiting_list_sales_open(self.request.event)
@@ -186,22 +185,6 @@ class ExhibitionWaitingListIndexView(ExhibitionWaitingListMixin, ListView):
             return redirect(request.path)
 
         action = request.POST.get("action")
-        if action == "settings":
-            form = ExhibitionWaitingListSettingsForm(
-                request.POST,
-                instance=waiting_list_settings(request.event),
-            )
-            if form.is_valid():
-                form.save()
-                messages.success(request, _("Waiting list settings saved."))
-            else:
-                messages.error(request, _("Please correct the errors below."))
-                self.object_list = self.get_queryset()
-                ctx = self.get_context_data()
-                ctx["settings_form"] = form
-                return self.render_to_response(ctx)
-            return redirect(request.path)
-
         if action == "auto":
             sent = assign_automatically(request.event, user=request.user, force=True)
             messages.success(
