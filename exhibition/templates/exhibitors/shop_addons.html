@@ -1,8 +1,12 @@
 {% extends "exhibitors/shop_checkout_base.html" %}
 {% load i18n %}
-{% load bootstrap3 %}
-{% load money %}
+{% load static %}
 {% load presale_locale %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'exhibition/css/shop-addons.css' %}">
+{% endblock %}
 
 {% block inner %}
     <p>{% trans "For some of the packages in your cart, you can choose additional options before you continue." %}</p>
@@ -19,8 +23,8 @@
                     </summary>
                     <div class="panel-body">
                         {% for cat_group in base_item.categories %}
-                            <fieldset style="margin-bottom: 25px;">
-                                <legend style="font-size: 16px; font-weight: bold; border-bottom: 1px solid #eee; padding-bottom: 5px;">
+                            <fieldset class="exhibition-addon-category">
+                                <legend>
                                     {{ cat_group.category.name|event_localize }}
                                 </legend>
                                 {% if cat_group.category.description %}
@@ -54,90 +58,55 @@
                                 </p>
 
                                 {% if cat_group.rule.max_count == 1 and not cat_group.rule.multi_allowed %}
-                                    <div class="radio-group" style="padding-left: 10px;">
+                                    <div class="exhibition-addon-options">
                                         {% if cat_group.rule.min_count == 0 %}
-                                            <div class="radio">
-                                                <label>
-                                                    <input type="radio" name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}" value=""
-                                                           {% if not cat_group.selected_product_id %}checked{% endif %}>
+                                            <div class="exhibition-addon-option exhibition-addon-option--none">
+                                                <input type="radio" name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}" value=""
+                                                       id="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-none"
+                                                       {% if not cat_group.selected_product_id %}checked{% endif %}>
+                                                <label for="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-none">
                                                     <em>{% trans "None" %}</em>
                                                 </label>
                                             </div>
                                         {% endif %}
                                         {% for prod in cat_group.products %}
-                                            <div class="radio">
-                                                <label {% if prod.sold_out %}class="text-muted"{% endif %}>
-                                                    <input type="radio" name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}" value="{{ prod.pk }}"
-                                                           {% if cat_group.selected_product_id == prod.pk %}checked{% endif %}
-                                                           {% if prod.sold_out %}disabled{% endif %}>
-                                                    <strong>{{ prod.name|event_localize }}</strong>
-                                                    {% if prod.description %}
-                                                        <span class="text-muted">— {{ prod.description|event_localize }}</span>
-                                                    {% endif %}
-                                                    <span class="pull-right flip">
-                                                        {% if prod.sold_out %}
-                                                            <span class="label label-danger">{% trans "Sold out" %}</span>
-                                                        {% elif cat_group.rule.price_included %}
-                                                            <span class="text-success font-weight-bold">{% trans "Free" %}</span>
-                                                        {% else %}
-                                                            {% if prod.display_original_price %}
-                                                                <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
-                                                                <ins>{{ prod.price|money:exhibition_currency }}</ins>
-                                                            {% else %}
-                                                                <strong>{{ prod.price|money:exhibition_currency }}</strong>
-                                                            {% endif %}
-                                                        {% endif %}
-                                                    </span>
-                                                </label>
+                                            <div class="exhibition-addon-option exhibition-addon-option--radio{% if prod.sold_out %} exhibition-addon-option--unavailable{% endif %}">
+                                                <input type="radio" name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}" value="{{ prod.pk }}"
+                                                       id="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                       aria-describedby="addon-price-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% if prod.description %} addon-description-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% endif %}"
+                                                       {% if cat_group.selected_product_id == prod.pk %}checked{% endif %}
+                                                       {% if prod.sold_out %}disabled{% endif %}>
+                                                {% include "exhibitors/_shop_addon_product.html" %}
+                                                {% include "exhibitors/_shop_addon_price.html" %}
                                             </div>
                                         {% endfor %}
                                     </div>
                                 {% else %}
-                                    <div class="table-responsive">
-                                        <table class="table table-condensed">
-                                            <thead>
-                                                <tr>
-                                                    <th>{% trans "Option" %}</th>
-                                                    <th class="text-right">{% trans "Price" %}</th>
-                                                    <th style="width: 120px;" class="text-right">{% trans "Quantity" %}</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {% for prod in cat_group.products %}
-                                                    <tr>
-                                                        <td>
-                                                            <strong>{{ prod.name|event_localize }}</strong>
-                                                            {% if prod.description %}
-                                                                <br><small class="text-muted">{{ prod.description|event_localize }}</small>
-                                                            {% endif %}
-                                                        </td>
-                                                        <td class="text-right">
-                                                            {% if prod.sold_out %}
-                                                                <span class="label label-danger">{% trans "Sold out" %}</span>
-                                                            {% elif cat_group.rule.price_included %}
-                                                                <span class="text-success font-weight-bold">{% trans "Free" %}</span>
-                                                            {% elif prod.display_original_price %}
-                                                                <del>{{ prod.display_original_price|money:exhibition_currency }}</del>
-                                                                <ins>{{ prod.price|money:exhibition_currency }}</ins>
-                                                            {% else %}
-                                                                {{ prod.price|money:exhibition_currency }}
-                                                            {% endif %}
-                                                        </td>
-                                                        <td class="text-right">
-                                                            {% if prod.sold_out %}
-                                                                <span class="text-muted">—</span>
-                                                            {% else %}
-                                                                <input type="number" class="form-control text-right"
-                                                                       name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}_{{ prod.pk }}"
-                                                                       value="{{ prod.selected_count|default:0 }}"
-                                                                       min="0"
-                                                                       max="{% if not cat_group.rule.multi_allowed %}1{% else %}{{ cat_group.rule.max_count }}{% endif %}">
-                                                            {% endif %}
-                                                        </td>
-                                                    </tr>
-                                                {% endfor %}
-                                            </tbody>
-                                        </table>
+                                    <div class="exhibition-addon-options">
+                                        {% for prod in cat_group.products %}
+                                            <div class="exhibition-addon-option exhibition-addon-option--quantity{% if prod.sold_out %} exhibition-addon-option--unavailable{% endif %}">
+                                                {% include "exhibitors/_shop_addon_product.html" with quantity=True %}
+                                                {% include "exhibitors/_shop_addon_price.html" %}
+                                                <div class="exhibition-addon-quantity">
+                                                    {% if prod.sold_out %}
+                                                        <span class="text-muted">—</span>
+                                                    {% else %}
+                                                        <label for="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                               id="addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">
+                                                            {% trans "Quantity" %}
+                                                        </label>
+                                                        <input type="number" class="form-control text-right"
+                                                               id="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                               aria-labelledby="addon-name-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }} addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                               aria-describedby="addon-price-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% if prod.description %} addon-description-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% endif %}"
+                                                               name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}_{{ prod.pk }}"
+                                                               value="{{ prod.selected_count|default:0 }}"
+                                                               min="0"
+                                                               max="{% if not cat_group.rule.multi_allowed %}1{% else %}{{ cat_group.rule.max_count }}{% endif %}">
+                                                    {% endif %}
+                                                </div>
+                                            </div>
+                                        {% endfor %}
                                     </div>
                                 {% endif %}
                             </fieldset>
