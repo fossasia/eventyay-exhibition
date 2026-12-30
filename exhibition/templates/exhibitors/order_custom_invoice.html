@@ -32,7 +32,7 @@
         </fieldset>
         <div class="form-group submit-group">
             <a class="btn btn-default" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "Cancel" %}</a>
-            <button class="btn btn-default" type="submit" name="action" value="preview">{% trans "Preview PDF" %}</button>
+            <button class="btn btn-default" type="submit" name="action" value="preview" formtarget="_blank">{% trans "Preview PDF" %}</button>
             <button class="btn btn-primary btn-save" type="submit" name="action" value="issue">{% trans "Issue invoice" %}</button>
         </div>
     </form>

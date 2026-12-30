@@ -17,7 +17,7 @@
         </fieldset>
         <div class="form-group submit-group">
             <a class="btn btn-default" href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Cancel" %}</a>
-            <button type="submit" class="btn btn-default" name="action" value="preview">{% trans "Preview PDF" %}</button>
+            <button type="submit" class="btn btn-default" name="action" value="preview" formtarget="_blank">{% trans "Preview PDF" %}</button>
             <button type="submit" class="btn btn-primary btn-save">{% trans "Save" %}</button>
         </div>
     </form>

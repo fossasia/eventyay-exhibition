@@ -6,6 +6,10 @@
 
 {% block exhibitors_content %}
     <p>{% trans "Create reusable invoice presentation templates. Changes are applied only to future invoices and never alter an issued invoice." %}</p>
+    <p class="text-muted">
+        {% trans "The default template is applied to future automatic invoices. To review and customize an individual invoice before issuing it, choose Do not generate automatically in Exhibition invoice settings." %}
+        <a href="{% url 'plugins:exhibition:settings.invoice' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Invoice settings" %}</a>
+    </p>
     <p class="text-right">
         <a class="btn btn-primary" href="{% url 'plugins:exhibition:settings.invoice_templates.add' organizer=request.event.organizer.slug event=request.event.slug %}">
             <i class="fa fa-plus" aria-hidden="true"></i> {% trans "Add template" %}
@@ -22,7 +26,7 @@
                         <td>{{ template.updated|date:"SHORT_DATETIME_FORMAT" }}</td>
                         <td>
                             <a class="btn btn-default btn-sm" href="{% url 'plugins:exhibition:settings.invoice_templates.edit' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Edit" %}</a>
-                            <a class="btn btn-default btn-sm" href="{% url 'plugins:exhibition:settings.invoice_templates.preview' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Preview PDF" %}</a>
+                            <a class="btn btn-default btn-sm" target="_blank" rel="noopener" href="{% url 'plugins:exhibition:settings.invoice_templates.preview' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Preview PDF" %}</a>
                             <a class="btn btn-danger btn-sm" href="{% url 'plugins:exhibition:settings.invoice_templates.delete' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Delete" %}</a>
                         </td>
                     </tr>
