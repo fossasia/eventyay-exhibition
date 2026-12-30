@@ -6,6 +6,7 @@
 {% block custom_header %}
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'exhibition/css/shop-addons.css' %}">
+    <script defer src="{% static 'exhibition/js/shop-addon-quantity.js' %}"></script>
 {% endblock %}
 
 {% block inner %}
@@ -95,14 +96,26 @@
                                                                id="addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}">
                                                             {% trans "Quantity" %}
                                                         </label>
-                                                        <input type="number" class="form-control text-right"
-                                                               id="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
-                                                               aria-labelledby="addon-name-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }} addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
-                                                               aria-describedby="addon-price-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% if prod.description %} addon-description-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% endif %}"
-                                                               name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}_{{ prod.pk }}"
-                                                               value="{{ prod.selected_count|default:0 }}"
-                                                               min="0"
-                                                               max="{% if not cat_group.rule.multi_allowed %}1{% else %}{{ cat_group.rule.max_count }}{% endif %}">
+                                                        <div class="exhibition-addon-stepper" data-addon-stepper>
+                                                            <button type="button" class="exhibition-addon-step" data-addon-step="-1"
+                                                                    aria-label="{% blocktrans trimmed with name=prod.name|event_localize %}Decrease quantity for {{ name }}{% endblocktrans %}"
+                                                                    aria-controls="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}" hidden>
+                                                                <span aria-hidden="true">−</span>
+                                                            </button>
+                                                            <input type="number" class="form-control"
+                                                                   id="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                                   aria-labelledby="addon-name-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }} addon-quantity-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}"
+                                                                   aria-describedby="addon-price-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% if prod.description %} addon-description-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}{% endif %}"
+                                                                   name="addon_{{ base_item.index }}_{{ cat_group.rule.pk }}_{{ prod.pk }}"
+                                                                   value="{{ prod.selected_count|default:0 }}"
+                                                                   min="0"
+                                                                   max="{% if not cat_group.rule.multi_allowed %}1{% else %}{{ cat_group.rule.max_count }}{% endif %}">
+                                                            <button type="button" class="exhibition-addon-step" data-addon-step="1"
+                                                                    aria-label="{% blocktrans trimmed with name=prod.name|event_localize %}Increase quantity for {{ name }}{% endblocktrans %}"
+                                                                    aria-controls="addon-{{ base_item.index }}-{{ cat_group.rule.pk }}-{{ prod.pk }}" hidden>
+                                                                <span aria-hidden="true">+</span>
+                                                            </button>
+                                                        </div>
                                                     {% endif %}
                                                 </div>
                                             </div>

@@ -459,6 +459,15 @@ def test_checkout_addon_quantity_rows_keep_included_price_and_validation(event, 
     assert quantity["max"] == ("2" if multi_allowed else "1")
     assert quantity["value"] == "0"
     row = quantity.find_parent(class_="exhibition-addon-option")
+    stepper = quantity.find_parent(attrs={"data-addon-stepper": True})
+    assert stepper is not None
+    for direction, label in (("-1", "Decrease quantity for Staff pass"), ("1", "Increase quantity for Staff pass")):
+        button = stepper.find("button", attrs={"data-addon-step": direction})
+        assert button["type"] == "button"
+        assert button["aria-controls"] == quantity["id"]
+        assert button["aria-label"] == label
+        assert button.has_attr("hidden")
+    assert "sr-only" in row.find(id=quantity["aria-labelledby"].split()[-1])["class"]
     assert row.select_one("a.productpicture")["href"] == pictured.picture.url
     assert row.select_one(".exhibition-addon-price").get_text(strip=True) == "Free"
     assert row.find(id=quantity["aria-describedby"]).get_text(strip=True) == "Free"

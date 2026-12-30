@@ -31,7 +31,7 @@
 }
 
 #addons_group .exhibition-addon-option--quantity {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 22%) minmax(5em, 100px);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22%) minmax(8em, 135px);
 }
 
 #addons_group .exhibition-addon-option:focus-within {
@@ -121,7 +121,7 @@
     }
 
     #addons_group .exhibition-addon-option--quantity {
-        grid-template-columns: minmax(0, 1fr) minmax(5em, 100px);
+        grid-template-columns: minmax(0, 1fr) minmax(8em, 135px);
     }
 
     #addons_group .exhibition-addon-option--quantity .exhibition-addon-product {
@@ -131,4 +131,55 @@
     #addons_group .exhibition-addon-price {
         text-align: start;
     }
+}
+
+/* Enhanced input remains an ordinary editable number input if JS is unavailable. */
+#addons_group .exhibition-addon-stepper[data-stepper-ready] {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+    align-items: stretch;
+    width: 100%;
+    min-height: 40px;
+    border: 1px solid #d2dce5;
+    border-radius: 8px;
+    background: #fff;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
+}
+#addons_group .exhibition-addon-stepper[data-stepper-ready] .form-control {
+    height: 40px;
+    min-height: 40px;
+    appearance: textfield;
+    text-align: center;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 0;
+    border-inline: 1px solid #e4eaf0;
+    border-radius: 0;
+    padding: 0 2px;
+    box-shadow: none;
+    background: #fff;
+}
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input::-webkit-inner-spin-button,
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+#addons_group .exhibition-addon-step {
+    border: 0;
+    color: var(--color-primary, #2185d0);
+    background: #f6f9fc;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+}
+#addons_group .exhibition-addon-step:not(:disabled):hover { background: #e6f0fa; }
+#addons_group .exhibition-addon-step:disabled { color: #aeb8c3; cursor: not-allowed; background: #f6f7f8; }
+#addons_group .exhibition-addon-stepper:focus-within { border-color: var(--color-primary, #2185d0); box-shadow: 0 0 0 2px rgba(33, 133, 208, .14); }
+#addons_group .exhibition-addon-step:focus-visible,
+#addons_group .exhibition-addon-stepper[data-stepper-ready] input:focus-visible { outline: 2px solid var(--color-primary, #2185d0); outline-offset: -2px; }
+@media (max-width: 767px) {
+    #addons_group .exhibition-addon-stepper[data-stepper-ready] { min-height: 44px; }
+    #addons_group .exhibition-addon-stepper[data-stepper-ready] .form-control { min-height: 44px; height: 44px; font-size: 16px; }
 }
