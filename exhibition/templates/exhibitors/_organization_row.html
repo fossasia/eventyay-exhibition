@@ -44,7 +44,7 @@
                 {% if e.published %}
                     <span class="label label-success">{% trans "Published" %}</span>
                 {% else %}
-                    <span class="text-muted">{% trans "Not published" %}</span>
+                    <span class="label label-default">{% trans "Not published" %}</span>
                 {% endif %}
                 {% if e.active and e.missing_public_images %}
                     <i class="fa fa-exclamation-triangle text-warning" role="img" tabindex="0" title="{% trans "The public Exhibition page requires a logo." %}" aria-label="{% trans "The public Exhibition page requires a logo." %}" data-toggle="tooltip"></i>
@@ -57,28 +57,36 @@
     {% endif %}
     <td class="text-right flip">
         {% if "can_change_event_settings" in request.eventpermset %}
-            <a href="{% url "plugins:exhibition:edit" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Edit" %}" data-toggle="tooltip"><i class="fa fa-edit"></i></a>
-            <button type="button" class="btn btn-default btn-sm exhibitor-copy-key" data-url="{% url "plugins:exhibition:copy_key" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}" data-copied-label="{% trans "Copied!" %}" data-failed-label="{% trans "Copy failed" %}" title="{% trans "Key" %}" data-toggle="tooltip"><i class="fa fa-copy"></i></button>
-            <a href="{% url "plugins:exhibition:vouchers" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Vouchers" %}" data-toggle="tooltip"><i class="fa fa-ticket"></i></a>
-            {% if e.is_exhibitor %}
-                <a href="{% url "plugins:exhibition:devices" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Lead-scanning devices" %}" data-toggle="tooltip"><i class="fa fa-mobile"></i></a>
-            {% else %}
-                <span data-toggle="tooltip" title="{% trans "Lead scanning is only available to exhibitors. Mark this sponsor as an exhibitor too to enable it." %}">
-                    <button type="button" class="btn btn-default btn-sm" disabled><i class="fa fa-mobile"></i></button>
-                </span>
-            {% endif %}
-            {% if publish_url %}
-                <form action="{{ publish_url }}{% if query_string %}?{{ query_string }}{% endif %}" method="post" class="organization-row-publish">
-                    {% csrf_token %}
-                    <input type="hidden" name="selected" value="{{ e.id }}">
-                    <button type="submit" name="action" value="{% if e.published %}unpublish{% else %}publish{% endif %}" class="btn btn-default btn-sm" title="{% if e.published %}{% trans "Remove from the public website" %}{% else %}{% trans "Show on the public website" %}{% endif %}" data-toggle="tooltip">
-                        <i class="fa {% if e.published %}fa-eye-slash{% else %}fa-eye{% endif %}"></i>
-                    </button>
-                </form>
-            {% endif %}
-            <a href="{% url "plugins:exhibition:delete" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-delete btn-danger btn-sm" title="{% trans "Delete" %}" data-toggle="tooltip"><i class="fa fa-trash"></i></a>
+            <a href="{% url "plugins:exhibition:edit" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Edit" %}" data-toggle="tooltip"><i class="fa fa-edit" aria-hidden="true"></i> <span class="exhibition-edit-label">{% trans "Edit" %}</span></a>
+            <details class="exhibition-row-actions">
+                <summary class="btn btn-default btn-sm" aria-label="{% blocktrans trimmed with name=e.name %}More actions for {{ name }}{% endblocktrans %}">
+                    <i class="fa fa-ellipsis-h" aria-hidden="true"></i>
+                </summary>
+                <div class="exhibition-row-actions-list">
+                    <button type="button" class="btn btn-default btn-sm exhibitor-copy-key" data-url="{% url "plugins:exhibition:copy_key" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}" data-copied-label="{% trans "Copied!" %}" data-failed-label="{% trans "Copy failed" %}" title="{% trans "Key" %}" data-toggle="tooltip"><i class="fa fa-copy" aria-hidden="true"></i> {% trans "Copy key" %}</button>
+                    <a href="{% url "plugins:exhibition:vouchers" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Vouchers" %}" data-toggle="tooltip"><i class="fa fa-ticket" aria-hidden="true"></i> {% trans "Vouchers" %}</a>
+                    {% if e.is_exhibitor %}
+                        <a href="{% url "plugins:exhibition:devices" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-default btn-sm" title="{% trans "Lead-scanning devices" %}" data-toggle="tooltip"><i class="fa fa-mobile" aria-hidden="true"></i> {% trans "Lead-scanning devices" %}</a>
+                    {% else %}
+                        <span data-toggle="tooltip" title="{% trans "Lead scanning is only available to exhibitors. Mark this sponsor as an exhibitor too to enable it." %}">
+                            <button type="button" class="btn btn-default btn-sm" disabled><i class="fa fa-mobile" aria-hidden="true"></i> {% trans "Lead-scanning devices" %}</button>
+                        </span>
+                    {% endif %}
+                    {% if publish_url %}
+                        <form action="{{ publish_url }}{% if query_string %}?{{ query_string }}{% endif %}" method="post" class="organization-row-publish">
+                            {% csrf_token %}
+                            <input type="hidden" name="selected" value="{{ e.id }}">
+                            <button type="submit" name="action" value="{% if e.published %}unpublish{% else %}publish{% endif %}" class="btn btn-default btn-sm" title="{% if e.published %}{% trans "Remove from the public website" %}{% else %}{% trans "Show on the public website" %}{% endif %}" data-toggle="tooltip">
+                                <i class="fa {% if e.published %}fa-eye-slash{% else %}fa-eye{% endif %}" aria-hidden="true"></i>
+                                {% if e.published %}{% trans "Unpublish" %}{% else %}{% trans "Publish" %}{% endif %}
+                            </button>
+                        </form>
+                    {% endif %}
+                    <a href="{% url "plugins:exhibition:delete" organizer=request.event.organizer.slug event=request.event.slug pk=e.id %}?type={{ organization_type }}&amp;next={{ request.get_full_path|urlencode }}" class="btn btn-delete btn-danger btn-sm" title="{% trans "Delete" %}" data-toggle="tooltip"><i class="fa fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</a>
+                </div>
+            </details>
             {% if reorder_enabled %}
-                <button type="button" draggable="true" class="btn btn-primary btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
+                <button type="button" draggable="true" class="btn btn-default btn-sm dragsort-button" title="{% trans 'Move' %}" aria-label="{% trans 'Move' %}" data-toggle="tooltip">
                     <i class="fa fa-arrows"></i>
                 </button>
             {% endif %}

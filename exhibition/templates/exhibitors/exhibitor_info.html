@@ -5,7 +5,6 @@
 {% block custom_header %}
     {{ block.super }}
     <link rel="stylesheet" href="{% static 'exhibition/css/dragsort-table.css' %}">
-    <link rel="stylesheet" href="{% static 'exhibition/css/list-controls.css' %}">
     <script defer src="{% static 'exhibition/js/list-filters.js' %}"></script>
     <script defer src="{% static 'orga/js/dragsort.js' %}"></script>
     <script defer src="{% static 'exhibition/js/copy-key.js' %}"></script>
@@ -22,6 +21,7 @@
     {% else %}
         {% url 'plugins:exhibition:add' organizer=request.event.organizer.slug event=request.event.slug as add_url %}
     {% endif %}
+    <div class="exhibition-organization-layout">
     {% include "exhibitors/_filter_form.html" %}
     <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
     {% if exhibitors|length == 0 %}
@@ -59,9 +59,6 @@
         {% endif %}
         <div class="organization-list-toolbar">
             {% if "can_change_event_settings" in request.eventpermset %}
-                <a href="{{ add_url }}" class="btn btn-default"><i class="fa fa-plus"></i>
-                    {% if organization_type == 'sponsor' %}{% trans "Add a Sponsor" %}{% elif organization_type == 'exhibitor' %}{% trans "Add an Exhibitor" %}{% else %}{% trans "Add an Exhibitor or Sponsor" %}{% endif %}
-                </a>
                 <div class="btn-group">
                     <button type="button" class="btn btn-default dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" title="{% trans "Download all data of the selected entries, or of every entry that matches the search and filters" %}">
                         <i class="fa fa-download"></i>
@@ -83,11 +80,11 @@
                     {% trans "Publish selected" as label_publish %}
                     {% trans "Unpublish selected" as label_unpublish %}
                     <div class="btn-group organization-publish-actions" data-organization-publish-group>
-                        <button type="submit" form="organization-publish" name="action" value="publish_all" class="btn btn-primary" data-organization-publish-submit>
+                        <button type="submit" form="organization-publish" name="action" value="publish_all" class="btn btn-default" data-organization-publish-submit>
                             <i class="fa fa-globe" data-organization-publish-icon></i>
                             <span data-organization-publish-label>{{ label_publish_all }}</span>
                         </button>
-                        <button type="button" class="btn btn-primary dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                        <button type="button" class="btn btn-default dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
                             <span class="caret"></span>
                             <span class="sr-only">{% trans "Choose a publishing action" %}</span>
                         </button>
@@ -118,6 +115,9 @@
                         </ul>
                     </div>
                 {% endif %}
+                <a href="{{ add_url }}" class="btn btn-primary"><i class="fa fa-plus"></i>
+                    {% if organization_type == 'sponsor' %}{% trans "Add a Sponsor" %}{% elif organization_type == 'exhibitor' %}{% trans "Add an Exhibitor" %}{% else %}{% trans "Add an Exhibitor or Sponsor" %}{% endif %}
+                </a>
                 <span class="text-muted" data-organization-selected-count></span>
             {% endif %}
         </div>
@@ -148,7 +148,7 @@
                         <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name %}</th>
                         <th>{% trans "Group" %}</th>
                         {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers %}</th>{% endif %}
-                        <th class="action-col-2"></th>
+                        <th class="action-col-2 text-right">{% trans "Actions" %}</th>
                     </tr>
                     </thead>
                     {% for section in sponsor_group_sections %}
@@ -178,7 +178,7 @@
                         <th>{% include "exhibitors/_sort_header.html" with field="group" label=label_group %}</th>
                         <th>{% include "exhibitors/_sort_header.html" with field="booth" label=label_booth %}</th>
                         {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers %}</th>{% endif %}
-                        <th class="action-col-2"></th>
+                        <th class="action-col-2 text-right">{% trans "Actions" %}</th>
                     </tr>
                     </thead>
                     <tbody {% if organization_type == 'exhibitor' and reorder_enabled %}dragsort-url="{% url 'plugins:exhibition:exhibitors.reorder' organizer=request.event.organizer.slug event=request.event.slug %}"{% endif %}>
@@ -192,5 +192,6 @@
         {% include "pretixcontrol/pagination.html" %}
         </div>
     {% endif %}
+    </div>
     </div>
 {% endblock %}

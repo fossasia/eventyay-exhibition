@@ -1,0 +1,225 @@
+/* Shared visual language for Exhibition organizer screens only.
+   Keep eventyay's shell, feature-specific CSS, and all existing widgets. */
+.exhibition-admin {
+    --ex-ink: #182436;
+    --ex-muted: #526278;
+    --ex-border: #dbe2eb;
+    --ex-surface: #fff;
+    --ex-soft: #f5f7fa;
+    --ex-hover: #f0f5ff;
+    --ex-primary: #255cd9;
+    --ex-primary-hover: #1d48b5;
+    --ex-radius: 8px;
+    --ex-shadow: 0 1px 2px rgb(24 36 54 / 7%);
+    min-width: 0;
+    color: var(--ex-ink);
+}
+
+.exhibition-admin .text-muted { color: var(--ex-muted); }
+.exhibition-admin #event-nav { margin-bottom: 20px; }
+.exhibition-admin #event-nav .navigation { gap: 12px; flex-wrap: wrap; }
+.exhibition-admin #event-nav h1 {
+    color: var(--ex-ink);
+    font-weight: 600;
+    font-size: clamp(24px, 2.3vw, 30px);
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+}
+.exhibition-admin #event-nav .navigation-button { display: flex; flex-wrap: wrap; gap: 0; }
+.exhibition-admin #event-nav .navigation-button .btn {
+    color: var(--ex-ink);
+    background: var(--ex-surface);
+    border: 1px solid var(--ex-border);
+    box-shadow: none;
+    border-radius: 0;
+    margin: 0;
+}
+.exhibition-admin #event-nav .navigation-button .btn + .btn { margin-inline-start: -1px; }
+.exhibition-admin #event-nav .navigation-button .btn:first-child { border-start-start-radius: var(--ex-radius); border-end-start-radius: var(--ex-radius); }
+.exhibition-admin #event-nav .navigation-button .btn:last-child { border-start-end-radius: var(--ex-radius); border-end-end-radius: var(--ex-radius); }
+.exhibition-admin #event-nav .navigation-button .btn:hover { background: var(--ex-hover); color: var(--ex-primary-hover); }
+
+/* Toolbars and filters have one consistent height and spacing. */
+.exhibition-admin .exhibition-list-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 18px;
+}
+.exhibition-admin .exhibition-list-topbar > .advanced-filter-search { flex: 0 1 620px; width: auto; }
+.exhibition-admin .list-toolbar,
+.exhibition-admin .organization-list-toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 0 0 16px;
+}
+.exhibition-admin .exhibition-list-topbar > .list-toolbar { margin: 0; margin-inline-start: auto; }
+.exhibition-admin .advanced-filter-search {
+    margin: 0 0 16px;
+    min-width: 0;
+    gap: 12px;
+}
+.exhibition-admin .exhibition-list-topbar > .advanced-filter-search { margin: 0; }
+.exhibition-admin .advanced-filter-search-bar { gap: 8px; align-items: center; }
+.exhibition-admin .advanced-filter-search-query-group { flex: 1 1 220px; max-width: 420px; }
+.exhibition-admin .advanced-filter-search-actions { gap: 8px; }
+.exhibition-admin .advanced-filter-search .form-control,
+.exhibition-admin .form-control:not([type="file"]):not(textarea) { min-height: 36px; border-color: var(--ex-border); border-radius: 6px; box-shadow: none; }
+.exhibition-admin .advanced-filter-search .input-group .form-control { border-start-end-radius: 0; border-end-end-radius: 0; }
+.exhibition-admin .advanced-filter-search .input-group-btn .btn { border-start-start-radius: 0; border-end-start-radius: 0; }
+.exhibition-admin .advanced-filter-search .input-group-btn .btn-primary { background: var(--ex-surface); color: var(--ex-primary); border-color: var(--ex-border); }
+.exhibition-admin .advanced-filter-search .input-group-btn .btn-primary:hover { background: var(--ex-hover); }
+.exhibition-admin .advanced-filter-advanced {
+    background: var(--ex-surface);
+    border-color: var(--ex-border);
+    border-radius: var(--ex-radius);
+    padding: 16px;
+    box-shadow: var(--ex-shadow);
+    margin-top: 0;
+}
+.exhibition-admin .advanced-filter-field { flex: 1 1 180px; }
+.exhibition-admin .advanced-filter-footer { border-color: var(--ex-border); }
+.exhibition-admin .advanced-filter-toggle .badge { color: var(--ex-ink); background: #e5ebf3; margin-inline-start: 4px; }
+
+/* The organization toolbar stays in its original AJAX selection scope. */
+.exhibition-admin .exhibition-organization-layout { display: grid; grid-template-columns: minmax(285px, .85fr) minmax(0, 1.65fr); gap: 12px; align-items: start; }
+.exhibition-admin .exhibition-organization-layout > .advanced-filter-search { grid-column: 1; grid-row: 1; margin: 0; }
+.exhibition-admin .exhibition-organization-layout > [data-ajax-results-region],
+.exhibition-admin .exhibition-organization-layout [data-organization-select-scope] { display: contents; }
+.exhibition-admin .exhibition-organization-layout [data-organization-select-scope] > form { display: none; }
+.exhibition-admin .exhibition-organization-layout .organization-list-toolbar { grid-column: 2; grid-row: 1; justify-content: flex-end; margin: 0; }
+.exhibition-admin .exhibition-organization-layout [data-organization-select-scope] > :not(form):not(.organization-list-toolbar),
+.exhibition-admin .exhibition-organization-layout [data-ajax-results-region] > .empty-collection { grid-column: 1 / -1; min-width: 0; }
+.exhibition-admin .organization-list-toolbar [data-organization-selected-count]:empty { display: none; }
+.exhibition-admin .organization-publish-actions .dropdown-toggle { border-inline-start-color: var(--ex-border); }
+
+/* Buttons and inputs. Keep inverse/destructive meaning, disabled states, and focus visible. */
+.exhibition-admin .btn { border-radius: 6px; font-weight: 500; box-shadow: none; }
+.exhibition-admin .btn:not(.btn-sm):not(.btn-xs):not(.btn-lg) { min-height: 36px; }
+.exhibition-admin .btn-default { background: var(--ex-surface); color: var(--ex-ink); border: 1px solid #cbd5e1; }
+.exhibition-admin .btn-default:hover:not(:disabled):not(.disabled) { background: var(--ex-hover); border-color: #a9bbd2; color: var(--ex-ink); }
+.exhibition-admin .btn-primary { background: var(--ex-primary); border-color: var(--ex-primary); color: white; }
+.exhibition-admin .btn-primary:hover:not(:disabled):not(.disabled) { background: var(--ex-primary-hover); border-color: var(--ex-primary-hover); }
+.exhibition-admin .btn-danger.btn-sm { background: #fff; color: #b42332; border-color: #f0b7bd; }
+.exhibition-admin .btn-danger.btn-sm:hover { background: #fdebec; color: #8c1c28; }
+.exhibition-admin .btn-default[disabled] { box-shadow: 0 0 0 1px var(--ex-border) inset; }
+.exhibition-admin :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--ex-primary); outline-offset: 2px; }
+.exhibition-admin .form-control:focus { border-color: var(--ex-primary); box-shadow: 0 0 0 2px rgb(37 92 217 / 15%); }
+.exhibition-admin .btn-group > .btn + .btn { margin-inline-start: -1px; }
+.exhibition-admin .btn-group > .btn:not(:first-child) { border-start-start-radius: 0; border-end-start-radius: 0; }
+.exhibition-admin .btn-group > .btn:not(:last-child):not(.dropdown-toggle) { border-start-end-radius: 0; border-end-end-radius: 0; }
+
+/* Tables share a bordered, softly rounded surface rather than heavy striped rows. */
+.exhibition-admin .table-responsive {
+    border: 1px solid var(--ex-border);
+    border-radius: var(--ex-radius);
+    background: var(--ex-surface);
+    box-shadow: var(--ex-shadow);
+    max-width: 100%;
+    margin-bottom: 14px;
+    overflow-x: auto;
+}
+.exhibition-admin .table-responsive > .table { margin-bottom: 0; }
+.exhibition-admin .table { color: var(--ex-ink); background: var(--ex-surface); }
+.exhibition-admin .table > thead > tr > th {
+    background: var(--ex-soft);
+    color: #4c5b70;
+    font-weight: 600;
+    font-size: 13px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--ex-border);
+    vertical-align: middle;
+}
+.exhibition-admin .table > tbody > tr > :is(td, th) { padding: 13px 14px; border-top: 1px solid #e7ecf2; vertical-align: middle; }
+.exhibition-admin .table > tbody > tr:first-child > :is(td, th) { border-top: 0; }
+.exhibition-admin .table-hover > tbody > tr:hover { background: var(--ex-hover); }
+.exhibition-admin .table > tbody > tr > td a:not(.btn):not(.dropdown-item) { color: #2052b8; }
+.exhibition-admin .table .btn-sm { min-width: 30px; min-height: 30px; margin: 2px 0; }
+.exhibition-admin .table .text-right.flip { white-space: nowrap; }
+.exhibition-admin .table th:has(.list-sort) { white-space: nowrap; }
+.exhibition-admin .table .dragsort-button { background: var(--ex-surface); border-color: var(--ex-border); color: var(--ex-muted); }
+.exhibition-admin .exhibition-row-actions { display: inline-block; vertical-align: middle; white-space: normal; }
+.exhibition-admin .exhibition-row-actions summary { list-style: none; cursor: pointer; }
+.exhibition-admin .exhibition-row-actions summary::-webkit-details-marker { display: none; }
+.exhibition-admin .exhibition-row-actions[open] { display: block; }
+.exhibition-admin .exhibition-row-actions-list { display: grid; gap: 3px; background: var(--ex-soft); padding: 6px; margin-top: 5px; border-radius: 6px; text-align: left; }
+.exhibition-admin .exhibition-row-actions-list .btn { display: block; width: 100%; text-align: start; }
+.exhibition-admin .exhibition-row-actions-list .organization-row-publish { display: block; }
+.exhibition-admin .organization-select-col { width: 38px; }
+.exhibition-admin .organization-select-col .batch-select-label { margin-bottom: 0; }
+.exhibition-admin .organization-vouchers-col,
+.exhibition-admin .organization-group-col { white-space: nowrap; }
+.exhibition-admin .reorder-hint { margin: 0; }
+.exhibition-admin .list-sort { display: inline-flex; gap: 2px; margin-inline-start: 4px; white-space: nowrap; }
+.exhibition-admin .list-sort a { text-decoration: none; }
+.exhibition-admin .list-sort .text-primary { color: var(--ex-primary); }
+.exhibition-admin .table .label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    text-align: start;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    padding: 3px 8px;
+    border-radius: 999px;
+}
+.exhibition-admin .table .label-success { color: #176344; background: #dff5e9; }
+.exhibition-admin .table .label-warning { color: #86510a; background: #fff1cf; }
+.exhibition-admin .table .label-danger { color: #9c2532; background: #fce5e8; }
+.exhibition-admin .table .label-info { color: #174e85; background: #e1effc; }
+.exhibition-admin .table .label-primary { color: #1d48b5; background: #e2eaff; }
+.exhibition-admin .table .label-default { color: #526278; background: #edf0f4; }
+.exhibition-admin .table :is(.label-success, .label-warning, .label-danger)::before { content: ''; flex: 0 0 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+/* Multi-product orders collapse naturally; keyboard users can expand the native details element. */
+.exhibition-admin .exhibition-orders-table { min-width: 900px; }
+.exhibition-admin .exhibition-orders-table > tbody > tr > td { vertical-align: top; }
+.exhibition-admin .exhibition-orders-table td:nth-child(3) { min-width: 220px; max-width: 380px; }
+.exhibition-admin .exhibition-orders-table td:nth-child(4) { overflow-wrap: anywhere; min-width: 145px; }
+.exhibition-admin .exhibition-orders-table :is(td:nth-child(5), td:nth-child(8)) { white-space: nowrap; }
+.exhibition-admin .exhibition-order-products summary { cursor: pointer; list-style: none; }
+.exhibition-admin .exhibition-order-products summary::-webkit-details-marker { display: none; }
+.exhibition-admin .exhibition-order-products summary::before { content: ""; display: inline-block; border-block: 4px solid transparent; border-inline-start: 6px solid var(--ex-muted); margin-inline-end: 6px; }
+.exhibition-admin .exhibition-order-products[open] summary::before { transform: rotate(90deg); }
+.exhibition-admin .exhibition-count-pill { display: inline-block; background: #e6ecf3; color: #35465a; padding: 2px 8px; font-size: 12px; border-radius: 999px; font-weight: 600; }
+.exhibition-admin .exhibition-order-products-preview { color: var(--ex-muted); margin-inline-start: 6px; overflow-wrap: anywhere; }
+.exhibition-admin .exhibition-order-products[open] .exhibition-order-products-preview { display: none; }
+.exhibition-admin .exhibition-order-position-list { margin: 10px 0 2px 3px; padding-inline-start: 18px; border-inline-start: 2px solid var(--ex-border); }
+.exhibition-admin .exhibition-order-position-list li + li { margin-top: 5px; }
+
+/* Panels, pagination and empty states reuse the same surface and border tokens. */
+.exhibition-admin .panel-default { border-color: var(--ex-border); border-radius: var(--ex-radius); box-shadow: var(--ex-shadow); }
+.exhibition-admin .panel-default > .panel-heading { background: var(--ex-soft); color: var(--ex-ink); border-color: var(--ex-border); border-radius: var(--ex-radius) var(--ex-radius) 0 0; }
+.exhibition-admin .panel .table-responsive { border: 0; box-shadow: none; border-radius: 0; margin-bottom: 0; }
+.exhibition-admin .empty-collection { background: var(--ex-surface); border: 1px dashed #cbd5e1; border-radius: var(--ex-radius); padding: 28px 16px; text-align: center; color: var(--ex-muted); }
+.exhibition-admin .pagination > li > a,
+.exhibition-admin .pagination > li > span { border-color: var(--ex-border); color: var(--ex-muted); }
+.exhibition-admin .pagination > .active > :is(a, span) { background: var(--ex-primary); border-color: var(--ex-primary); color: white; }
+
+@media (max-width: 1199px) {
+    .exhibition-admin .exhibition-organization-layout { grid-template-columns: minmax(0, 1fr); }
+    .exhibition-admin .exhibition-organization-layout .organization-list-toolbar { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+}
+@media (max-width: 767px) {
+    .exhibition-admin #event-nav .navigation-button { gap: 4px; }
+    .exhibition-admin #event-nav .navigation-button .btn { border-radius: 6px; margin: 0; }
+    .exhibition-admin .exhibition-list-topbar > .advanced-filter-search { flex-basis: 100%; }
+    .exhibition-admin .exhibition-list-topbar > .list-toolbar { margin-inline-start: 0; }
+    .exhibition-admin .advanced-filter-search-bar { flex-direction: column; align-items: stretch; }
+    .exhibition-admin .advanced-filter-search-query-group { flex-basis: auto; max-width: none; }
+    .exhibition-admin .advanced-filter-search-actions { width: 100%; }
+    .exhibition-admin .advanced-filter-field { flex-basis: 100%; }
+    .exhibition-admin .table > tbody > tr > :is(td, th) { padding: 10px 12px; }
+    .exhibition-admin .exhibition-edit-label { display: none; }
+    /* Allow existing Tickets mobile table-flip styles to keep their card layout. */
+    .exhibition-admin .table-flip { min-width: 0; }
+    .exhibition-admin .exhibition-orders-table { min-width: 860px; }
+}
+@media print {
+    .exhibition-admin .table-responsive, .exhibition-admin .panel-default { box-shadow: none; }
+}
