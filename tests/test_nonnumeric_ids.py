@@ -14,7 +14,8 @@ from exhibition.models import (
 )
 from exhibition.utils import parse_id
 
-NOT_IDS = ["abc", "1,", "\u00b2"]
+# The last one is a number, but too large to be an id.
+BAD_IDS = ["abc", "1,", "\u00b2", "9" * 30]
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +67,7 @@ def test_waiting_list_filters_by_product(organizer_client, event):
     assert response.status_code == 200
     assert list(response.context["object_list"]) == [entry]
 
-    for value in NOT_IDS:
+    for value in BAD_IDS:
         response = _get(organizer_client, event, "products.waitinglist", {"product": value})
         assert response.status_code == 200
         assert list(response.context["object_list"]) == []
@@ -82,9 +83,10 @@ def test_export_skips_ids_that_are_not_numbers(organizer_client, event, name):
         )
     export = {"download": "yes", "_format": "default"}
 
-    response = _get(organizer_client, event, name, {**export, "pk": NOT_IDS})
+    response = _get(organizer_client, event, name, {**export, "pk": BAD_IDS})
     assert response.status_code == 200
     assert "Chosen" not in response.content.decode()
+    assert "Other" not in response.content.decode()
 
     response = _get(organizer_client, event, name, {**export, "pk": [chosen.pk, "abc"]})
     assert response.status_code == 200
@@ -97,8 +99,11 @@ def test_compose_opens_a_draft_or_returns_404(organizer_client, event):
     with scopes_disabled():
         draft = ExhibitionEmailDraft.objects.create(event=event, subject="Saved subject", body="Saved body")
 
-    assert _get(organizer_client, event, "email.compose", {"draft": draft.pk}).status_code == 200
-    for value in NOT_IDS:
+    response = _get(organizer_client, event, "email.compose", {"draft": draft.pk})
+    assert response.status_code == 200
+    assert str(response.context["form"].initial["subject"]) == "Saved subject"
+
+    for value in BAD_IDS:
         assert _get(organizer_client, event, "email.compose", {"draft": value}).status_code == 404
 
 
@@ -112,7 +117,7 @@ def test_compose_ignores_a_template_id_that_is_not_a_number(organizer_client, ev
     response = _get(organizer_client, event, "email.compose", {"template": template.pk})
     assert str(response.context["form"].initial["subject"]) == "Template subject"
 
-    for value in NOT_IDS:
+    for value in BAD_IDS:
         response = _get(organizer_client, event, "email.compose", {"template": value})
         assert response.status_code == 200
         assert "subject" not in response.context["form"].initial
