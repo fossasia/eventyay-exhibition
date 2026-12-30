@@ -1,0 +1,49 @@
+{% load i18n %}
+{% load bootstrap3 %}
+<p class="text-muted">{% trans "These settings apply only to Exhibition orders. Issued invoices retain their original number and PDF even if settings subsequently change." %}</p>
+<p><a href="{% url 'plugins:exhibition:settings.invoice_templates' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Manage reusable invoice templates" %}</a></p>
+    <div class="invoice-settings-section">
+        <h4>{% trans "Invoice generation" %}</h4>
+        {% bootstrap_field invoice_settings_form.generation_mode layout="control" %}
+        {% bootstrap_field invoice_settings_form.email_attachment layout="control" %}
+        {% bootstrap_field invoice_settings_form.language layout="control" %}
+        {% bootstrap_field invoice_settings_form.include_free layout="control" %}
+        {% bootstrap_field invoice_settings_form.show_payments layout="control" %}
+    </div>
+    <div class="invoice-settings-section">
+        <h4>{% trans "Numbering" %}</h4>
+        {% bootstrap_field invoice_settings_form.numbering layout="control" %}
+        {% bootstrap_field invoice_settings_form.number_prefix layout="control" %}
+        {% bootstrap_field invoice_settings_form.counter_length layout="control" %}
+    </div>
+    <div class="invoice-settings-section">
+        <h4>{% trans "Issuer details" %}</h4>
+        {% bootstrap_field invoice_settings_form.issuer_name layout="control" %}
+        {% bootstrap_field invoice_settings_form.issuer_address layout="control" %}
+        {% bootstrap_field invoice_settings_form.issuer_vat_id layout="control" %}
+        {% bootstrap_field invoice_settings_form.issuer_tax_id layout="control" %}
+    </div>
+    <div class="invoice-settings-section">
+        <h4>{% trans "Billing information" %}</h4>
+        {% bootstrap_field invoice_settings_form.require_billing_address layout="control" %}
+        {% bootstrap_field invoice_settings_form.require_vat_id layout="control" %}
+        <div class="form-group"><div class="col-md-offset-3 col-md-9">
+            {% trans "Optional billing fields can be enabled in the Exhibition order form." %}
+            <a href="{% url 'plugins:exhibition:products.order_form' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Order form" %}</a>
+        </div></div>
+    </div>
+    <div class="invoice-settings-section">
+        <h4>{% trans "Invoice text" %}</h4>
+        {% bootstrap_field invoice_settings_form.introductory_text layout="control" %}
+        {% bootstrap_field invoice_settings_form.additional_text layout="control" %}
+        {% bootstrap_field invoice_settings_form.footer_text layout="control" %}
+    </div>
+<div class="form-group">
+    <div class="col-md-offset-3 col-md-9">
+        <button type="submit" class="btn btn-default" name="invoice_preview" value="1"
+                formaction="{% url 'plugins:exhibition:settings.invoice' organizer=request.event.organizer.slug event=request.event.slug %}"
+                formtarget="_blank" formnovalidate>
+            <i class="fa fa-file-pdf-o" aria-hidden="true"></i> {% trans "Preview invoice" %}
+        </button>
+    </div>
+</div>

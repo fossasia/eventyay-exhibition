@@ -500,46 +500,6 @@ class DashboardView(EventPermissionRequiredMixin, TemplateView):
         return context
 
 
-class ExhibitionInvoiceSettingsView(EventPermissionRequiredMixin, TemplateView):
-    permission = "can_change_event_settings"
-    template_name = "exhibitors/invoice_settings.html"
-
-    def get_form(self, data=None, instance=None):
-        event = self.request.event
-        if instance is None:
-            instance = ExhibitionInvoiceSettings.objects.filter(event=event).first() or ExhibitionInvoiceSettings(
-                event=event
-            )
-        return ExhibitionInvoiceSettingsForm(data=data, instance=instance, event=event)
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["form"] = kwargs.get("form") or self.get_form()
-        return context
-
-    def post(self, request, *args, **kwargs):
-        if request.POST.get("action") == "preview":
-            form = self.get_form(data=request.POST)
-            if not form.is_valid():
-                return self.render_to_response(self.get_context_data(form=form), status=400)
-            config = invoice_settings_config(request.event, form.instance)
-            response = HttpResponse(
-                render_invoice_template_preview(request.event, config=config), content_type="application/pdf"
-            )
-            response["Content-Disposition"] = 'inline; filename="exhibition-invoice-preview.pdf"'
-            return response
-
-        with transaction.atomic():
-            settings, _created = ExhibitionInvoiceSettings.objects.get_or_create(event=request.event)
-            settings = ExhibitionInvoiceSettings.objects.select_for_update().get(pk=settings.pk)
-            form = self.get_form(data=request.POST, instance=settings)
-            if not form.is_valid():
-                return self.render_to_response(self.get_context_data(form=form))
-            form.save()
-        messages.success(request, _("Your changes have been saved."))
-        return redirect("plugins:exhibition:settings.invoice", **event_kwargs(request.event))
-
-
 class SettingsView(EventPermissionRequiredMixin, ListView):
     model = ExhibitorInfo
     template_name = "exhibitors/settings.html"
@@ -552,13 +512,14 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     def get_active_tab(self):
         tab = self.request.GET.get("tab") or self.request.POST.get("tab") or self.active_tab
-        if tab not in {"general", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
+        if tab not in {"general", "general_invoice", "exhibitors", "sponsors", "call", "vouchers", "leads"}:
             return "exhibitors"
         return tab
 
     def get_settings_url(self, tab):
         route_names = {
             "general": "plugins:exhibition:settings.general",
+            "general_invoice": "plugins:exhibition:settings.invoice",
             "call": "plugins:exhibition:settings.call",
             "sponsors": "plugins:exhibition:settings.sponsors",
             "vouchers": "plugins:exhibition:settings.vouchers",
@@ -585,6 +546,22 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         )
         return ExhibitionCurrencyForm(data=data, instance=currency_setting)
 
+    def get_invoice_settings_form(self, data=None):
+        event = self.request.event
+        instance = ExhibitionInvoiceSettings.objects.filter(event=event).first() or ExhibitionInvoiceSettings(
+            event=event
+        )
+        return ExhibitionInvoiceSettingsForm(data=data, instance=instance, event=event)
+
+    def save_invoice_settings(self, form):
+        # Lock the current row only after validation. Do not reset the counter
+        # or touch settings that do not belong to the invoice form.
+        settings, _ = ExhibitionInvoiceSettings.objects.get_or_create(event=self.request.event)
+        settings = ExhibitionInvoiceSettings.objects.select_for_update().get(pk=settings.pk)
+        for field in form.Meta.fields:
+            setattr(settings, field, form.cleaned_data[field])
+        settings.save(update_fields=form.Meta.fields)
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         settings = ExhibitorSettings.objects.get_or_create(event=self.request.event)[0]
@@ -599,12 +576,13 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
         )
         allow_blob_image_previews(self.request)
         add_external_image_csp_sources(self.request, [settings.visible_layout_url] if settings.layout_image else [])
-        ctx["active_tab"] = self.get_active_tab()
-        if ctx["active_tab"] == "general":
+        ctx["active_tab"] = kwargs.get("active_tab") or self.get_active_tab()
+        if ctx["active_tab"] in {"general", "general_invoice"}:
             ctx["currency_form"] = kwargs.get("currency_form") or self.get_currency_form()
             ctx["general_settings_form"] = kwargs.get("general_settings_form") or self.get_general_settings_form(
                 settings
             )
+            ctx["invoice_settings_form"] = kwargs.get("invoice_settings_form") or self.get_invoice_settings_form()
 
         edit_group_forms = kwargs.get("edit_group_forms", {})
         sponsor_groups = list(
@@ -695,29 +673,66 @@ class SettingsView(EventPermissionRequiredMixin, ListView):
 
     @transaction.atomic
     def post(self, request, *args, **kwargs):
+        default_action = "save" if self.active_tab == "general_invoice" else "save_exhibitor_settings"
+        action = request.POST.get("action", default_action)
+        active_tab = self.get_active_tab()
+        self.object_list = self.get_queryset()
+        # Preview in a separate tab without saving any General or Invoice fields.
+        if request.POST.get("invoice_preview") == "1" or (self.active_tab == "general_invoice" and action == "preview"):
+            form = self.get_invoice_settings_form(data=request.POST)
+            if not form.is_valid():
+                return self.render_to_response(
+                    self.get_context_data(active_tab="general_invoice", invoice_settings_form=form), status=400
+                )
+            config = invoice_settings_config(request.event, form.instance)
+            response = HttpResponse(
+                render_invoice_template_preview(request.event, config=config), content_type="application/pdf"
+            )
+            response["Content-Disposition"] = 'inline; filename="exhibition-invoice-preview.pdf"'
+            return response
+
         # All settings tabs share this row. Lock before reading it so a sibling
         # ModelForm save cannot restore stale General fields after another tab saves.
         settings = ExhibitorSettings.objects.select_for_update().get_or_create(event=self.request.event)[0]
-        action = request.POST.get("action", "save_exhibitor_settings")
-        active_tab = self.get_active_tab()
-        # Any form below that fails validation renders the page again, and the list context needs this.
-        self.object_list = self.get_queryset()
+
+        # Preserve the invoice-only endpoint for older links and submissions.
+        if self.active_tab == "general_invoice" and action == "save":
+            form = self.get_invoice_settings_form(data=request.POST)
+            if not form.is_valid():
+                return self.render_to_response(
+                    self.get_context_data(active_tab="general_invoice", invoice_settings_form=form)
+                )
+            self.save_invoice_settings(form)
+            messages.success(request, _("Your changes have been saved."))
+            return redirect(self.get_settings_url("general_invoice"))
 
         if action == "save_general_settings":
             form = self.get_general_settings_form(settings, request.POST)
             currency_form = self.get_currency_form(data=request.POST, for_update=True)
             general_valid = form.is_valid()
             currency_valid = currency_form.is_valid()
-            if not general_valid or not currency_valid:
+            invoice_form = None
+            invoice_valid = True
+            if request.POST.get("include_invoice_settings") == "1":
+                invoice_form = self.get_invoice_settings_form(data=request.POST)
+                invoice_valid = invoice_form.is_valid()
+            if not general_valid or not currency_valid or not invoice_valid:
                 return self.render_to_response(
-                    self.get_context_data(general_settings_form=form, currency_form=currency_form)
+                    self.get_context_data(
+                        general_settings_form=form,
+                        currency_form=currency_form,
+                        invoice_settings_form=invoice_form,
+                    )
                 )
             form.save()
             currency_form.save()
             changed = list(form.changed_data) + list(currency_form.changed_data)
+            if invoice_form is not None:
+                self.save_invoice_settings(invoice_form)
+                changed.extend(invoice_form.changed_data)
             settings.log_action(LOG_SETTINGS_CHANGED, data={"changed": changed}, user=request.user)
             messages.success(request, _("Settings have been saved."))
-            return redirect(self.get_settings_url("general"))
+            return redirect(self.get_settings_url("general_invoice" if active_tab == "general_invoice" else "general"))
 
         if action == "save_exhibitor_settings":
             allowed_fields = request.POST.getlist("exhibitors_access_voucher")

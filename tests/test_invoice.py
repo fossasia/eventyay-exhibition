@@ -3,6 +3,7 @@ from decimal import Decimal
 from io import BytesIO
 
 import pytest
+from bs4 import BeautifulSoup
 from django.test import Client, override_settings
 from django.urls import reverse
 from django_scopes import scopes_disabled
@@ -19,6 +20,8 @@ from exhibition.models import (
     ExhibitionOrderError,
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitorSettings,
+    get_exhibition_currency,
 )
 from exhibition.orders import place_exhibition_order
 
@@ -274,6 +277,68 @@ def test_organizer_invoice_settings_save_and_preview_are_event_scoped(event):
         assert not ExhibitionInvoiceSettings.objects.filter(event=other).exists()
         assert str(event.settings.get("invoice_footer_text")) == "Ticket Footer"
     assert client.get(endpoint).status_code == 200
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_general_and_invoice_tabs_save_together_and_preview_without_persisting(event):
+    client = _organizer_client(event, can_change_event_settings=True)
+    basics = _url(event, "settings.general")
+    invoice = _url(event, "settings.invoice")
+    response = client.get(basics)
+    assert response.status_code == 200
+    soup = BeautifulSoup(response.content, "html.parser")
+    form = soup.select_one("form:has(.tabbed-form)")
+    assert form.select_one("#exhibition-general-basics #id_currency")
+    assert form.select_one("#exhibition-general-invoice #id_issuer_name")
+    assert len(form.select("button.btn-save")) == 1
+    assert form.select_one("button[name=invoice_preview]")["formaction"] == invoice
+    assert not soup.select_one(f'.nav-second-level a[href="{invoice}"]')
+    direct = BeautifulSoup(client.get(invoice).content, "html.parser")
+    assert direct.select_one(".tabbed-form")["data-initial-tab"] == "exhibition-general-invoice"
+    with scopes_disabled():
+        source = ExhibitorSettings.objects.get(event=event)
+        original = source.redirect_to_checkout_directly
+        currency = get_exhibition_currency(event)
+        config = ExhibitionInvoiceSettings.objects.create(event=event, issuer_name="Original", next_number=42)
+    data = {
+        "action": "save_general_settings",
+        "tab": "general",
+        "include_invoice_settings": "1",
+        "currency": currency,
+        "sales_channels": ["web"],
+        "generation_mode": "never",
+        "language": "__user__",
+        "numbering": "sequential",
+        "counter_length": "4",
+        "issuer_name": "New Exhibition Issuer",
+    }
+    if not original:
+        data["redirect_to_checkout_directly"] = "on"
+    preview = client.post(invoice, {**data, "invoice_preview": "1"})
+    assert preview.status_code == 200
+    assert "New Exhibition Issuer" in _pdf_text(preview.content)
+    with scopes_disabled():
+        source.refresh_from_db()
+        config.refresh_from_db()
+        assert source.redirect_to_checkout_directly == original
+        assert config.issuer_name == "Original"
+
+    invalid = client.post(basics, {**data, "counter_length": "99"})
+    assert invalid.status_code == 200
+    assert "counter_length" in invalid.context["invoice_settings_form"].errors
+    with scopes_disabled():
+        source.refresh_from_db()
+        config.refresh_from_db()
+        assert source.redirect_to_checkout_directly == original
+        assert config.issuer_name == "Original"
+    assert client.post(basics, data).status_code == 302
+    with scopes_disabled():
+        source.refresh_from_db()
+        config.refresh_from_db()
+        assert source.redirect_to_checkout_directly != original
+        assert config.issuer_name == "New Exhibition Issuer"
+        assert config.next_number == 42
 
 
 @pytest.mark.django_db
