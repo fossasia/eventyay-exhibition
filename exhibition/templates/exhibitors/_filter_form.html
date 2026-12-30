@@ -4,14 +4,12 @@
     <form class="{% if not ajax %}filter-form {% endif %}advanced-filter-search-form" action="" method="get"{% if ajax %} data-ajax{% endif %}>
         <input type="hidden" name="ordering" value="{{ filter_form.current_ordering }}">
         <div class="advanced-filter-search-bar">
-            <div class="input-group advanced-filter-search-query-group">
+            <div class="advanced-filter-search-query-group exhibition-search-control">
+                <label class="sr-only" for="{{ filter_form.query.id_for_label }}">{% trans "Search" %}</label>
                 {{ filter_form.query }}
-                <span class="input-group-btn">
-                    <button class="btn btn-primary" type="submit">
-                        <span class="fa fa-search" aria-hidden="true"></span>
-                        {% trans "Search" %}
-                    </button>
-                </span>
+                <button class="btn btn-primary exhibition-search-submit" type="submit" aria-label="{% trans 'Search' %}" title="{% trans 'Search' %}">
+                    <i class="fa fa-search" aria-hidden="true"></i>
+                </button>
             </div>
             <div class="advanced-filter-search-actions">
                 <a href="{{ request.path }}" class="btn btn-default btn-clear-filter"
