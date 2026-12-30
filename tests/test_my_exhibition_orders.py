@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from allauth.account.models import EmailAddress
 from django.contrib.sessions.backends.db import SessionStore
 from django.test import Client, RequestFactory
 from django.urls import resolve, reverse
@@ -29,6 +30,9 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture(autouse=True)
 def site_settings(settings):
     settings.SITE_URL = "https://testserver"
+    settings.DEBUG = True
+    settings.COMPRESS_ENABLED = False
+    settings.COMPRESS_PRECOMPILERS = ()
 
 
 def _nav_request(url_name, user):
@@ -40,8 +44,10 @@ def _nav_request(url_name, user):
     return request
 
 
-def _user(email):
-    return User.objects.create_user(email=email, password="pw")
+def _user(email, *, verified=True):
+    user = User.objects.create_user(email=email, password="pw")
+    EmailAddress.objects.create(user=user, email=email, verified=verified, primary=True)
+    return user
 
 
 def _order(event, account=None, **kwargs):
@@ -104,7 +110,7 @@ def test_authenticated_checkout_links_order_to_the_authenticated_account(event):
 
 def test_only_explicitly_linked_orders_appear_even_when_contact_email_matches(event):
     with scopes_disabled():
-        owner = _user("buyer@example.invalid")
+        owner = _user("buyer@example.invalid", verified=False)
         other = _user("other@example.invalid")
         mine = _order(event, owner)
         theirs = _order(event, other)
@@ -229,4 +235,16 @@ def test_filter_events_and_personal_navigation(event):
     request = _nav_request("eventyay_admin:admin.dashboard", user)
     assert exhibition_orders_nav_global(None, request=request) == []
     request = _nav_request("control:search.orders", user)
+    assert exhibition_orders_nav_global(None, request=request) == []
+
+
+def test_empty_state_and_navigation_without_orders(event):
+    with scopes_disabled():
+        user = _user("new@example.invalid")
+    response = _client(user).get(_url())
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert "No exhibition orders yet" in html
+    assert "personal-empty-state" in html
+    request = _nav_request("plugins:exhibition:my_exhibition_purchases", user)
     assert exhibition_orders_nav_global(None, request=request) == []
