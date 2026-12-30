@@ -531,6 +531,9 @@ def test_create_product_adds_to_existing_shared_quota(event):
     page = client.get(_url(event, "products.add"))
     assert page.status_code == 200
     assert b"Quota settings" in page.content
+    assert b"product-quota-options.js" in page.content
+    assert b'data-display-dependency="input[name=quota_option][value=existing]"' in page.content
+    assert b'data-display-dependency="input[name=quota_option][value=new]"' in page.content
     assert b"Shared quota" in page.content
     assert b"Foreign quota" not in page.content
     response = client.post(
