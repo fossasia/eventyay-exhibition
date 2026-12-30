@@ -1,11 +1,13 @@
 from datetime import timedelta
 from decimal import Decimal
+from urllib.parse import urlencode
 
 import pytest
 from django.core import mail as django_mail
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from django_scopes import scopes_disabled
 from eventyay.base.models.auth import User
 
@@ -502,3 +504,50 @@ def test_can_join_when_the_places_left_cannot_cover_the_minimum(event):
 
     with scopes_disabled():
         assert ExhibitionWaitingListEntry.objects.filter(event=event, email="ada@example.com").exists()
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+@pytest.mark.parametrize("action", ["send", "move_top", "delete"])
+def test_row_actions_return_to_the_list_page_they_came_from(event, action):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        _enable_waiting_list(event, auto=False)
+        product = _product(event)
+        for number in range(51):
+            entry = ExhibitionWaitingListEntry.objects.create(
+                event=event, product=product, email=f"waiting{number}@example.com"
+            )
+    list_url = _url(event, "products.waitinglist")
+    came_from = f"{list_url}?status=w&page_size=50&page=2"
+    next_query = urlencode({"next": came_from})
+
+    if action == "delete":
+        url = f"{_url(event, 'products.waitinglist.delete', pk=entry.pk)}?{next_query}"
+        assert f'href="{escape(came_from)}"' in client.get(url).content.decode()
+        response = client.post(url)
+    else:
+        response = client.post(f"{list_url}?{next_query}", {action: entry.pk})
+
+    assert response.url == came_from
+    assert client.get(response.url).status_code == 200
+    with scopes_disabled():
+        remaining = ExhibitionWaitingListEntry.objects.filter(pk=entry.pk).first()
+    if action == "send":
+        assert remaining.invite_code
+    elif action == "move_top":
+        assert remaining.priority == 1
+    else:
+        assert remaining is None
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_deleting_an_entry_ignores_a_foreign_next_url(event):
+    client = _organizer_client(event)
+    with scopes_disabled():
+        entry = ExhibitionWaitingListEntry.objects.create(event=event, product=_product(event), email="ada@example.com")
+
+    response = client.post(_url(event, "products.waitinglist.delete", pk=entry.pk) + "?next=https://evil.example.com/")
+
+    assert response.url == _url(event, "products.waitinglist")
