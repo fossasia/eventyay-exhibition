@@ -56,6 +56,21 @@
                         {% bootstrap_field form.max_per_order layout="control" %}
                         {% bootstrap_field form.allow_waitinglist layout="control" %}
                     </fieldset>
+                    {% if form.quota_option %}
+                        <fieldset>
+                            <legend>{% trans "Quota settings" %}</legend>
+                            <p>{% trans "A quota set here applies to the entire product, including all its variations. You can manage individual variation quotas later under Products → Quotas." %}</p>
+                            {% bootstrap_field form.quota_option layout="control" %}
+                            <div data-exhibition-existing-quota>
+                                {% bootstrap_field form.quota_add_existing layout="control" %}
+                            </div>
+                            <div data-exhibition-new-quota>
+                                {% bootstrap_field form.quota_add_new_name layout="control" %}
+                                {% bootstrap_field form.quota_add_new_size layout="control" %}
+                                {% bootstrap_field form.quota_add_new_booth_capacity layout="control" %}
+                            </div>
+                        </fieldset>
+                    {% endif %}
                     <fieldset>
                         <legend>{% trans "Variations" %}</legend>
                         <p>
