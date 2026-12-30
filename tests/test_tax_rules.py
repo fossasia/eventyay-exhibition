@@ -1,5 +1,6 @@
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from bs4 import BeautifulSoup
@@ -10,6 +11,7 @@ from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.timezone import now
+from django.utils.translation import override
 from django_scopes import scopes_disabled
 from eventyay.base.models import Event, Product, TaxRule
 from eventyay.base.models.auth import User
@@ -31,7 +33,7 @@ from exhibition.models import (
     ExhibitorSettings,
 )
 from exhibition.orders import place_exhibition_order
-from exhibition.shop import checkout_session_key
+from exhibition.shop import ShopCheckoutMixin, checkout_session_key
 
 CUSTOMER = {"organization_name": "Acme", "name": "Ada", "email": "ada@example.com"}
 FORM_DATA = {"name_0": "Booth", "purpose": "exhibition", "price": "100.00", "active": "on"}
@@ -755,3 +757,77 @@ def test_tax_migration_preserves_populated_stripe_baseline(event):
         assert order.positions.get().tax_value == Decimal("0")
         assert checkout.amount_minor == 10000
         assert checkout.state == "expired"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("display_net", [True, False])
+def test_checkout_summary_reuses_taxed_prices_and_currency(event, display_net):
+    with scopes_disabled():
+        enable_plugin(event)
+        set_net(event, display_net)
+        ExhibitionCurrency.objects.update_or_create(event=event, defaults={"currency": "JPY"})
+        vat = rule(event, includes_tax=False)
+        base = product(event, vat, free_price=True, original_price=Decimal("200"))
+        variation = ExhibitionProductVariation.objects.create(
+            product=base, value={"en": "Large"}, price=Decimal("100"), original_price=Decimal("180")
+        )
+        regular = product(event, vat)
+        category = ExhibitionProductCategory.objects.create(event=event, name={"en": "Extras"}, is_addon=True)
+        addon = product(event, vat, "50", category=category, original_price=Decimal("75"))
+        paid_rule = ExhibitionProductAddOn.objects.create(
+            base_product=base, addon_category=category, min_count=0, max_count=1
+        )
+        included_category = ExhibitionProductCategory.objects.create(
+            event=event, name={"en": "Included"}, is_addon=True
+        )
+        included = product(event, vat, "30", category=included_category, original_price=Decimal("40"))
+        included_rule = ExhibitionProductAddOn.objects.create(
+            base_product=base, addon_category=included_category, min_count=0, max_count=1, price_included=True
+        )
+        cart = {
+            "products": [base.pk, base.pk, regular.pk],
+            "variations": [variation.pk, variation.pk, None],
+            "prices": ["125", "135", None],
+            "price_basis": "net",
+            "currency": "JPY",
+            "addons": [
+                {"base_index": idx, "product_id": prod.pk, "rule_id": add_rule.pk}
+                for idx in range(2)
+                for prod, add_rule in [(addon, paid_rule), (included, included_rule)]
+            ],
+        }
+        view = ShopCheckoutMixin()
+        view.request = SimpleNamespace(event=event, session={checkout_session_key(event): cart})
+        assert view.currency == "JPY"
+        assert view.total == Decimal("552")
+        assert view.net_total == Decimal("460")
+        assert view.tax_breakdown == [{"name": "VAT", "rate": Decimal("20"), "amount": Decimal("92")}]
+        with CaptureQueriesContext(connection) as captured:
+            entries = view.summary_entries
+        assert not any(ExhibitionCurrency._meta.db_table in query["sql"] for query in captured)
+        assert len(entries) == 3
+        assert [entry["price"] for entry in entries] == [
+            Decimal(value) for value in (("125", "135", "100") if display_net else ("150", "162", "120"))
+        ]
+        assert entries[2]["original_price"] is None
+        for entry in entries[:2]:
+            assert entry["original_price"] == Decimal("180" if display_net else "216")
+            assert entry["variation"].pk == variation.pk
+            by_id = {item["product"].pk: item for item in entry["addons"]}
+            assert by_id[addon.pk]["price"] == Decimal("50" if display_net else "60")
+            assert by_id[addon.pk]["original_price"] == Decimal("75" if display_net else "90")
+            assert by_id[included.pk]["price"] == Decimal("0")
+            assert by_id[included.pk]["original_price"] is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("locale", "formatted_rate"), [("en", "19.5%"), ("de", "19,5%")])
+def test_tax_rate_in_email_and_invoice_uses_recipient_locale(event, locale, formatted_rate):
+    with scopes_disabled():
+        enable_plugin(event)
+        item = product(event, rule(event, includes_tax=False, rate="19.50"))
+        order = place_exhibition_order(event, [item], payment_provider="manual", **CUSTOMER)
+        with override(locale):
+            assert formatted_rate in order_product_list(order)
+            pdf = render_order_invoice_pdf(order)
+            assert formatted_rate in "\n".join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages)

@@ -1965,10 +1965,10 @@ class ExhibitionProduct(LoggedModel):
         taxed = self.calculate_tax(price, currency=currency)
         return taxed.net if basis == "net" else taxed.gross
 
-    def shop_display_price(self, price, *, base_price_is="auto"):
+    def shop_display_price(self, price, *, base_price_is="auto", currency=None):
         if not self.tax_rule_id:
             return Decimal(price)
-        taxed = self.calculate_tax(price, base_price_is=base_price_is)
+        taxed = self.calculate_tax(price, base_price_is=base_price_is, currency=currency)
         return taxed.net if exhibition_display_net_prices(self.event) else taxed.gross
 
     @property
@@ -2019,7 +2019,7 @@ class ExhibitionProduct(LoggedModel):
             }
         return None
 
-    def original_price_for_display(self, price, variation=None):
+    def original_price_for_display(self, price, variation=None, *, currency=None):
         """Return a cosmetic comparison price only when it is higher than the current price.
 
         A variation's original price takes precedence over the product's original price,
@@ -2029,7 +2029,7 @@ class ExhibitionProduct(LoggedModel):
             variation.original_price if variation and variation.original_price is not None else self.original_price
         )
         if original_price is not None:
-            original_price = self.shop_display_price(original_price)
+            original_price = self.shop_display_price(original_price, currency=currency)
             if price.is_finite() and original_price > price:
                 return original_price
         return None

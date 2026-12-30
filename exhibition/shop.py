@@ -633,49 +633,55 @@ class ShopCheckoutMixin:
 
     @cached_property
     def summary_entries(self):
+        display_net = exhibition_display_net_prices(self.request.event)
         addons_by_base = defaultdict(list)
         items, error = self._resolved_addons
-        for base_idx, prod, price, included in [] if error else items:
+        for (base_idx, prod, _price, included), taxed in zip(
+            [] if error else items, self._taxed_addon_prices, strict=True
+        ):
+            price = taxed.net if display_net else taxed.gross
             addons_by_base[base_idx].append(
                 {
                     "product": prod,
-                    "price": prod.shop_display_price(price),
+                    "price": price,
                     "original_price": None
                     if included
-                    else prod.original_price_for_display(prod.shop_display_price(price)),
+                    else prod.original_price_for_display(price, currency=self.currency),
                 }
             )
         entries = []
-        for idx, (base_prod, unit_price) in enumerate(zip(self.products, self.item_prices, strict=False)):
-            if base_prod:
-                variation = self.variations[idx] if idx < len(self.variations) else None
-                entries.append(
-                    {
-                        "product": base_prod,
-                        "variation": variation,
-                        "price": base_prod.shop_display_price(
-                            unit_price, base_price_is=self.price_basis if base_prod.free_price else "auto"
-                        ),
-                        "original_price": base_prod.original_price_for_display(
-                            base_prod.shop_display_price(
-                                unit_price, base_price_is=self.price_basis if base_prod.free_price else "auto"
-                            ),
-                            variation,
-                        ),
-                        "addons": addons_by_base.get(idx, []),
-                    }
-                )
+        for idx, taxed in self._taxed_base_prices.items():
+            base_prod = self.products[idx]
+            variation = self.variations[idx] if idx < len(self.variations) else None
+            price = taxed.net if display_net else taxed.gross
+            entries.append(
+                {
+                    "product": base_prod,
+                    "variation": variation,
+                    "price": price,
+                    "original_price": base_prod.original_price_for_display(price, variation, currency=self.currency),
+                    "addons": addons_by_base.get(idx, []),
+                }
+            )
         return entries
 
     @cached_property
-    def taxed_prices(self):
-        return [
-            product.calculate_tax(
+    def _taxed_base_prices(self):
+        return {
+            idx: product.calculate_tax(
                 price, base_price_is=self.price_basis if product.free_price else "auto", currency=self.currency
             )
-            for product, price in zip(self.products, self.item_prices, strict=False)
+            for idx, (product, price) in enumerate(zip(self.products, self.item_prices, strict=False))
             if product
-        ] + [product.calculate_tax(price, currency=self.currency) for _, product, price in self.addon_items]
+        }
+
+    @cached_property
+    def _taxed_addon_prices(self):
+        return [product.calculate_tax(price, currency=self.currency) for _, product, price in self.addon_items]
+
+    @cached_property
+    def taxed_prices(self):
+        return list(self._taxed_base_prices.values()) + self._taxed_addon_prices
 
     @cached_property
     def total(self):

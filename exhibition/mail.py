@@ -14,6 +14,7 @@ from django.conf import settings as django_settings
 from django.db import transaction
 from django.db.models import F, Q
 from django.db.models.functions import Lower, Trim
+from django.template.defaultfilters import floatformat
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
@@ -558,7 +559,7 @@ def order_product_list(exhibition_order):
                 gettext("%(name)s (%(rate)s%%): %(amount)s")
                 % {
                     "name": row["name"],
-                    "rate": row["rate"],
+                    "rate": floatformat(row["rate"], -2),
                     "amount": money_filter(row["amount"], exhibition_order.currency),
                 }
             )
