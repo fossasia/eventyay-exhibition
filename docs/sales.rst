@@ -360,3 +360,19 @@ When each one is sent:
   confirmation email to the buyer** stays ticked.
 - **Resend link** on the order page sends the template that matches the
   order's current status again.
+
+My exhibition orders
+--------------------
+
+Buyers who place an order while signed in can find their exhibition and
+sponsorship package purchases in **My exhibition orders** on their personal
+dashboard. The list includes all statuses and can be filtered by event.
+The order detail page still controls whether payment or invoice download is
+available.
+
+A guest order or an order created before this feature is not linked just
+because its contact email matches an account. To link it, the buyer opens
+the secret order link from the confirmation email while signed in, then
+selects **Add to my account**. An order already linked to an account cannot
+be claimed by another account. The original secret order link continues to
+work for guest access.

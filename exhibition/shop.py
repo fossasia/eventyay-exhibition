@@ -1158,6 +1158,7 @@ class ShopConfirmView(ShopCheckoutMixin, TemplateView):
                 order_form=form,
                 payment_provider=self.payment_provider.identifier if self.payment_provider else "",
                 user=request.user if request.user.is_authenticated else None,
+                account=request.user if request.user.is_authenticated else None,
                 waiting_invite_code=self.cart.get("waiting_invite"),
                 expected_currency=self.currency,
             )
@@ -1207,6 +1208,7 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         context["positions"] = order.nested_positions()
         context["answers"] = list(order.answers.select_related("question").prefetch_related("options"))
         context["thanks"] = "thanks" in self.request.GET
+        context["account_order"] = self.request.user.is_authenticated and order.account_id == self.request.user.pk
         context["is_pending"] = order.status == ExhibitionOrderStatus.PENDING
         context["is_paid"] = order.status == ExhibitionOrderStatus.PAID
         context["requires_approval"] = order.can_be_approved
@@ -1241,6 +1243,29 @@ class ShopOrderView(ShopOrderMixin, TemplateView):
         )
         context["refund_summary"] = refund_summary(order)
         return context
+
+
+class ShopOrderClaimView(ShopOrderMixin, View):
+    """Explicitly link a guest order using the existing secret as proof of access."""
+
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            raise Http404()
+        # Re-fetch under lock so concurrent claims cannot overwrite one another.
+        order = get_object_or_404(
+            ExhibitionOrder.objects.select_for_update(),
+            event=request.event,
+            code=self.kwargs["code"],
+            secret=self.kwargs["secret"],
+        )
+        if order.account_id is not None and order.account_id != request.user.pk:
+            raise Http404()
+        if order.account_id is None:
+            order.account = request.user
+            order.save(update_fields=["account"])
+        messages.success(request, _("This order has been added to your account."))
+        return redirect("plugins:exhibition:my_exhibition_purchases")
 
 
 class ShopOrderPayChangeView(ShopOrderMixin, TemplateView):

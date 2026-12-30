@@ -17,6 +17,7 @@ from .api import (
 from .dashboard import (
     MyExhibitionEditView,
     MyExhibitionInvitationView,
+    MyExhibitionOrdersView,
     MyExhibitionsView,
     MyExhibitionVouchersView,
 )
@@ -31,6 +32,7 @@ from .shop import (
     ShopConfirmView,
     ShopDetailsView,
     ShopIndexView,
+    ShopOrderClaimView,
     ShopOrderInvoiceView,
     ShopOrderPayChangeView,
     ShopOrderView,
@@ -132,6 +134,7 @@ urlpatterns = [
         name="my_exhibitions.invitation",
     ),
     path("common/exhibitions/", MyExhibitionsView.as_view(), name="my_exhibitions"),
+    path("common/exhibition-orders/", MyExhibitionOrdersView.as_view(), name="my_exhibition_purchases"),
     path("common/exhibitions/<int:pk>/edit/", MyExhibitionEditView.as_view(), name="my_exhibitions.edit"),
     path(
         "common/exhibitions/<int:pk>/vouchers/",
@@ -236,6 +239,11 @@ urlpatterns = [
         "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/",
         ShopOrderView.as_view(),
         name="shop.order",
+    ),
+    path(
+        "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/claim/",
+        ShopOrderClaimView.as_view(),
+        name="shop.order.claim",
     ),
     path(
         "<str:organizer>/<str:event>/exhibition/packages/order/<str:code>/<str:secret>/invoice/",

@@ -5,18 +5,27 @@ from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.decorators import method_decorator
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.cache import never_cache
 from django.views.generic import ListView, UpdateView, View
 from eventyay.base.models import Event
 from eventyay.control.views import PaginationMixin
 
 from .forms import ExhibitorInvitationPasswordForm, ExhibitorSelfEditForm
-from .models import LOG_ORGANIZATION_CHANGED, ExhibitionRequest, ExhibitionRequestState, ExhibitorInfo
+from .models import (
+    LOG_ORGANIZATION_CHANGED,
+    ExhibitionOrder,
+    ExhibitionOrderPosition,
+    ExhibitionRequest,
+    ExhibitionRequestState,
+    ExhibitorInfo,
+)
 from .utils import (
     VOUCHER_CSV_FILENAME,
     VOUCHER_REDEMPTION_CSV_FILENAME,
@@ -56,6 +65,66 @@ def user_has_exhibitions(user) -> bool:
     if ExhibitionRequest.objects.filter(user=user).exists():
         return True
     return user_exhibitors(user).filter(source_requests__isnull=True).exists()
+
+
+def user_has_exhibition_orders(user, *, event=None):
+    if user is None or not user.is_authenticated:
+        return False
+    orders = ExhibitionOrder.objects.filter(account=user)
+    if event is not None:
+        orders = orders.filter(event=event)
+    return orders.exists()
+
+
+class MyExhibitionOrdersFilterForm(forms.Form):
+    event = forms.ModelChoiceField(
+        queryset=Event.objects.none(),
+        required=False,
+        label=_("Event"),
+        widget=forms.Select(attrs={"class": "form-control"}),
+        empty_label=_("All events"),
+    )
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["event"].queryset = Event.objects.filter(
+            pk__in=ExhibitionOrder.objects.filter(account=user).values("event")
+        ).order_by("-date_from")
+
+
+@method_decorator(never_cache, name="dispatch")
+class MyExhibitionOrdersView(LoginRequiredMixin, PaginationMixin, ListView):
+    template_name = "exhibitors/my_exhibition_orders.html"
+    context_object_name = "orders"
+    paginate_by = 25
+
+    @cached_property
+    def filter_form(self):
+        return MyExhibitionOrdersFilterForm(self.request.GET, user=self.request.user)
+
+    def get_queryset(self):
+        # The contact email is not proof of ownership. Orders are linked only
+        # through authenticated checkout or an explicit claim with the secret.
+        orders = ExhibitionOrder.objects.filter(account=self.request.user)
+        if self.filter_form.is_valid():
+            event = self.filter_form.cleaned_data["event"]
+            if event:
+                orders = orders.filter(event=event)
+        else:
+            return orders.none()
+        return (
+            orders.select_related("event__organizer")
+            .prefetch_related(Prefetch("positions", queryset=ExhibitionOrderPosition.objects.order_by("id")))
+            .order_by("-created", "-pk")
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["filter_form"] = self.filter_form
+        context["has_active_filters"] = bool(self.request.GET.get("event"))
+        for order in context["orders"]:
+            order.history_positions = order.nested_positions(order.positions.all())
+        return context
 
 
 class MyExhibitionsFilterForm(forms.Form):

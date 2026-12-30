@@ -55,6 +55,21 @@
             {% endblocktrans %}
             {% include "exhibitors/_order_status.html" with order=order %}
         </h2>
+        {% if account_order %}
+            <p><a href="{% url 'plugins:exhibition:my_exhibition_purchases' %}"><i class="fa fa-shopping-bag" aria-hidden="true"></i> {% trans "My exhibition orders" %}</a></p>
+        {% elif not order.account_id %}
+            <div class="alert alert-info">
+                {% if request.user.is_authenticated %}
+                    <form method="post" action="{% url 'plugins:exhibition:shop.order.claim' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}">
+                        {% csrf_token %}
+                        <p>{% trans "Save this order to your account so you can find it again in My exhibition orders." %}</p>
+                        <button type="submit" class="btn btn-default">{% trans "Add to my account" %}</button>
+                    </form>
+                {% else %}
+                    {% trans "To save this order to your account, sign in and reopen this order link." %}
+                {% endif %}
+            </div>
+        {% endif %}
         {% if requires_approval %}
             <div class="panel panel-primary">
                 <div class="panel-heading">
