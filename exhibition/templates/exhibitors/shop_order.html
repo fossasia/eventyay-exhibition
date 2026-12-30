@@ -1,5 +1,6 @@
 {% extends "pretixpresale/event/base.html" %}
-{% load i18n %}
+{% load i18n static %}
+{% block custom_header %}{{ block.super }}<script type="module" src="{% static 'exhibition/js/stripe-card.js' %}"></script>{% endblock %}
 {% load money %}
 {% load presale_locale %}
 
@@ -8,20 +9,45 @@
 {% block content %}
     <main aria-label="{% trans 'Order details' %}">
         {% if thanks %}
-            <div class="thank-you">
-                <span class="fa fa-check-circle" aria-hidden="true"></span>
-                <h2>{% trans "Thank you!" %}</h2>
-                {% if is_pending %}
+            {% if requires_approval %}
+                <div class="thank-you thank-you-pending">
+                    <span class="fa fa-exclamation-circle" aria-hidden="true"></span>
+                    <h2>{% trans "Pending" %}</h2>
                     <p>
-                        {% trans "Your order has been placed successfully. See below for details." %}<br>
-                        <strong>{% trans "Please note that we still await your payment to complete the process." %}</strong>
+                        {% blocktrans trimmed %}
+                            Your request has been submitted and is awaiting approval by the event organizer. See below for details.
+                        {% endblocktrans %}
+                        <br>
+                        <strong>
+                            {% if order.total == 0 %}
+                                {% trans "After approval, your registration will be completed automatically." as approval_suffix %}
+                            {% else %}
+                                {% trans "After approval, you can proceed with payment to complete your registration." as approval_suffix %}
+                            {% endif %}
+                            {% blocktrans trimmed with suffix=approval_suffix %}
+                                You will receive an email once your request has been reviewed. {{ suffix }}
+                            {% endblocktrans %}
+                        </strong>
                     </p>
-                {% else %}
-                    <p>{% trans "Your order has been processed successfully! See below for details." %}</p>
-                {% endif %}
-                <p>{% trans "We have sent you an email with a link to this page." %}</p>
-                <div class="clearfix"></div>
-            </div>
+                    <p>{% trans "We have sent you an email with a link to this page." %}</p>
+                    <div class="clearfix"></div>
+                </div>
+            {% else %}
+                <div class="thank-you">
+                    <span class="fa fa-check-circle" aria-hidden="true"></span>
+                    <h2>{% trans "Thank you!" %}</h2>
+                    {% if is_pending %}
+                        <p>
+                            {% trans "Your order has been placed successfully. See below for details." %}<br>
+                            <strong>{% trans "Please note that we still await your payment to complete the process." %}</strong>
+                        </p>
+                    {% else %}
+                        <p>{% trans "Your order has been processed successfully! See below for details." %}</p>
+                    {% endif %}
+                    <p>{% trans "We have sent you an email with a link to this page." %}</p>
+                    <div class="clearfix"></div>
+                </div>
+            {% endif %}
         {% endif %}
         <h2>
             {% blocktrans trimmed with code=order.code %}
@@ -29,7 +55,19 @@
             {% endblocktrans %}
             {% include "exhibitors/_order_status.html" with order=order %}
         </h2>
-        {% if is_pending %}
+        {% if requires_approval %}
+            <div class="panel panel-primary">
+                <div class="panel-heading">
+                    <h3 class="panel-title">{% trans "Approval" %}</h3>
+                </div>
+                <div class="panel-body">
+                    <p>
+                        <strong>{% trans "This order is awaiting organizer approval." %}</strong>
+                        {% trans "You will receive an email once it has been approved or if it cannot be accepted. Payment is not required until then." %}
+                    </p>
+                </div>
+            </div>
+        {% elif is_pending %}
             <div class="panel panel-primary">
                 <div class="panel-heading">
                     <h3 class="panel-title">{% trans "Payment" %}</h3>
@@ -47,14 +85,63 @@
                     </p>
                     {% if payment_method %}<p><strong>{{ payment_method }}</strong></p>{% endif %}
                     {% if payment_instructions %}<p>{{ payment_instructions|linebreaksbr }}</p>{% endif %}
+                    {% if stripe_checkout_review %}
+                        <p class="alert alert-warning">{% trans "The Stripe payment requires organizer review. Please do not pay again." %}</p>
+                    {% endif %}
+                    {% if can_pay_stripe %}
+                        <form method="post" action="{% url 'plugins:exhibition:shop.order.stripe.start' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}">
+                            {% csrf_token %}
+                            {{ stripe_card_form }}
+                            <button type="submit" class="btn btn-primary"><i class="fa fa-credit-card"></i> {% if stripe_checkout_open %}{% trans "Continue Stripe payment" %}{% else %}{% trans "Pay with Stripe" %}{% endif %}</button>
+                        </form>
+                    {% endif %}
+                    {% if stripe_checkout_open %}
+                        <form class="form-inline helper-display-inline" method="post" action="{% url 'plugins:exhibition:shop.order.stripe.cancel' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-default">{% trans "Close Stripe checkout" %}</button>
+                        </form>
+                    {% endif %}
                     {% if can_change_payment %}
                         <div class="text-right flip">
                             <a href="{% url 'plugins:exhibition:shop.order.pay_change' organizer=request.event.organizer.slug event=request.event.slug code=order.code secret=order.secret %}" class="btn btn-default">
-                                {% trans "Re-try payment or choose another payment method" %}
+                                {% if order.payment_provider %}
+                                    {% trans "Re-try payment or choose another payment method" %}
+                                {% else %}
+                                    {% trans "Choose a payment method" %}
+                                {% endif %}
                             </a>
                         </div>
                     {% endif %}
                     <div class="clearfix"></div>
+                </div>
+            </div>
+        {% endif %}
+        {% if refund_summary.refunded or refund_summary.pending %}
+            <div class="panel panel-primary">
+                <div class="panel-heading"><h3 class="panel-title">{% trans "Refunds" %}</h3></div>
+                <div class="panel-body">
+                    {% if refund_summary.refunded %}
+                        <p>{% blocktrans trimmed with amount=refund_summary.refunded|money:order.currency %}
+                            Refunded amount: {{ amount }}
+                        {% endblocktrans %}</p>
+                    {% endif %}
+                    {% if refund_summary.pending %}
+                        <p>{% blocktrans trimmed with amount=refund_summary.pending|money:order.currency %}
+                            Pending refund: {{ amount }}
+                        {% endblocktrans %}</p>
+                    {% endif %}
+                </div>
+            </div>
+        {% endif %}
+        {% if order.can_download_invoice %}
+            <div class="panel panel-primary">
+                <div class="panel-heading">
+                    <h3 class="panel-title">{% trans "Invoice" %}</h3>
+                </div>
+                <div class="panel-body">
+                    <a href="{{ invoice_url }}" class="btn btn-default">
+                        <i class="fa fa-download" aria-hidden="true"></i> {% trans "Download invoice" %}
+                    </a>
                 </div>
             </div>
         {% endif %}

@@ -1,10 +1,13 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Exists, F, OuterRef, Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from eventyay.base.decimal import round_decimal
 from eventyay.base.templatetags.money import money_filter
 from i18nfield.strings import LazyI18nString
 
@@ -13,23 +16,38 @@ from .models import (
     LOG_ORDER_PLACED,
     ExhibitionOrder,
     ExhibitionOrderError,
+    ExhibitionOrderLimitError,
     ExhibitionOrderPosition,
     ExhibitionOrderStateError,
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionProductVariation,
+    ExhibitionWaitingListEntry,
+    ExhibitionWaitingListException,
+    exhibition_general_settings,
+    get_exhibition_currency,
+    lock_exhibition_currency,
+    order_size_error,
     reserve_quota_capacity,
 )
+from .waitinglist import active_invite_for_code, trigger_assignment
 
-SUPPORTED_PAYMENT_PROVIDERS = ("manual", "banktransfer")
+# Bank transfer used to be offered too; eventyay removed that provider (fossasia/eventyay#7936), so orders
+# still stored with it can only move on to a method listed here.
+SUPPORTED_PAYMENT_PROVIDERS = ("manual", "stripe")
 FREE_PAYMENT_PROVIDER = "free"
 
 
-def usable_payment_providers(event):
+def usable_payment_providers(event, total=None, *, currency=None):
     """The event's enabled payment methods that exhibition orders can be paid with."""
+    from .stripe_payments import STRIPE_PROVIDER, stripe_provider_usable
+
     return {
         identifier: provider
         for identifier, provider in event.get_payment_providers().items()
-        if identifier in SUPPORTED_PAYMENT_PROVIDERS and provider.is_enabled
+        if identifier in SUPPORTED_PAYMENT_PROVIDERS
+        and provider.is_enabled
+        and (identifier != STRIPE_PROVIDER or stripe_provider_usable(provider, total, currency=currency))
     }
 
 
@@ -41,33 +59,36 @@ def payment_method_names(event):
 
 
 def paid_products_lack_payment_method(event):
-    """Whether active products with a price are on offer while no usable payment method is enabled."""
-    return ExhibitionProduct.objects.filter(
-        event=event, active=True, price__gt=0
-    ).exists() and not usable_payment_providers(event)
+    """Whether selectable active products or variations cost money while no payment method is enabled."""
+    if usable_payment_providers(event):
+        return False
+    has_active_variations = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+    open_free_price = Q(free_price=True) & (Q(free_price_max__isnull=True) | Q(free_price_max__gt=0))
+    if ExhibitionProduct.objects.filter(event=event, active=True).filter(open_free_price).exists():
+        return True
+    if (
+        ExhibitionProduct.objects.filter(event=event, active=True, price__gt=0)
+        .filter(~Exists(has_active_variations))
+        .exists()
+    ):
+        return True
+    return (
+        ExhibitionProductVariation.objects.filter(product__event=event, product__active=True, active=True)
+        .annotate(effective_price=Coalesce("price", F("product__price")))
+        .filter(effective_price__gt=0)
+        .exists()
+    )
 
 
 def payment_instructions(exhibition_order):
     """How to pay a pending order, as plain text from its payment method's settings."""
-    if exhibition_order.status != ExhibitionOrderStatus.PENDING:
+    if exhibition_order.status != ExhibitionOrderStatus.PENDING or exhibition_order.require_approval:
         return ""
+    if exhibition_order.payment_provider == "stripe":
+        return _("Open your order page to complete payment securely with Stripe.")
     provider = exhibition_order.event.get_payment_providers().get(exhibition_order.payment_provider)
     if provider is None:
         return ""
-    if exhibition_order.payment_provider == "banktransfer":
-        lines = []
-        if provider.settings.get("bank_details_type") == "sepa":
-            lines += [
-                f"{_('Account holder')}: {provider.settings.get('bank_details_sepa_name')}",
-                f"{_('IBAN')}: {provider.settings.get('bank_details_sepa_iban')}",
-                f"{_('BIC')}: {provider.settings.get('bank_details_sepa_bic')}",
-                f"{_('Bank')}: {provider.settings.get('bank_details_sepa_bank')}",
-            ]
-        details = provider.settings.get("bank_details", as_type=LazyI18nString)
-        if details:
-            lines.append(str(details))
-        lines.append(_("Please use the order code {code} as the payment reference.").format(code=exhibition_order.code))
-        return "\n".join(lines)
     instructions = str(provider.settings.get("email_instructions", as_type=LazyI18nString) or "")
     return instructions.format_map(
         defaultdict(
@@ -80,9 +101,15 @@ def payment_instructions(exhibition_order):
     )
 
 
-def send_order_email(order, *, user=None):
-    """Email the buyer after commit: the confirmation once paid, otherwise the order with how to pay it."""
-    role = mail.ORDER_PAID if order.status == ExhibitionOrderStatus.PAID else mail.ORDER_PLACED
+def send_order_email(order, *, user=None, role=None):
+    """Email the buyer after commit: paid confirmation, approval-needed, or payment instructions."""
+    if role is None:
+        if order.status == ExhibitionOrderStatus.PAID:
+            role = mail.ORDER_PAID
+        elif order.require_approval:
+            role = mail.ORDER_PLACED_REQUIRE_APPROVAL
+        else:
+            role = mail.ORDER_PLACED
     transaction.on_commit(
         lambda: mail.queue_order_email(order.event, order, role, send_now=True, requestor=user),
         robust=True,
@@ -124,10 +151,42 @@ def resolve_public_addon_list(products, addon_list):
     return resolved
 
 
+def order_limit_errors(products):
+    """The min/max per order rules that a list of products, repeated once per unit, breaks."""
+    counts = Counter(products)
+    return [str(error) for product, count in counts.items() if (error := product.order_limit_error(count))]
+
+
+def normalize_order_items(products, variations=None):
+    """Turn products plus an optional parallel variations list into ``(product, variation)`` pairs."""
+    products = list(products)
+    if variations is None:
+        variations = [None] * len(products)
+    else:
+        variations = list(variations)
+    if len(variations) != len(products):
+        raise ExhibitionOrderError("Each product needs a matching variation selection.")
+    items = []
+    for product, variation in zip(products, variations, strict=True):
+        if variation is not None and not isinstance(variation, ExhibitionProductVariation):
+            raise ExhibitionOrderError("Invalid variation selection.")
+        if variation is not None and variation.product_id != product.pk:
+            raise ExhibitionOrderError("Variation does not belong to the selected product.")
+        if product.has_variations:
+            if variation is None or not variation.active:
+                raise ExhibitionOrderError(f"Please choose a variation for {product}.")
+        elif variation is not None:
+            raise ExhibitionOrderError(f"{product} has no variations.")
+        items.append((product, variation))
+    return items
+
+
 def place_exhibition_order(
     event,
     products,
     *,
+    variations=None,
+    prices=None,
     addons=None,
     name,
     email,
@@ -142,20 +201,65 @@ def place_exhibition_order(
     check_availability=True,
     paid=False,
     payment_reference="",
+    waiting_invite_code=None,
+    expected_currency=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
-    products = list(products)
-    if not products:
+    settings_obj = exhibition_general_settings(event)
+    if check_availability and not settings_obj.web_sales_open:
+        raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+    if not check_availability and not settings_obj.organizer_sales_enabled:
+        raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
+    currency = get_exhibition_currency(event)
+    if expected_currency is not None and expected_currency != currency:
+        raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
+    items = normalize_order_items(products, variations)
+    if not items:
         raise ExhibitionOrderError("An order needs at least one product.")
     if order_form is not None and not order_form.is_valid():
         raise ExhibitionOrderError("The order form has errors.")
 
+    if prices is None:
+        prices = [None] * len(items)
+    else:
+        prices = list(prices)
+    if len(prices) != len(items):
+        raise ExhibitionOrderError("Each product needs a matching price.")
+
     addon_list = list(addons or [])
+    products = [product for product, _variation in items]
+    waiting_invite = active_invite_for_code(event, waiting_invite_code) if waiting_invite_code else None
+    if waiting_invite_code and waiting_invite is None:
+        raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
+    if waiting_invite and waiting_invite.product_id not in {product.pk for product in products}:
+        raise ExhibitionOrderError("The waiting-list invite does not match the selected products.")
 
     now = timezone.now()
-    for product in products:
+    resolved_prices = []
+    for (product, variation), custom_price in zip(items, prices, strict=True):
         if product.event_id != event.pk or (check_availability and not product.is_available(now)):
             raise ExhibitionOrderError(f"{product} is not on sale.")
+        if variation is not None and variation.product_id != product.pk:
+            raise ExhibitionOrderError("Variation does not belong to the selected product.")
+        if variation is not None and check_availability and not variation.is_available(now):
+            raise ExhibitionOrderError(f"{product} – {variation} is not on sale.")
+        if check_availability:
+            resolved_prices.append(
+                product.resolve_custom_price(custom_price, validate_bounds=True, variation=variation, currency=currency)
+            )
+        elif custom_price is not None and custom_price != "":
+            if not isinstance(custom_price, Decimal):
+                try:
+                    parsed_price = Decimal(str(custom_price).replace(",", ".").strip())
+                except (InvalidOperation, ValueError) as exc:
+                    raise ExhibitionOrderError(_("Please enter a valid price.")) from exc
+            else:
+                parsed_price = custom_price
+            if not parsed_price.is_finite() or parsed_price < 0:
+                raise ExhibitionOrderError(_("Please enter a valid price."))
+            resolved_prices.append(round_decimal(parsed_price, currency))
+        else:
+            resolved_prices.append(variation.display_price if variation is not None else product.price)
 
     for _base_idx, addon_prod, _price in addon_list:
         if addon_prod.event_id != event.pk or (check_availability and not addon_prod.is_available(now)):
@@ -164,16 +268,57 @@ def place_exhibition_order(
     if check_availability:
         addon_list = resolve_public_addon_list(products, addon_list)
 
-    all_products = products + [p for _base_idx, p, _price in addon_list]
-    base_total = sum((product.price for product in products), Decimal("0.00"))
+    all_items = items + [(addon_prod, None) for _base_idx, addon_prod, _price in addon_list]
+    limit_errors = order_limit_errors([product for product, _variation in all_items])
+    size_error = order_size_error(len(items), addon_count=len(addon_list), apply_platform_limit=check_availability)
+    if size_error:
+        limit_errors.insert(0, str(size_error))
+    if limit_errors:
+        raise ExhibitionOrderLimitError(" ".join(limit_errors))
+    base_total = sum(resolved_prices, Decimal("0.00"))
     addons_total = sum((price for _base_idx, _p, price in addon_list), Decimal("0.00"))
     total = base_total + addons_total
+    # Organiser-created paid orders bypass approval; public and unpaid bookings do not.
+    needs_approval = (not paid) and any(product.require_approval for product, _variation in all_items)
+    providers = usable_payment_providers(event, total)
 
-    if check_availability and total and payment_provider not in usable_payment_providers(event):
+    # Paid approval-gated orders skip choosing a method at checkout, but a usable method must
+    # still exist so the buyer can pay after approval.
+    if check_availability and total and not providers:
+        raise ExhibitionOrderError("The payment method is not available for this event.")
+    if check_availability and total and not needs_approval and payment_provider not in providers:
         raise ExhibitionOrderError("The payment method is not available for this event.")
 
     with transaction.atomic():
-        reserve_quota_capacity(all_products)
+        current_currency = lock_exhibition_currency(event).currency
+        if currency != current_currency:
+            raise ExhibitionOrderError(_("The exhibition currency has changed. Please review your selection."))
+        # General saves acquire the settings row first, then this currency
+        # lock. Re-read availability after the wait, without taking a settings
+        # lock in the opposite order. Existing-order payments are unaffected.
+        settings_obj = exhibition_general_settings(event)
+        if check_availability and not settings_obj.web_sales_open:
+            raise ExhibitionOrderError(_("Exhibition products are not currently on sale."))
+        if not check_availability and not settings_obj.organizer_sales_enabled:
+            raise ExhibitionOrderError(_("Organizer-created exhibition orders are disabled."))
+        # Re-load the invite under the same transaction as quota locks so a second
+        # concurrent checkout cannot redeem a stale in-memory invite.
+        if waiting_invite is not None:
+            submitted_code = waiting_invite_code
+            waiting_invite = (
+                ExhibitionWaitingListEntry.objects.select_for_update()
+                .filter(
+                    pk=waiting_invite.pk,
+                    invite_code=submitted_code,
+                    invite_redeemed_at__isnull=True,
+                    invite_valid_until__gt=timezone.now(),
+                )
+                .select_related("product")
+                .first()
+            )
+            if waiting_invite is None:
+                raise ExhibitionOrderError("The waiting-list invite is invalid or has expired.")
+        reserve_quota_capacity(all_items, ignore_invite=waiting_invite)
         order = ExhibitionOrder.objects.create(
             event=event,
             organization_name=organization_name,
@@ -184,15 +329,20 @@ def place_exhibition_order(
             billing_address=billing_address,
             vat_id=vat_id,
             total=total,
-            payment_provider=payment_provider if total else "",
+            currency=currency,
+            payment_provider=payment_provider if total and not needs_approval else "",
+            require_approval=needs_approval,
             expires=(
                 now + timedelta(days=event.settings.get("payment_term_days", as_type=int))
-                if total and not paid
+                if total and not paid and not needs_approval
                 else None
             ),
         )
         base_positions = ExhibitionOrderPosition.objects.bulk_create(
-            [ExhibitionOrderPosition.for_product(order, product) for product in products]
+            [
+                ExhibitionOrderPosition.for_product(order, product, variation=variation, price=unit_price)
+                for (product, variation), unit_price in zip(items, resolved_prices, strict=True)
+            ]
         )
         addon_positions = []
         for a_base_idx, addon_product, price in addon_list:
@@ -213,10 +363,22 @@ def place_exhibition_order(
             order_form.save_exhibition_questions(order)
         order.log_action(
             LOG_ORDER_PLACED,
-            data={"total": str(total), "products": [product.pk for product in all_products]},
+            data={
+                "total": str(total),
+                "products": [product.pk for product, _variation in all_items],
+                "variations": [variation.pk if variation else None for _product, variation in all_items],
+                "require_approval": needs_approval,
+            },
             user=user,
         )
-        if not total:
+        if waiting_invite is not None:
+            try:
+                waiting_invite.mark_redeemed(order)
+            except ExhibitionWaitingListException as exc:
+                raise ExhibitionOrderError(str(exc)) from exc
+        if needs_approval:
+            pass
+        elif not total:
             order.mark_paid(provider=FREE_PAYMENT_PROVIDER, user=user)
         elif paid:
             order.mark_paid(provider=payment_provider, reference=payment_reference, user=user)
@@ -227,13 +389,23 @@ def expire_overdue_orders(now=None):
     """Expire pending orders whose payment term has passed and return how many were expired."""
     overdue = ExhibitionOrder.objects.filter(
         status=ExhibitionOrderStatus.PENDING,
+        require_approval=False,
         expires__lt=now or timezone.now(),
     ).select_related("event")
     expired = 0
+    events = set()
     for order in overdue:
         try:
             order.expire()
         except ExhibitionOrderStateError:
             continue
         expired += 1
+        events.add(order.event_id)
+    for event_id in events:
+        from eventyay.base.models import Event
+
+        try:
+            trigger_assignment(Event.objects.get(pk=event_id))
+        except Event.DoesNotExist:
+            continue
     return expired

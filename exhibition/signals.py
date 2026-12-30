@@ -1,4 +1,5 @@
 from django.core.exceptions import FieldDoesNotExist
+from django.db import transaction
 from django.db.models import Prefetch
 from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
@@ -8,12 +9,14 @@ from django.urls import reverse
 from django.utils.html import escape, format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scopes_disabled
+from eventyay.base import signals as core_signals
 from eventyay.base.email import SimpleFunctionalMailTextPlaceholder
 from eventyay.base.signals import (
     logentry_display,
     logentry_object_link,
     periodic_task,
     register_mail_placeholders,
+    register_ticketing_anonymizers,
 )
 from eventyay.base.templatetags.money import money_filter
 from eventyay.common.signals import user_dashboard_links, user_menu_items
@@ -25,10 +28,13 @@ from eventyay.presale.signals import (
     html_head,
 )
 
+from . import waitinglist as _waitinglist  # noqa: F401 — registers periodic waiting-list assignment
+from .anonymizer import LeadAttendeeAnonymizer
 from .dashboard import user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
+    order_invoice_url,
     order_product_list,
     order_public_url,
     render_device_tokens,
@@ -44,10 +50,13 @@ from .models import (
     LOG_CALL_SECRET_REGENERATED,
     LOG_CALL_SETTINGS_CHANGED,
     LOG_EMAIL_SENT,
+    LOG_EMAIL_SKIPPED,
     LOG_GROUP_ADDED,
     LOG_GROUP_CHANGED,
     LOG_GROUP_DELETED,
+    LOG_ORDER_APPROVED,
     LOG_ORDER_CANCELLED,
+    LOG_ORDER_DENIED,
     LOG_ORDER_EXPIRED,
     LOG_ORDER_FORM_CHANGED,
     LOG_ORDER_PAID,
@@ -56,6 +65,11 @@ from .models import (
     LOG_ORDER_QUESTION_ADDED,
     LOG_ORDER_QUESTION_CHANGED,
     LOG_ORDER_QUESTION_DELETED,
+    LOG_ORDER_REFUND_CANCELLED,
+    LOG_ORDER_REFUND_CREATED,
+    LOG_ORDER_REFUND_DONE,
+    LOG_ORDER_REFUND_FAILED,
+    LOG_ORDER_STRIPE_RECONCILED,
     LOG_ORGANIZATION_ADDED,
     LOG_ORGANIZATION_CHANGED,
     LOG_ORGANIZATION_CREATED,
@@ -82,7 +96,10 @@ from .models import (
     LOG_REQUEST_CHANGED,
     LOG_REQUEST_EMAILED,
     LOG_SETTINGS_CHANGED,
+    LOG_WAITINGLIST_DELETED,
+    LOG_WAITINGLIST_INVITE,
     REQUEST_LOG_ACTIONS,
+    ExhibitionAnswer,
     ExhibitionEmailDraft,
     ExhibitionEmailQueue,
     ExhibitionOrder,
@@ -101,6 +118,7 @@ from .models import (
     ExhibitorVoucher,
     SponsorGroup,
     clear_dependencies_on,
+    exhibition_general_settings,
     prune_dependency_option,
 )
 from .orders import expire_overdue_orders, payment_instructions
@@ -253,7 +271,10 @@ def exhibition_presale_nav_tab(sender, request=None, **kwargs):
     call_is_public = bool(
         settings and not settings.call_private and (settings.call_is_open or not settings.call_hide_after_deadline)
     )
-    if call_is_public or ExhibitionProduct.objects.filter(event=sender).available().exists():
+    if call_is_public or (
+        "web" in exhibition_general_settings(sender).sales_channels
+        and ExhibitionProduct.objects.filter(event=sender).available().exists()
+    ):
         call_label = (localize_event_text(settings.call_headline) if settings else "") or _("Call for Exhibitors")
         links.append(
             format_html(
@@ -440,6 +461,12 @@ def exhibition_mail_placeholders(sender, **kwargs):
             "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/",
         ),
         SimpleFunctionalMailTextPlaceholder(
+            "order_invoice_url",
+            ["exhibition_order"],
+            order_invoice_url,
+            "https://example.com/orga/event/exhibition/packages/order/ABC12/secret/invoice/",
+        ),
+        SimpleFunctionalMailTextPlaceholder(
             "order_products",
             ["exhibition_order"],
             order_product_list,
@@ -470,6 +497,15 @@ def exhibition_mail_placeholders(sender, **kwargs):
             _("Please transfer the amount to the bank account below."),
         ),
     ]
+
+
+@receiver(post_delete, sender=ExhibitionProduct, dispatch_uid="exhibition_product_picture_cleanup")
+def exhibition_product_picture_cleanup(sender, instance, using, **kwargs):
+    from .utils import delete_product_picture
+
+    if instance.picture:
+        storage, name = instance.picture.storage, instance.picture.name
+        transaction.on_commit(lambda: delete_product_picture(storage, name), using=using, robust=True)
 
 
 @receiver(post_delete, sender=ExhibitionEmailQueue, dispatch_uid="exhibition_queued_email_attachment_release")
@@ -574,6 +610,7 @@ LOG_ENTRY_LABELS = {
     LOG_QUESTION_CHANGED: _("Exhibitor form question changed."),
     LOG_QUESTION_DELETED: _("Exhibitor form question deleted."),
     LOG_EMAIL_SENT: _("Email sent."),
+    LOG_EMAIL_SKIPPED: _("Email not sent: the recipient no longer matches the group it was written for."),
     LOG_PRODUCT_ADDED: _("Exhibition product created."),
     LOG_PRODUCT_CHANGED: _("Exhibition product changed."),
     LOG_PRODUCT_DELETED: _("Exhibition product deleted."),
@@ -582,9 +619,18 @@ LOG_ENTRY_LABELS = {
     LOG_PRODUCT_CATEGORY_DELETED: _("Exhibition product category deleted."),
     LOG_ORDER_PLACED: _("Exhibition order placed."),
     LOG_ORDER_PAID: _("Exhibition order marked as paid."),
+    LOG_ORDER_APPROVED: _("Exhibition order approved."),
+    LOG_ORDER_DENIED: _("Exhibition order denied."),
     LOG_ORDER_CANCELLED: _("Exhibition order cancelled."),
     LOG_ORDER_EXPIRED: _("Exhibition order expired."),
     LOG_ORDER_PAYMENT_CHANGED: _("Exhibition order payment method changed."),
+    LOG_ORDER_STRIPE_RECONCILED: _("Organizer checked the original Stripe checkout."),
+    LOG_ORDER_REFUND_CREATED: _("Exhibition order refund created."),
+    LOG_ORDER_REFUND_DONE: _("Exhibition order refund marked as done."),
+    LOG_ORDER_REFUND_CANCELLED: _("Exhibition order refund cancelled."),
+    LOG_ORDER_REFUND_FAILED: _("Exhibition order refund failed at the payment provider."),
+    LOG_WAITINGLIST_INVITE: _("Exhibition waiting-list invite sent."),
+    LOG_WAITINGLIST_DELETED: _("Exhibition waiting-list entry deleted."),
     LOG_QUOTA_ADDED: _("Exhibition quota created."),
     LOG_QUOTA_CHANGED: _("Exhibition quota changed."),
     LOG_QUOTA_DELETED: _("Exhibition quota deleted."),
@@ -756,7 +802,29 @@ def exhibition_logentry_object_link(sender, logentry, **kwargs):
 @receiver(periodic_task, dispatch_uid="exhibition_expire_overdue_orders")
 @scopes_disabled()
 def expire_overdue_exhibition_orders(sender, **kwargs):
+    from .stripe_payments import reconcile_pending_checkouts
+
+    reconcile_pending_checkouts()
     expire_overdue_orders()
+
+
+def exhibition_image_backfill_targets(sender, **kwargs):
+    return {
+        "exhibition_exhibitor_logo": (ExhibitorInfo, "logo", False),
+        "exhibition_exhibitor_banner": (ExhibitorInfo, "banner", False),
+        "exhibition_request_logo": (ExhibitionRequest, "logo", False),
+        "exhibition_request_banner": (ExhibitionRequest, "banner", False),
+        "exhibition_layout_image": (ExhibitorSettings, "layout_image", False),
+        # Answers can also be PDFs or documents, so only raster images are converted.
+        "exhibition_answer": (ExhibitionAnswer, "file", False, True),
+    }
+
+
+register_image_backfill_targets = getattr(core_signals, "register_image_backfill_targets", None)
+if register_image_backfill_targets is not None:
+    register_image_backfill_targets.connect(
+        exhibition_image_backfill_targets, dispatch_uid="exhibition_image_backfill_targets"
+    )
 
 
 def is_admin_page(request):
@@ -792,3 +860,8 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
     )
+
+
+@receiver(register_ticketing_anonymizers, dispatch_uid="exhibition_anonymizer_leads")
+def register_lead_anonymizer(sender, **kwargs):
+    return LeadAttendeeAnonymizer

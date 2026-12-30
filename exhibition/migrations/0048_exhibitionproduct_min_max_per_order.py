@@ -1,0 +1,21 @@
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    dependencies = [
+        ('exhibition', '0047_exhibitionproduct_picture'),
+    ]
+
+    operations = [
+        migrations.AddField(
+            model_name='exhibitionproduct',
+            name='min_per_order',
+            field=models.PositiveIntegerField(blank=True, help_text='This product can only be bought if it is added to the order at least this many times. If you keep the field empty or set it to 0, there is no special limit for this product.', null=True, verbose_name='Minimum amount per order'),
+        ),
+        migrations.AddField(
+            model_name='exhibitionproduct',
+            name='max_per_order',
+            field=models.PositiveIntegerField(blank=True, help_text='This product can only be bought at most this many times within one order. If you keep the field empty or set it to 0, there is no special limit for this product. The limit for the maximum number of products in the whole order applies regardless.', null=True, verbose_name='Maximum amount per order'),
+        ),
+    ]

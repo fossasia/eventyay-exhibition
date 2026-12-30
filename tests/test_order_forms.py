@@ -1,12 +1,15 @@
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 from django_scopes import scopes_disabled
 from eventyay.base.models import Event, LogEntry
 from eventyay.base.models.auth import User
+from PIL import Image
 
 from exhibition.forms import ExhibitionOrderForm, ExhibitionOrderQuestionForm
 from exhibition.models import (
@@ -208,6 +211,33 @@ def test_answers_are_stored_with_the_order(event, shop):
         assert answers[vat.pk].answer == "GB123"
         assert list(answers[size.pk].options.all()) == [large]
         assert answers[size.pk].answer_string == "Large"
+
+
+@pytest.mark.django_db
+def test_image_answers_are_stored_as_webp_and_documents_unchanged(event, shop, settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
+    buffer = BytesIO()
+    Image.new("RGB", (40, 40), color="white").save(buffer, format="PNG")
+    with scopes_disabled():
+        booth_image = _question(event, "Booth image", shop["gold"], variant=ExhibitionQuestionVariant.FILE)
+        proposal = _question(event, "Proposal", shop["gold"], variant=ExhibitionQuestionVariant.FILE)
+        form = ExhibitionOrderForm(
+            data=CUSTOMER_DATA,
+            files={
+                f"question_{booth_image.pk}": SimpleUploadedFile("booth.png", buffer.getvalue()),
+                f"question_{proposal.pk}": SimpleUploadedFile("proposal.pdf", b"%PDF-1.4 test dummy"),
+            },
+            event=event,
+            products=[shop["gold"]],
+        )
+
+        order = _order(event, [shop["gold"]], form)
+
+        answers = {answer.question_id: answer for answer in ExhibitionOrderAnswer.objects.filter(order=order)}
+        assert answers[booth_image.pk].file.name.endswith(".webp")
+        with answers[booth_image.pk].file.open("rb") as stored, Image.open(stored) as image:
+            assert image.format == "WEBP"
+        assert answers[proposal.pk].file.name.endswith(".pdf")
 
 
 @pytest.mark.django_db

@@ -6,13 +6,15 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.messages.storage.fallback import FallbackStorage
+from django.core import mail as django_mail
 from django.http import Http404
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from django.utils import timezone
 from django.utils.translation import get_language
 from django_scopes import scopes_disabled
 from eventyay.base.models import LogEntry, Team
 from eventyay.base.models.auth import User
+from eventyay.base.models.event import EventMetaProperty, EventMetaValue
 from eventyay.base.templatetags.rich_text import compile_email_body
 from i18nfield.strings import LazyI18nString
 
@@ -26,8 +28,10 @@ from exhibition.forms import (
 from exhibition.models import (
     LOG_REQUEST_EMAILED,
     ExhibitionEmailQueue,
+    ExhibitionProduct,
     ExhibitionRequest,
     ExhibitionRequestState,
+    ExhibitionWaitingListEntry,
     ExhibitorInfo,
     ExhibitorSettings,
     SponsorGroup,
@@ -718,7 +722,7 @@ def test_queue_compose_emails_send_now(mail_event):
 
 @pytest.mark.django_db
 def test_compose_form_requires_subject_and_body(mail_event):
-    form = ExhibitionComposeForm(data={"state": ExhibitionRequestState.ACCEPTED}, event=mail_event)
+    form = ExhibitionComposeForm(data={"states": [ExhibitionRequestState.ACCEPTED]}, event=mail_event)
     assert not form.is_valid()
     assert "subject" in form.errors
     assert "body" in form.errors
@@ -739,7 +743,7 @@ def test_compose_form_requires_subject_and_body(mail_event):
 def test_compose_form_rejects_empty_html_body(mail_event, empty_body):
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             **_compose_data(mail_event, subject="Hi", body=empty_body),
         },
         event=mail_event,
@@ -760,7 +764,7 @@ def test_compose_form_rejects_empty_html_body(mail_event, empty_body):
 def test_compose_form_accepts_valid_body(mail_event, valid_body):
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             **_compose_data(mail_event, subject="Hi", body=valid_body),
         },
         event=mail_event,
@@ -819,7 +823,7 @@ def test_compose_view_saves_to_outbox(mail_event):
     _request(mail_event, "Acme", ExhibitionRequestState.ACCEPTED, email="a@example.com")
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "organization_type": "",
             **_compose_data(mail_event, subject="Hi", body="Body"),
         },
@@ -857,7 +861,7 @@ def test_queue_compose_emails_stores_scheduled_at(mail_event):
 def test_compose_form_rejects_past_scheduled_at(mail_event):
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "scheduled_at": (timezone.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
             **_compose_data(mail_event, subject="Hi", body="Body"),
         },
@@ -873,7 +877,7 @@ def test_compose_view_schedules_emails(mail_event):
     when = timezone.now() + timedelta(days=1)
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "organization_type": "",
             "scheduled_at": when.strftime("%Y-%m-%dT%H:%M"),
             **_compose_data(mail_event, subject="Hi", body="Body"),
@@ -915,7 +919,7 @@ def test_compose_view_reports_a_single_email_in_the_singular(mail_event, post, s
     when = timezone.now() + timedelta(days=1)
     form = ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "organization_type": "",
             "scheduled_at": when.strftime("%Y-%m-%dT%H:%M") if scheduled else "",
             **_compose_data(mail_event, subject="Hi", body="Body"),
@@ -1412,7 +1416,7 @@ def _single_compose_view(event, exhibition_request, data=None):
 def test_single_recipient_compose_drops_the_bulk_filters(mail_event):
     form = ExhibitionComposeForm(event=mail_event, single_recipient=True)
 
-    assert not {"state", "organization_type", "sponsor_group", "organizations"} & set(form.fields)
+    assert not {"states", "organization_type", "sponsor_group", "organizations"} & set(form.fields)
     assert {"subject", "body", "scheduled_at"} <= set(form.fields)
 
 
@@ -1487,7 +1491,7 @@ def test_single_recipient_compose_can_send_right_away(mail_event, exhibition_req
 def _compose_form(event, **data):
     return ExhibitionComposeForm(
         data={
-            "state": ExhibitionRequestState.ACCEPTED,
+            "states": [ExhibitionRequestState.ACCEPTED],
             "organization_type": "",
             **_compose_data(event, subject="Hi", body="<p>Body</p>"),
             **data,
@@ -1497,11 +1501,10 @@ def _compose_form(event, **data):
 
 
 @pytest.mark.django_db
-def test_compose_form_offers_the_application_state_as_a_single_choice(mail_event):
-    field = ExhibitionComposeForm(event=mail_event).fields["state"]
+def test_compose_form_offers_every_application_state_but_draft(mail_event):
+    field = ExhibitionComposeForm(event=mail_event).fields["states"]
 
     assert [value for value, _label in field.choices] == [
-        "",
         "submitted",
         "accepted",
         "confirmed",
@@ -1513,10 +1516,31 @@ def test_compose_form_offers_the_application_state_as_a_single_choice(mail_event
 
 
 @pytest.mark.django_db
+def test_compose_form_reaches_applicants_in_any_chosen_state(mail_event):
+    accepted = _request(mail_event, "Accepted", ExhibitionRequestState.ACCEPTED, email="a@example.com")
+    confirmed = _request(mail_event, "Confirmed", ExhibitionRequestState.CONFIRMED, email="c@example.com")
+    _request(mail_event, "Rejected", ExhibitionRequestState.REJECTED, email="r@example.com")
+    form = _compose_form(mail_event, states=[ExhibitionRequestState.ACCEPTED, ExhibitionRequestState.CONFIRMED])
+
+    with scopes_disabled():
+        assert form.is_valid(), form.errors
+        exhibition_requests, _profiles = form.recipients()
+        assert set(exhibition_requests) == {accepted, confirmed}
+
+
+@pytest.mark.django_db
+def test_compose_form_rejects_the_draft_state(mail_event):
+    form = _compose_form(mail_event, states=[ExhibitionRequestState.DRAFT])
+
+    assert not form.is_valid()
+    assert "states" in form.errors
+
+
+@pytest.mark.django_db
 def test_compose_form_filters_recipients_by_the_chosen_state(mail_event):
     _request(mail_event, "Accepted", ExhibitionRequestState.ACCEPTED, email="a@example.com")
     submitted = _request(mail_event, "Submitted", ExhibitionRequestState.SUBMITTED, email="s@example.com")
-    form = _compose_form(mail_event, state=ExhibitionRequestState.SUBMITTED)
+    form = _compose_form(mail_event, states=[ExhibitionRequestState.SUBMITTED])
 
     with scopes_disabled():
         assert form.is_valid(), form.errors
@@ -1622,7 +1646,7 @@ def test_compose_form_without_a_state_reaches_every_non_draft_application(mail_e
     accepted = _request(mail_event, "Accepted", ExhibitionRequestState.ACCEPTED, email="a@example.com")
     withdrawn = _request(mail_event, "Withdrawn", ExhibitionRequestState.WITHDRAWN, email="w@example.com")
     _request(mail_event, "Draft", ExhibitionRequestState.DRAFT, email="d@example.com")
-    form = _compose_form(mail_event, state="")
+    form = _compose_form(mail_event, states=[])
 
     with scopes_disabled():
         assert form.is_valid(), form.errors
@@ -1644,3 +1668,83 @@ def test_single_recipient_compose_logs_a_scheduled_email_as_scheduled(mail_event
     assert logged.parsed_data["scheduled"] is True
     assert logged.parsed_data["sent"] is False
     assert _message_texts(request) == ["The email has been scheduled."]
+
+
+@pytest.mark.django_db
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+def test_exhibition_metadata_used_in_preview_queue_and_actual_delivery(mail_event, exhibition_request, exhibitor):
+    from eventyay.base.email import get_available_placeholders, get_email_context
+
+    with scopes_disabled():
+        prop = EventMetaProperty.objects.create(
+            organizer=mail_event.organizer, name="category", default="Organizer default"
+        )
+        EventMetaValue.objects.create(event=mail_event, property=prop, value="Ticket-only metadata")
+        setting = ExhibitorSettings.objects.create(
+            event=mail_event, general_metadata={str(prop.pk): "Exhibition & Welcome {meta_category}"}
+        )
+    expected = "Exhibition & Welcome {meta_category}"
+    assert mail_event.meta_data["category"] == "Ticket-only metadata"
+    assert "meta_category" in mail_helpers.role_placeholder_names(mail_event, mail_helpers.REQUEST_NEW)
+    assert get_email_context(event=mail_event)["meta_category"] == "Ticket-only metadata"
+    assert (
+        get_available_placeholders(mail_event, ["event"])["meta_category"].render_sample(mail_event)
+        == "Ticket-only metadata"
+    )
+    assert mail_helpers.build_exhibitor_context(mail_event, exhibitor)["meta_category"] == expected
+    assert mail_helpers.build_request_context(mail_event, exhibition_request)["meta_category"] == expected
+
+    response = _preview(mail_event, mail_helpers.REQUEST_NEW, {"en": "Hi {meta_category}"})
+    preview = json.loads(response.content)["previews"]["en"]
+    assert "Exhibition &amp; Welcome" in preview
+    assert "Ticket-only metadata" not in preview
+
+    subject_key = mail_helpers.subject_settings_key(mail_helpers.REQUEST_NEW)
+    body_key = mail_helpers.body_settings_key(mail_helpers.REQUEST_NEW)
+    mail_event.settings.set(subject_key, LazyI18nString({"en": "Category: {meta_category}"}))
+    mail_event.settings.set(
+        body_key,
+        LazyI18nString(
+            {"en": '<p><span class="tiptap-placeholder-chip" data-variable="meta_category">{meta_category}</span></p>'}
+        ),
+    )
+    queued = mail_helpers.queue_request_email(mail_event, exhibition_request, mail_helpers.REQUEST_NEW)
+    assert queued.subject == "Category: " + expected
+    assert "Exhibition &amp; Welcome {meta_category}" in queued.body
+    assert "data-variable" not in queued.body
+    assert "Ticket-only metadata" not in queued.body
+    queued.send()
+    assert len(django_mail.outbox) == 1
+    actual = django_mail.outbox[-1]
+    assert expected in actual.body
+    assert expected in actual.subject
+    assert "Ticket-only metadata" not in actual.body
+    assert "Ticket-only metadata" not in actual.subject
+    with scopes_disabled():
+        setting.general_metadata = {}
+        setting.save(update_fields=["general_metadata"])
+    assert mail_helpers.build_request_context(mail_event, exhibition_request)["meta_category"] == "Organizer default"
+    assert mail_event.meta_data["category"] == "Ticket-only metadata"
+
+
+@pytest.mark.django_db
+def test_waiting_list_metadata_is_independent_and_uses_organizer_default(mail_event):
+    with scopes_disabled():
+        prop = EventMetaProperty.objects.create(organizer=mail_event.organizer, name="hall", default="Default hall")
+        EventMetaValue.objects.create(event=mail_event, property=prop, value="Ticket hall")
+        product = ExhibitionProduct.objects.create(event=mail_event, name={"en": "Booth"}, price=0)
+        entry = ExhibitionWaitingListEntry.objects.create(event=mail_event, product=product, email="waiter@example.com")
+        setting = ExhibitorSettings.objects.create(event=mail_event, general_metadata={str(prop.pk): "Exhibition hall"})
+    mail_event.settings.set(
+        mail_helpers.subject_settings_key(mail_helpers.WAITING_LIST_AVAILABLE), LazyI18nString({"en": "{meta_hall}"})
+    )
+    mail_event.settings.set(
+        mail_helpers.body_settings_key(mail_helpers.WAITING_LIST_AVAILABLE),
+        LazyI18nString({"en": "Welcome to {meta_hall}."}),
+    )
+    assert mail_helpers.rendered_waiting_list_invite(entry) == ("Exhibition hall", "Welcome to Exhibition hall.")
+    with scopes_disabled():
+        setting.general_metadata = {}
+        setting.save(update_fields=["general_metadata"])
+    assert mail_helpers.rendered_waiting_list_invite(entry) == ("Default hall", "Welcome to Default hall.")
+    assert mail_event.meta_data["hall"] == "Ticket hall"

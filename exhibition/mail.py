@@ -3,6 +3,7 @@
 import html
 import json
 import logging
+import math
 import re
 import uuid
 from collections import defaultdict
@@ -11,14 +12,18 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings as django_settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
+from django.db.models.functions import Lower, Trim
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
 from django.utils.translation import gettext, gettext_lazy as _lazy, gettext_noop, ngettext, override
 from eventyay.base.models import PriceModeChoices
-from eventyay.base.services.mail import mail
+from eventyay.base.services.mail import expand_email_variable_chips, mail
+from eventyay.base.templatetags.rich_text import is_tiptap_email_html
 from i18nfield.strings import LazyI18nString
+
+from .models import exhibition_general_settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +36,13 @@ VOUCHERS = "vouchers"
 EXHIBITOR_PROFILE = "exhibitor_profile"
 EXHIBITOR_PROFILE_NEW_ACCOUNT = "exhibitor_profile_new_account"
 REQUEST_MESSAGE = "request_message"
+VOUCHERS_NOT_ALL_USED = "vouchers_not_all_used"
 ORDER_PLACED = "order_placed"
+ORDER_PLACED_REQUIRE_APPROVAL = "order_placed_require_approval"
+ORDER_APPROVED = "order_approved"
+ORDER_DENIED = "order_denied"
 ORDER_PAID = "order_paid"
+WAITING_LIST_AVAILABLE = "waiting_list_available"
 
 LIFECYCLE_ROLES = (
     REQUEST_NEW,
@@ -44,7 +54,11 @@ LIFECYCLE_ROLES = (
     EXHIBITOR_PROFILE,
     EXHIBITOR_PROFILE_NEW_ACCOUNT,
     ORDER_PLACED,
+    ORDER_PLACED_REQUIRE_APPROVAL,
+    ORDER_APPROVED,
+    ORDER_DENIED,
     ORDER_PAID,
+    WAITING_LIST_AVAILABLE,
 )
 TEMPLATE_ROLES = (*LIFECYCLE_ROLES, REQUEST_MESSAGE)
 
@@ -85,11 +99,19 @@ PLACEHOLDER_DOCS = (
     ),
     ("{order_code}", _lazy("The exhibition order's code (order emails only)")),
     ("{order_url}", _lazy("Link for the buyer to view the order (order emails only)")),
+    (
+        "{order_invoice_url}",
+        _lazy("Link for the buyer to download the invoice, once the order is paid (order emails only)"),
+    ),
     ("{order_products}", _lazy("The products in the order (order emails only)")),
     ("{order_total}", _lazy("The order total with currency (order emails only)")),
     ("{order_contact_name}", _lazy("The contact person given in the order (order emails only)")),
     ("{order_organization}", _lazy("The organisation given in the order (order emails only)")),
     ("{order_payment_info}", _lazy("How to pay the order, from its payment method (order placed email only)")),
+    ("{waiting_list_product}", _lazy("The exhibition product that became available (waiting list email only)")),
+    ("{waiting_list_url}", _lazy("Checkout link with the reserved waiting-list invite (waiting list email only)")),
+    ("{waiting_list_code}", _lazy("The waiting-list invite code (waiting list email only)")),
+    ("{waiting_list_hours}", _lazy("How many hours the invite stays valid (waiting list email only)")),
 )
 
 _SETTINGS_PREFIX = "exhibition_mail_"
@@ -226,6 +248,48 @@ DEFAULT_TEMPLATE_SOURCES = {
             "The {event_name} team"
         ),
     ),
+    ORDER_PLACED_REQUIRE_APPROVAL: (
+        gettext_noop("Your order {order_code} for {event_name} is awaiting approval"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "thank you for your order for {event_name}. We have received it and it is now "
+            "awaiting organizer approval.\n\n"
+            "Order: {order_code}\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "We will email you once your order has been approved or if we cannot accept it. "
+            "You can view your order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
+    ORDER_APPROVED: (
+        gettext_noop("Your order {order_code} for {event_name} was approved"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "your order {order_code} for {event_name} has been approved.\n\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "{order_payment_info}\n\n"
+            "You can view your order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
+    ORDER_DENIED: (
+        gettext_noop("Your order {order_code} for {event_name} was not approved"),
+        gettext_noop(
+            "Hello {order_contact_name},\n\n"
+            "unfortunately your order {order_code} for {event_name} was not approved and has "
+            "been cancelled.\n\n"
+            "Total: {order_total}\n\n"
+            "{order_products}\n\n"
+            "If you have questions, please contact the organizers. You can still view the "
+            "cancelled order here:\n{order_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
     ORDER_PAID: (
         gettext_noop("Your order {order_code} for {event_name} is confirmed"),
         gettext_noop(
@@ -234,6 +298,22 @@ DEFAULT_TEMPLATE_SOURCES = {
             "Total: {order_total}\n\n"
             "{order_products}\n\n"
             "We will be in touch with the next steps. You can view your order here:\n{order_url}\n\n"
+            "You can download your invoice here:\n{order_invoice_url}\n\n"
+            "Best regards,\n"
+            "The {event_name} team"
+        ),
+    ),
+    WAITING_LIST_AVAILABLE: (
+        gettext_noop("You have been selected from the waiting list for {event_name}"),
+        gettext_noop(
+            "Hello,\n\n"
+            "you have been selected from the waiting list for {event_name}.\n\n"
+            "Product: {waiting_list_product}\n"
+            "Invite code: {waiting_list_code}\n\n"
+            "Please complete your purchase within {waiting_list_hours} hours using this link:\n"
+            "{waiting_list_url}\n\n"
+            "If you do not redeem the invite in time, it will expire and the place may be "
+            "offered to the next person on the waiting list.\n\n"
             "Best regards,\n"
             "The {event_name} team"
         ),
@@ -327,15 +407,35 @@ ROLE_PLACEHOLDER_CONTEXT = {
     EXHIBITOR_PROFILE_NEW_ACCOUNT: [*EXHIBITOR_PLACEHOLDER_CONTEXT, "invited_user"],
     REQUEST_MESSAGE: REQUEST_PLACEHOLDER_CONTEXT,
     ORDER_PLACED: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_PLACED_REQUIRE_APPROVAL: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_APPROVED: ORDER_PLACEHOLDER_CONTEXT,
+    ORDER_DENIED: ORDER_PLACEHOLDER_CONTEXT,
     ORDER_PAID: ORDER_PLACEHOLDER_CONTEXT,
+    WAITING_LIST_AVAILABLE: ["event"],
 }
+
+
+def exhibition_metadata_context(event):
+    """Use the Exhibition values for the same meta_* names offered by Tickets."""
+    return {f"meta_{name}": value for name, value in exhibition_general_settings(event).exhibition_metadata.items()}
+
+
+def _with_exhibition_metadata(event, context):
+    # Core registers meta_* placeholders against Event.meta_data. Keep the
+    # other core placeholders but replace this namespace in Exhibition only.
+    result = {key: value for key, value in context.items() if not key.startswith("meta_")}
+    result.update(exhibition_metadata_context(event))
+    return result
 
 
 def placeholder_names(event, context):
     """Placeholder names that actually resolve for the given email context."""
     from eventyay.base.email import get_available_placeholders
 
-    return sorted(get_available_placeholders(event, list(context)).keys())
+    available = get_available_placeholders(event, list(context))
+    if "event" in context:
+        available = _with_exhibition_metadata(event, available)
+    return sorted(available)
 
 
 def role_placeholder_names(event, role):
@@ -351,6 +451,8 @@ def build_preview_placeholders(event, context=REQUEST_PLACEHOLDER_CONTEXT):
     preview_context = {}
     title = html.escape(str(gettext("This value will be replaced based on dynamic parameters.")))
     for placeholder in get_available_placeholders(event, list(context)).values():
+        if placeholder.identifier.startswith("meta_"):
+            continue
         sample = str(placeholder.render_sample(event)).strip()
         if sample.startswith("*") or is_placeholder_html_sample(sample):
             preview_context[placeholder.identifier] = sample
@@ -363,6 +465,9 @@ def build_preview_placeholders(event, context=REQUEST_PLACEHOLDER_CONTEXT):
             preview_context[placeholder.identifier] = (
                 f'<span class="placeholder" title="{title}">{html.escape(sample)}</span>'
             )
+    if "event" in context:
+        for key, value in exhibition_metadata_context(event).items():
+            preview_context[key] = f'<span class="placeholder" title="{title}">{html.escape(str(value))}</span>'
     return _SafeDict(preview_context)
 
 
@@ -371,11 +476,20 @@ def recipient_locale(event, user=None):
     return locale or event.settings.locale
 
 
-def _render(text, context, locale):
-    """Localise ``text`` and substitute ``{placeholder}`` values."""
+def _render(text, context, locale, *, preserve_missing=False):
+    """Localise text and substitute the Exhibition-scoped placeholders."""
     localized = str(LazyI18nString(text).localize(locale)) if locale else str(text)
+    values = dict(context)
+    metadata = {key: value for key, value in values.items() if key.startswith("meta_")}
+    editor_html = is_tiptap_email_html(localized)
+    if editor_html:
+        # Metadata is organizer-entered text, never trusted HTML.
+        metadata = {key: html.escape(str(value)) for key, value in metadata.items()}
+        values.update(metadata)
     try:
-        return localized.format_map(defaultdict(str, context))
+        mapping = _SafeDict(values) if preserve_missing else defaultdict(str, values)
+        rendered = localized.format_map(mapping)
+        return expand_email_variable_chips(rendered, metadata) if editor_html else rendered
     except (ValueError, IndexError):
         logger.warning("Could not render exhibition email template: %r", localized)
         return localized
@@ -384,7 +498,7 @@ def _render(text, context, locale):
 def build_request_context(event, exhibition_request):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibition_request=exhibition_request)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibition_request=exhibition_request))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -392,7 +506,7 @@ def build_request_context(event, exhibition_request):
 def build_exhibitor_context(event, exhibitor, **extra):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibitor=exhibitor, **extra)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibitor=exhibitor, **extra))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -400,7 +514,7 @@ def build_exhibitor_context(event, exhibitor, **extra):
 def build_order_context(event, order):
     from eventyay.base.email import get_email_context
 
-    context = get_email_context(event=event, exhibition_order=order)
+    context = _with_exhibition_metadata(event, get_email_context(event=event, exhibition_order=order))
     context.setdefault("event_name", str(event.name))
     return context
 
@@ -418,8 +532,80 @@ def order_public_url(exhibition_order):
     return urljoin(django_settings.SITE_URL, path)
 
 
+def order_invoice_url(exhibition_order):
+    path = reverse(
+        "plugins:exhibition:shop.order.invoice",
+        kwargs={
+            "organizer": exhibition_order.event.organizer.slug,
+            "event": exhibition_order.event.slug,
+            "code": exhibition_order.code,
+            "secret": exhibition_order.secret,
+        },
+    )
+    return urljoin(django_settings.SITE_URL, path)
+
+
 def order_product_list(exhibition_order):
     return "\n".join(f"- {position}" for position in exhibition_order.positions.all())
+
+
+def waiting_list_invite_url(entry):
+    path = reverse(
+        "plugins:exhibition:shop",
+        kwargs={
+            "organizer": entry.event.organizer.slug,
+            "event": entry.event.slug,
+        },
+    )
+    return f"{urljoin(django_settings.SITE_URL, path)}?waiting_invite={entry.invite_code}"
+
+
+def waiting_list_invite_context(entry):
+    hours = ""
+    if entry.invite_valid_until:
+        delta = entry.invite_valid_until - timezone.now()
+        # Round positive remaining time up so a fresh one-hour invite does not show "0 hours".
+        hours = max(math.ceil(delta.total_seconds() / 3600), 0) if delta.total_seconds() > 0 else 0
+    return _SafeDict(
+        {
+            **exhibition_metadata_context(entry.event),
+            "event_name": str(entry.event.name),
+            "waiting_list_product": str(entry.product),
+            "waiting_list_code": entry.invite_code or "",
+            "waiting_list_url": waiting_list_invite_url(entry) if entry.invite_code else "",
+            "waiting_list_hours": str(hours),
+        }
+    )
+
+
+def rendered_waiting_list_invite(entry):
+    """Return ``(subject, body)`` for a waiting-list availability email."""
+    subject_tpl, body_tpl = get_email_template(entry.event, WAITING_LIST_AVAILABLE)
+    context = waiting_list_invite_context(entry)
+    with override(entry.locale or "en"):
+        subject = _render(subject_tpl, context, entry.locale or "en", preserve_missing=True)
+        body = _render(body_tpl, context, entry.locale or "en", preserve_missing=True)
+    return subject, body
+
+
+def send_waiting_list_joined(entry):
+    """Confirm a waiting-list signup. A mail failure must not undo the join."""
+    with override(entry.locale or "en"):
+        subject = gettext("You joined the waiting list for {event}").format(event=entry.event.name)
+        body = gettext(
+            "You joined the waiting list for {product} at {event}. We will email you if a place becomes available."
+        ).format(product=entry.product, event=entry.event.name)
+    try:
+        mail(
+            entry.email,
+            subject,
+            LazyI18nString(body),
+            None,
+            entry.event,
+            locale=entry.locale,
+        )
+    except Exception:
+        logger.exception("Could not send exhibition waiting-list join confirmation")
 
 
 def request_public_url(exhibition_request):
@@ -717,7 +903,7 @@ def send_request_organizer_emails(event, request, action):
                 email=member.email.strip(),
                 subject=_render(subject_tpl, member_context, locale),
                 template=LazyI18nString(_render(body_tpl, member_context, locale)),
-                context={},
+                context=None,
                 event=event,
                 locale=locale or None,
                 auto_email=False,
@@ -757,7 +943,68 @@ def organizer_created_profiles(event):
     )
 
 
-def resolve_compose_recipients(event, *, organizations=(), state="", organization_type="", sponsor_group=None):
+def event_uses_vouchers(event):
+    """Whether exhibition vouchers are in play: a pool is set up or a voucher email has gone out."""
+    from .models import ExhibitionEmailQueue, ExhibitorSettings
+
+    settings = ExhibitorSettings.objects.filter(event=event).first()
+    if settings is not None and (settings.voucher_pool_tag or settings.sponsor_voucher_pool_tag):
+        return True
+    return ExhibitionEmailQueue.objects.filter(event=event, role=VOUCHERS, sent_at__isnull=False).exists()
+
+
+def organizations_with_unused_vouchers(event, organization_type="", sponsor_group=None):
+    """Active profiles that were sent a voucher email and still hold a code nobody has used for a ticket."""
+    from .models import ExhibitorInfo
+    from .utils import with_voucher_state
+
+    queryset = ExhibitorInfo.objects.filter(event=event, active=True)
+    if organization_type == "exhibitor":
+        queryset = queryset.filter(is_exhibitor=True)
+    elif organization_type == "sponsor":
+        queryset = queryset.filter(is_sponsor=True)
+    if sponsor_group:
+        queryset = queryset.filter(sponsor_group=sponsor_group)
+    return with_voucher_state(queryset, event).filter(
+        voucher_pending=False,
+        voucher_sent_at__isnull=False,
+        voucher_total__gt=F("voucher_claimed"),
+    )
+
+
+def compose_role(states, organization_type="", sponsor_group=None):
+    """Queue role for composed emails that are checked again when sent, carrying the filters they were sent with."""
+    if VOUCHERS_NOT_ALL_USED not in (states or ()):
+        return ""
+    group_pk = getattr(sponsor_group, "pk", sponsor_group) or ""
+    return f"{VOUCHERS_NOT_ALL_USED}:{organization_type or ''}:{group_pk}"
+
+
+def is_voucher_reminder(role):
+    return (role or "").split(":", 1)[0] == VOUCHERS_NOT_ALL_USED
+
+
+def still_in_compose_group(queued):
+    """Whether some organization in the group the email was written for still uses its recipient address."""
+    if not is_voucher_reminder(queued.role):
+        return True
+    _role, organization_type, sponsor_group = (queued.role.split(":") + ["", ""])[:3]
+    to_email = queued.to_email.strip().lower()
+    candidates = (
+        organizations_with_unused_vouchers(queued.event, organization_type, sponsor_group or None)
+        .alias(
+            own_email=Lower(Trim("email")),
+            applied_email=Lower(Trim("source_requests__email")),
+            account_email=Lower(Trim("source_requests__user__email")),
+        )
+        .filter(Q(own_email=to_email) | Q(applied_email=to_email) | Q(account_email=to_email))
+        .distinct()
+        .prefetch_related("source_requests__user")
+    )
+    return any((organization.recipient_email or "").strip().lower() == to_email for organization in candidates)
+
+
+def resolve_compose_recipients(event, *, organizations=(), states=(), organization_type="", sponsor_group=None):
     """Applications and profiles a composed email goes to: the chosen organizations, else everyone matching the filters.
 
     ``organizations`` holds the compose form's choice values, ``request-<pk>`` and ``profile-<pk>``.
@@ -772,9 +1019,22 @@ def resolve_compose_recipients(event, *, organizations=(), state="", organizatio
         exhibition_requests = compose_recipients(event).filter(pk__in=chosen(REQUEST_CHOICE_PREFIX))
         profiles = organizer_created_profiles(event).filter(pk__in=chosen(PROFILE_CHOICE_PREFIX))
         return exhibition_requests, profiles
+    request_states = [state for state in states or () if state != VOUCHERS_NOT_ALL_USED]
+    if len(request_states) != len(states or ()):
+        profiles = organizations_with_unused_vouchers(
+            event, organization_type=organization_type, sponsor_group=sponsor_group
+        ).prefetch_related("source_requests__user")
+        exhibition_requests = (
+            compose_recipients(
+                event, states=request_states, organization_type=organization_type, sponsor_group=sponsor_group
+            )
+            if request_states
+            else compose_recipients(event).none()
+        )
+        return exhibition_requests, profiles
     exhibition_requests = compose_recipients(
         event,
-        states=[state] if state else None,
+        states=states,
         organization_type=organization_type,
         sponsor_group=sponsor_group,
     )
@@ -828,9 +1088,14 @@ def queue_compose_emails(
     scheduled_at=None,
     send_now=False,
     requestor=None,
+    role="",
+    dropped=None,
     attachment=None,
 ):
-    """Fan a composed message out into per-recipient queued rows sharing a batch."""
+    """Fan a composed message out into per-recipient queued rows sharing a batch.
+
+    With ``send_now``, rows removed at send time for leaving their group are collected in ``dropped``.
+    """
     from .models import ExhibitionEmailQueue
 
     batch = uuid.uuid4()
@@ -848,6 +1113,7 @@ def queue_compose_emails(
         queued = ExhibitionEmailQueue.objects.create(
             event=event,
             batch=batch,
+            role=role if "exhibitor" in link else "",
             to_email=to_email,
             subject=_render(subject, context, locale),
             body=_render(body, context, locale),
@@ -856,8 +1122,10 @@ def queue_compose_emails(
             attachment=attachment,
             **link,
         )
-        if send_now:
-            queued.send(requestor=requestor)
+        if send_now and not queued.send(requestor=requestor):
+            if queued.pk is None and dropped is not None:
+                dropped.append(queued)
+            return
         created.append(queued)
 
     for exhibition_request in exhibition_requests:
@@ -868,10 +1136,15 @@ def queue_compose_emails(
             exhibition_request=exhibition_request,
         )
     for exhibitor in exhibitors:
-        context = build_exhibitor_context(event, exhibitor)
-        if not context.get("request_name"):
-            context["request_name"] = context.get("exhibitor_name") or str(exhibitor.name)
-        queue(exhibitor.recipient_email, None, context, exhibitor=exhibitor)
+        source_request = exhibitor.latest_source_request
+        if source_request is not None:
+            context = build_request_context(event, source_request)
+        else:
+            context = build_exhibitor_context(event, exhibitor)
+            if not context.get("request_name"):
+                context["request_name"] = context.get("exhibitor_name") or str(exhibitor.name)
+        user = source_request.user if source_request is not None and source_request.user_id else None
+        queue(exhibitor.recipient_email, user, context, exhibitor=exhibitor)
     return created
 
 

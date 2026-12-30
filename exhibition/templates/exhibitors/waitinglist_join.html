@@ -1,0 +1,27 @@
+{% extends "pretixpresale/event/base.html" %}
+{% load i18n %}
+{% load bootstrap3 %}
+
+{% block title %}{% trans "Waiting list" %}{% endblock %}
+
+{% block content %}
+    <h2>{% trans "Waiting list" %}</h2>
+    <p>
+        {% blocktrans trimmed with product=product %}
+            The product <strong>{{ product }}</strong> is currently sold out. If you enter your contact
+            details below, we will notify you as soon as it becomes available again.
+        {% endblocktrans %}
+    </p>
+    <form method="post" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form form layout="horizontal" %}
+        <div class="form-group">
+            <div class="col-md-offset-3 col-md-9">
+                <button type="submit" class="btn btn-primary">{% trans "Join the waiting list" %}</button>
+                <a href="{% url 'plugins:exhibition:public_call' organizer=event.organizer.slug event=event.slug %}#exhibition-packages" class="btn btn-default">
+                    {% trans "Cancel" %}
+                </a>
+            </div>
+        </div>
+    </form>
+{% endblock %}

@@ -1,14 +1,19 @@
 import json
+import logging
+from collections import Counter
 from html import unescape
+from io import BytesIO
+from pathlib import Path
 
 import dateutil.parser
 from django import forms
 from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
-from django.core.files.uploadedfile import UploadedFile
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
+from django.core.validators import FileExtensionValidator
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max, OuterRef
 from django.forms import inlineformset_factory
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -39,6 +44,7 @@ from eventyay.common.forms.widgets import (
     I18nRichTextWidget,
     RichTextWidget,
 )
+from eventyay.common.image import validate_image
 from eventyay.common.templatetags.filesize import filesize
 from eventyay.common.urls import normalize_url_scheme
 from eventyay.common.utils.language import localize_event_text
@@ -46,16 +52,18 @@ from eventyay.consts import SizeKey
 from eventyay.control.forms import CachedFileField, ExtFileField, SplitDateTimeField
 from eventyay.helpers.countries import CachedCountries
 from eventyay.helpers.i18n import get_format_without_seconds, is_rtl
+from eventyay.helpers.image_optimize import optimize_question_image, optimize_uploaded_image
 from eventyay.helpers.money import change_decimal_field
 from i18nfield.forms import I18nFormField, I18nTextInput
 from i18nfield.strings import LazyI18nString
 from phonenumber_field.formfields import PhoneNumberField
+from PIL import Image, ImageOps
 
 from . import mail as mail_helpers
 from .models import (
     DEPENDENCY_PARENT_VARIANTS,
+    EXHIBITION_SALES_CHANNELS,
     LAYOUT_IMAGE_EXTENSIONS,
-    LAYOUT_IMAGE_FORMATS,
     ORDER_DEFAULT_FIELD_KEYS,
     QUESTION_OPTION_VARIANTS,
     REQUEST_DEFAULT_FIELD_KEYS,
@@ -70,6 +78,7 @@ from .models import (
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
     ExhibitionProductPurpose,
+    ExhibitionProductVariation,
     ExhibitionQuestion,
     ExhibitionQuestionOption,
     ExhibitionQuestionVariant,
@@ -78,15 +87,18 @@ from .models import (
     ExhibitionRequestExtraLink,
     ExhibitionRequestSocialLink,
     ExhibitionRequestState,
+    ExhibitionWaitingListEntry,
     ExhibitorExtraLink,
     ExhibitorGroup,
     ExhibitorInfo,
     ExhibitorSettings,
     ExhibitorSocialLink,
     SponsorGroup,
+    get_exhibition_currency,
     get_next_sponsor_group_level,
     normalize_booth_number,
     order_questions_for,
+    order_size_error,
 )
 from .orders import usable_payment_providers
 from .social_links import (
@@ -95,7 +107,9 @@ from .social_links import (
     build_social_link_url,
     get_social_link_value,
 )
-from .utils import localized_value_for, merge_localized_value, pool_tag_choices
+from .utils import delete_product_picture, localized_value_for, merge_localized_value, pool_tag_choices
+
+logger = logging.getLogger(__name__)
 
 
 def flag_oversized_upload(form, field_name, submitted):
@@ -108,6 +122,73 @@ def flag_oversized_upload(form, field_name, submitted):
         return False
     form.add_error(field_name, _("The upload limit is {size}.").format(size=filesize(max_size)))
     return True
+
+
+EXHIBITION_IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
+
+BANNER_DISPLAY_HELP_TEXT = _(
+    "Shown as the banner on the public exhibitor page. Without one, the logo stands in. "
+    "A banner is shown in full on a plain background if it is not 3:1. List cards crop it to fill."
+)
+
+EXHIBITION_IMAGE_SETTING_KEYS = {
+    "logo": "organizer_logo_image",
+    "banner": "organizer_header_image",
+    "layout_image": "organizer_header_image",
+}
+
+
+def mpo_primary_image(upload):
+    """Return the first picture of an MPO upload as a still PNG upload, so core encodes it like any photo."""
+    upload.seek(0)
+    with Image.open(upload) as mpo:
+        mpo.seek(0)
+        if Image.MAX_IMAGE_PIXELS is not None and mpo.width * mpo.height > Image.MAX_IMAGE_PIXELS:
+            raise ValueError("MPO frame exceeds the maximum pixel count")
+        photo = ImageOps.exif_transpose(mpo)
+    buffer = BytesIO()
+    photo.save(buffer, format="PNG", compress_level=1)
+    return SimpleUploadedFile(f"{Path(upload.name).stem}.png", buffer.getvalue(), content_type="image/png")
+
+
+class ExhibitionImageUploadMixin:
+    """Store new image uploads as WebP, through the same pipeline core uses for event images."""
+
+    def set_image_accept_attrs(self):
+        for field_name in EXHIBITION_IMAGE_SETTING_KEYS:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["accept"] = ",".join(EXHIBITION_IMAGE_CONTENT_TYPES)
+
+    def clean_logo(self):
+        return self.convert_image_upload("logo")
+
+    def clean_banner(self):
+        return self.convert_image_upload("banner")
+
+    def convert_image_upload(self, field_name):
+        upload = self.cleaned_data.get(field_name)
+        if not isinstance(upload, UploadedFile):
+            return upload
+        if upload.size > django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]:
+            return upload
+        image = upload.image
+        is_mpo = image.format == "MPO"
+        if not is_mpo and Image.MIME.get(image.format) not in EXHIBITION_IMAGE_CONTENT_TYPES:
+            raise ValidationError(_("Upload a PNG, JPG or WebP image."))
+        if not is_mpo and getattr(image, "is_animated", False):
+            raise ValidationError(_("Animated images are not supported. Please upload a still image."))
+        try:
+            if is_mpo:
+                upload = mpo_primary_image(upload)
+            result = optimize_uploaded_image(upload, EXHIBITION_IMAGE_SETTING_KEYS[field_name])
+        except (OSError, ValueError) as exc:
+            logger.exception("Failed to convert %s upload %s to WebP", field_name, upload.name)
+            raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
+        return SimpleUploadedFile(
+            f"{Path(upload.name).stem}.{result.optimized_ext}",
+            result.optimized.read(),
+            content_type=f"image/{result.optimized_ext}",
+        )
 
 
 def profile_help_text(field, setting):
@@ -404,11 +485,14 @@ class SessionChoiceField(forms.ModelMultipleChoiceField):
         return str(obj.title)
 
 
-class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
+class ExhibitorInfoForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixin, I18nModelForm):
     sponsor_group = forms.ModelChoiceField(
         queryset=SponsorGroup.objects.none(),
         required=False,
         label=_("Sponsor group"),
+        help_text=_(
+            "Without a sponsor group, this sponsor will not appear in the sponsor section of the public website."
+        ),
     )
     allow_voucher_access = forms.BooleanField(
         required=False,
@@ -535,10 +619,7 @@ class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
                 "Lets this exhibitor sign in to the lead scanning app and scan attendees at their booth. "
                 "Turn this off to block scanning entirely."
             ),
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
 
     PROFILE_SETTING_FIELD_MAP = {
@@ -599,8 +680,7 @@ class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
                 )
         else:
             self._drop_fields(("sessions",))
-        for field_name in ("logo", "banner"):
-            self.fields[field_name].widget.attrs.setdefault("accept", "image/*")
+        self.set_image_accept_attrs()
         self.fields["slides"].widget.attrs.setdefault("accept", ".pdf,application/pdf")
         if self.instance and self.instance.pk:
             self.initial["lead_scanning_scope_by_device"] = self.instance.lead_scanning_scope_by_device
@@ -831,17 +911,17 @@ class ExhibitorInfoForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
         return cleaned_data
 
     def _validate_publish_images(self, cleaned_data):
-        """Publishing an exhibitor needs both images, even where the profile settings leave them optional."""
+        """Publishing an exhibitor needs a logo, even where the profile settings leave it optional.
+
+        A banner stays welcome but no longer gates publishing: the public pages fall back to the logo without one.
+        """
         if not cleaned_data.get("published") or not self._resolved_is_exhibitor:
             return
-        images = ("logo", "banner")
-        if any(self.has_error(name) for name in images):
-            return
-        if all(self._image_after_save(cleaned_data, name) for name in images):
+        if self.has_error("logo") or self._image_after_save(cleaned_data, "logo"):
             return
         self.add_error(
             "published",
-            _("Both a logo and an exhibition banner are required to publish this exhibitor on the public site."),
+            _("A logo is required to publish this exhibitor on the public site."),
         )
 
     def _image_after_save(self, cleaned_data, name):
@@ -1067,7 +1147,7 @@ class ExhibitorVoucherDefaultsForm(forms.ModelForm):
             self.fields[name].choices = [("", empty_label), *((tag, tag) for tag in known)]
 
 
-class ExhibitionLayoutForm(I18nModelForm):
+class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
     """The floor plan shown to visitors of the public Exhibition page."""
 
     class Meta:
@@ -1086,10 +1166,10 @@ class ExhibitionLayoutForm(I18nModelForm):
         layout_image = self.cleaned_data.get("layout_image")
         if flag_oversized_upload(self, "layout_image", layout_image):
             return layout_image
-        image = getattr(layout_image, "image", None)
-        if isinstance(layout_image, UploadedFile) and getattr(image, "format", None) not in LAYOUT_IMAGE_FORMATS:
-            raise forms.ValidationError(_("Upload a PNG, JPG or WebP image."))
-        return layout_image
+        if isinstance(layout_image, UploadedFile):
+            # The model checks the extension too, but only sees the converted .webp name.
+            FileExtensionValidator(LAYOUT_IMAGE_EXTENSIONS)(layout_image)
+        return self.convert_image_upload("layout_image")
 
     def save(self, commit=True):
         instance = super().save(commit=commit)
@@ -1098,6 +1178,106 @@ class ExhibitionLayoutForm(I18nModelForm):
             previous_name = self.previous_layout_name
             transaction.on_commit(lambda: default_storage.delete(previous_name))
         return instance
+
+
+class ExhibitionGeneralSettingsForm(forms.ModelForm):
+    sales_channels = forms.MultipleChoiceField(
+        label=_("Restrict to specific sales channels"),
+        help_text=_("Only sell exhibition products on the following sales channels."),
+        choices=EXHIBITION_SALES_CHANNELS,
+        widget=forms.CheckboxSelectMultiple,
+    )
+    presale_start = SplitDateTimeField(
+        label=_("Start of presale"),
+        help_text=_("Optional. No products will be sold before this date."),
+        required=False,
+        widget=SplitDateTimePickerWidget(),
+    )
+    presale_end = SplitDateTimeField(
+        label=_("End of presale"),
+        help_text=_(
+            "Optional. No products will be sold after this date. If you do not set this value, the presale "
+            "will end after the end date of your event."
+        ),
+        required=False,
+        widget=SplitDateTimePickerWidget(attrs={"data-date-after": "#id_presale_start_0"}),
+    )
+
+    class Meta:
+        model = ExhibitorSettings
+        fields = [
+            "sales_channels",
+            "redirect_to_checkout_directly",
+            "presale_start",
+            "presale_start_show_date",
+            "presale_end",
+            "show_products_outside_presale_period",
+        ]
+        labels = {
+            "redirect_to_checkout_directly": _(
+                "Directly redirect to check-out after a product has been added to the cart."
+            ),
+            "presale_start_show_date": _("Show start date"),
+            "show_products_outside_presale_period": _("Show products outside presale period"),
+        }
+        help_texts = {
+            "presale_start_show_date": _("Show the presale start date before presale has started."),
+            "show_products_outside_presale_period": _(
+                "Show product details before presale has started and after presale has ended"
+            ),
+        }
+
+    def __init__(self, *args, event, can_change_protected_metadata=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.metadata_properties = list(event.organizer.meta_properties.all())
+        for prop in self.metadata_properties:
+            name = f"meta_{prop.pk}"
+            initial = self.instance.general_metadata.get(str(prop.pk), "")
+            disabled = prop.protected and not can_change_protected_metadata
+            if prop.allowed_values:
+                # Preserve a protected previously saved value even if organizer choices have since changed.
+                choices = [
+                    ("", _("Default ({value})").format(value=prop.default) if prop.default else ""),
+                    *((value.strip(), value.strip()) for value in prop.allowed_values.splitlines() if value.strip()),
+                ]
+                if disabled and initial and initial not in {value for value, _label in choices}:
+                    choices.append((initial, initial))
+                field = forms.ChoiceField(choices=choices)
+            else:
+                field = forms.CharField(widget=forms.TextInput(attrs={"placeholder": prop.default}))
+            field.label = prop.name
+            field.initial = initial
+            field.disabled = disabled
+            field.required = False
+            self.fields[name] = field
+
+    @property
+    def metadata_fields(self):
+        return [self[f"meta_{prop.pk}"] for prop in self.metadata_properties]
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("presale_start"), cleaned.get("presale_end")
+        if start and end and start > end:
+            self.add_error("presale_end", _("The end of the presale period has to be later than its start."))
+        return cleaned
+
+    def save(self, commit=True):
+        settings = super().save(commit=False)
+        metadata = dict(settings.general_metadata)
+        for prop in self.metadata_properties:
+            field_name = f"meta_{prop.pk}"
+            if self.fields[field_name].disabled:
+                continue
+            if value := self.cleaned_data.get(field_name):
+                metadata[str(prop.pk)] = value
+            else:
+                metadata.pop(str(prop.pk), None)
+        settings.general_metadata = metadata
+        settings.general_settings_configured = True
+        if commit:
+            settings.save(update_fields=[*self.Meta.fields, "general_metadata", "general_settings_configured"])
+        return settings
 
 
 class CallSettingsForm(I18nModelForm):
@@ -1148,17 +1328,10 @@ class CallSettingsForm(I18nModelForm):
             )
 
 
+ANSWER_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".jfif", ".webp")
+
 ANSWER_FILE_EXTENSIONS = (
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".jfif",
-    ".gif",
-    ".bmp",
-    ".tif",
-    ".tiff",
-    ".heic",
-    ".heif",
+    *ANSWER_IMAGE_EXTENSIONS,
     ".svg",
     ".pdf",
     ".txt",
@@ -1170,6 +1343,28 @@ ANSWER_FILE_EXTENSIONS = (
     ".pptx",
     ".pages",
 )
+
+
+class ExhibitionAnswerFileField(ExtFileField):
+    """A file answer: images must be PNG, JPG or WebP; documents and SVG pass by extension, as before."""
+
+    def clean(self, data, initial=None):
+        if not isinstance(data, UploadedFile):
+            # No new upload: keep a stored answer even in a format that is no longer offered.
+            return super(ExtFileField, self).clean(data, initial)
+        upload = super().clean(data, initial)
+        if Path(upload.name).suffix.lower() in ANSWER_IMAGE_EXTENSIONS:
+            try:
+                upload.seek(0)
+                with Image.open(upload) as image:
+                    image_format = image.format
+            except (OSError, ValueError, Image.DecompressionBombError):
+                image_format = None
+            finally:
+                upload.seek(0)
+            if image_format != "MPO" and Image.MIME.get(image_format) not in EXHIBITION_IMAGE_CONTENT_TYPES:
+                raise ValidationError(_("Upload a PNG, JPG or WebP image."))
+        return upload
 
 
 def parse_answer_datetime(value):
@@ -1315,7 +1510,7 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                 ),
             )
         if question.variant == ExhibitionQuestionVariant.FILE:
-            return ExtFileField(
+            return ExhibitionAnswerFileField(
                 disabled=readonly,
                 ext_whitelist=ANSWER_FILE_EXTENSIONS,
                 help_text=help_text,
@@ -1406,8 +1601,8 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                     answer.file = None
                     answer.answer = ""
                 elif isinstance(value, UploadedFile):
-                    answer.file = value
-                    answer.answer = value.name
+                    answer.file = optimize_question_image(value)
+                    answer.answer = answer.file.name
                 answer.save()
                 answer.options.clear()
             elif isinstance(field, forms.ModelMultipleChoiceField):
@@ -1429,7 +1624,7 @@ class ExhibitionQuestionFieldsMixin(ExhibitionQuestionDependencyMixin):
                 answer.options.clear()
 
 
-class ExhibitionRequestForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
+class ExhibitionRequestForm(ExhibitionImageUploadMixin, ExhibitionQuestionFieldsMixin, I18nModelForm):
     content_locale = forms.ChoiceField(
         label=_("Language"),
         help_text=_("The language you are filling in this form with."),
@@ -1493,10 +1688,7 @@ class ExhibitionRequestForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
             "notes": _("Message to the organizers"),
         }
         help_texts = {
-            "banner": _(
-                "Shown as the banner on the public exhibitor page, in full on a plain background "
-                "if it is not 3:1. List cards crop it to fill."
-            ),
+            "banner": BANNER_DISPLAY_HELP_TEXT,
         }
         widgets = {
             "notes": forms.Textarea(attrs={"rows": 4}),
@@ -1529,9 +1721,7 @@ class ExhibitionRequestForm(ExhibitionQuestionFieldsMixin, I18nModelForm):
             self.required_request_fields = {
                 key: value["required"] for key, value in self.request_field_settings.items()
             }
-        for field_name in ("logo", "banner"):
-            if field_name in self.fields:
-                self.fields[field_name].widget.attrs.setdefault("accept", "image/*")
+        self.set_image_accept_attrs()
         if "slides" in self.fields:
             self.fields["slides"].widget.attrs.setdefault("accept", ".pdf,application/pdf")
         description_field = self.fields.get("description")
@@ -2409,6 +2599,12 @@ class OrganizationSelectWidget(SearchableSelectWidget):
     empty_text = _("No organizations match your search.")
 
 
+class ApplicationStateSelectWidget(SearchableSelectWidget):
+    placeholder = _("Any state")
+    search_placeholder = _("Search states…")
+    empty_text = _("No states match your search.")
+
+
 REQUEST_CHOICE_PREFIX = mail_helpers.REQUEST_CHOICE_PREFIX
 PROFILE_CHOICE_PREFIX = mail_helpers.PROFILE_CHOICE_PREFIX
 
@@ -2422,13 +2618,15 @@ class ExhibitionComposeForm(forms.Form):
         ("sponsor", _("Sponsors only")),
     )
 
-    state = forms.ChoiceField(
+    states = forms.MultipleChoiceField(
         label=_("Application state"),
         choices=[
-            ("", _("Any state")),
             *((state.value, state.label) for state in ExhibitionRequestState if state != ExhibitionRequestState.DRAFT),
+            (mail_helpers.VOUCHERS_NOT_ALL_USED, _("Vouchers sent – not all used")),
         ],
+        widget=ApplicationStateSelectWidget,
         required=False,
+        help_text=_("Leave empty to include every state."),
     )
     organization_type = forms.ChoiceField(
         label=_("Organization type"),
@@ -2465,10 +2663,20 @@ class ExhibitionComposeForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["sponsor_group"].queryset = SponsorGroup.objects.filter(event=self.event).order_by("level", "pk")
         if single_recipient:
-            for name in ("state", "organization_type", "sponsor_group", "organizations"):
+            for name in ("states", "organization_type", "sponsor_group", "organizations"):
                 self.fields.pop(name)
         else:
             self.set_organization_choices(show_emails)
+            submitted = self.data.getlist(self.add_prefix("states")) if hasattr(self.data, "getlist") else []
+            chosen_states = [*(self.initial.get("states") or []), *submitted]
+            if mail_helpers.VOUCHERS_NOT_ALL_USED not in chosen_states and not mail_helpers.event_uses_vouchers(
+                self.event
+            ):
+                self.fields["states"].choices = [
+                    choice
+                    for choice in self.fields["states"].choices
+                    if choice[0] != mail_helpers.VOUCHERS_NOT_ALL_USED
+                ]
         self.fields["body"] = ExhibitionEmailBodyFormField(
             label=_("Body"),
             placeholders=mail_helpers.placeholder_names(self.event, mail_helpers.REQUEST_PLACEHOLDER_CONTEXT),
@@ -2479,7 +2687,7 @@ class ExhibitionComposeForm(forms.Form):
                 self.fields[name].required = self.fields[name].one_required = False
         self.order_fields(
             [
-                "state",
+                "states",
                 "organization_type",
                 "sponsor_group",
                 "organizations",
@@ -2558,7 +2766,7 @@ class ExhibitionComposeForm(forms.Form):
         return mail_helpers.resolve_compose_recipients(
             self.event,
             organizations=self.cleaned_data.get("organizations") or (),
-            state=self.cleaned_data["state"],
+            states=self.cleaned_data["states"],
             organization_type=self.cleaned_data["organization_type"],
             sponsor_group=self.cleaned_data["sponsor_group"],
         )
@@ -2618,6 +2826,112 @@ class ExhibitionProductCategoryForm(I18nModelForm):
         model = ExhibitionProductCategory
         localized_fields = "__all__"
         fields = ["name", "internal_name", "description", "is_addon"]
+
+    def clean(self):
+        cleaned = super().clean()
+        if (
+            self.instance.pk
+            and cleaned.get("is_addon")
+            and ExhibitionProductVariation.objects.filter(product__category=self.instance, active=True).exists()
+        ):
+            self.add_error(
+                "is_addon",
+                _("Categories containing products with active variations cannot be marked as add-on categories."),
+            )
+        return cleaned
+
+
+class ExhibitionProductVariationsFormSet(I18nFormSet):
+    title = _("Variations")
+
+    def __init__(self, *args, event=None, **kwargs):
+        if event is not None:
+            kwargs["event"] = event
+        super().__init__(*args, **kwargs)
+
+    def _construct_form(self, i, **kwargs):
+        kwargs["event"] = self.event
+        return super()._construct_form(i, **kwargs)
+
+    def _should_delete_form(self, form):
+        should_delete = super()._should_delete_form(form)
+        if should_delete and form.instance.pk and form.instance.order_positions.exists():
+            form._delete_fail = True
+            return False
+        return should_delete
+
+    def clean(self):
+        super().clean()
+        for form in self.forms:
+            if getattr(form, "_delete_fail", False):
+                form.fields["DELETE"].initial = False
+                form.fields["DELETE"].disabled = True
+                raise ValidationError(
+                    _(
+                        'The variation "%(variation)s" cannot be deleted because it has already been ordered. '
+                        "Please set it as inactive instead."
+                    )
+                    % {"variation": form.instance}
+                )
+
+
+class ExhibitionProductVariationForm(I18nModelForm):
+    class Meta:
+        model = ExhibitionProductVariation
+        localized_fields = "__all__"
+        fields = [
+            "value",
+            "active",
+            "price",
+            "original_price",
+            "available_from",
+            "available_until",
+            "description",
+        ]
+        field_classes = {
+            "available_from": SplitDateTimeField,
+            "available_until": SplitDateTimeField,
+        }
+        widgets = {
+            "available_from": SplitDateTimePickerWidget(),
+            "available_until": SplitDateTimePickerWidget(),
+        }
+
+    def __init__(self, *args, event=None, **kwargs):
+        if event is not None:
+            kwargs["event"] = event
+        super().__init__(*args, **kwargs)
+        if self.event:
+            currency = get_exhibition_currency(self.event)
+            change_decimal_field(self.fields["price"], currency)
+            change_decimal_field(self.fields["original_price"], currency)
+            self.fields["available_until"].help_text = _(
+                "After this time the variation can no longer be bought. Event time zone (%(tz)s)."
+            ) % {"tz": self.event.settings.timezone}
+        self.fields["price"].required = False
+        self.fields["original_price"].required = False
+        self.fields["available_from"].required = False
+        self.fields["available_until"].required = False
+
+    def clean_price(self):
+        price = self.cleaned_data.get("price")
+        if price is not None and price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return price
+
+    def clean_original_price(self):
+        original_price = self.cleaned_data.get("original_price")
+        if original_price is not None and original_price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return original_price
+
+    def clean(self):
+        cleaned_data = super().clean()
+        available_from = cleaned_data.get("available_from")
+        available_until = cleaned_data.get("available_until")
+        if available_from and available_until and available_until < available_from:
+            self.add_error("available_until", _("The end of the sales period must be after its start."))
+        return cleaned_data
 
 
 class ExhibitionProductAddOnsFormSet(I18nFormSet):
@@ -2685,8 +2999,69 @@ class ExhibitionProductAddOnForm(I18nModelForm):
         return cleaned
 
 
+def effective_free_price_min(price, free_price_min):
+    """Match checkout pricing: minimum is the higher of product price and configured minimum."""
+    if price is None and free_price_min is None:
+        return None
+    if free_price_min is None:
+        return price
+    if price is None:
+        return free_price_min
+    return max(price, free_price_min)
+
+
+def clean_free_price_bounds(cleaned_data, form=None):
+    """Clear or validate free-price min/max; effective minimum matches checkout pricing."""
+    if not cleaned_data.get("free_price"):
+        cleaned_data["free_price_min"] = None
+        cleaned_data["free_price_max"] = None
+        return
+
+    errors = {}
+    free_price_min = cleaned_data.get("free_price_min")
+    if free_price_min is not None and free_price_min < 0:
+        msg = _("The minimum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_min", msg)
+        else:
+            errors["free_price_min"] = [msg]
+
+    free_price_max = cleaned_data.get("free_price_max")
+    if free_price_max is not None and free_price_max < 0:
+        msg = _("The maximum price must not be negative.")
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            errors["free_price_max"] = [msg]
+
+    effective_min = effective_free_price_min(
+        cleaned_data.get("price"),
+        cleaned_data.get("free_price_min"),
+    )
+    if effective_min is not None and free_price_max is not None and effective_min > free_price_max:
+        msg = _(
+            "Maximum price must be greater than or equal to the effective minimum "
+            "(the higher of the product price and the minimum price, if set)."
+        )
+        if form is not None:
+            form.add_error("free_price_max", msg)
+        else:
+            errors.setdefault("free_price_max", []).append(msg)
+
+    if errors:
+        raise ValidationError(errors)
+
+
 class ExhibitionProductForm(I18nModelForm):
     """An exhibition or sponsorship package, laid out like the Tickets product form."""
+
+    picture = ExtFileField(
+        label=_("Product picture"),
+        ext_whitelist=(".png", ".jpg", ".gif", ".jpeg", ".webp"),
+        max_size=django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE],
+        required=False,
+        help_text=_("Upload a product image. The image will be automatically optimized on save (max 1000 px wide)."),
+    )
 
     class Meta:
         model = ExhibitionProduct
@@ -2694,13 +3069,23 @@ class ExhibitionProductForm(I18nModelForm):
         fields = [
             "name",
             "description",
+            "picture",
             "category",
             "purpose",
             "includes_booth",
             "price",
+            "free_price",
+            "free_price_min",
+            "free_price_max",
+            "original_price",
             "active",
             "available_from",
             "available_until",
+            "min_per_order",
+            "max_per_order",
+            "require_approval",
+            "allow_waitinglist",
+            "start_next_variation_on_sellout",
         ]
         field_classes = {
             "available_from": SplitDateTimeField,
@@ -2715,9 +3100,57 @@ class ExhibitionProductForm(I18nModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        change_decimal_field(self.fields["price"], self.event.currency)
+        self.fields["picture"].max_size = django_settings.MAX_SIZE_CONFIG[SizeKey.UPLOAD_SIZE_IMAGE]
+        self.fields["picture"].widget.attrs["data-eventyay-file-wrapper"] = "disabled"
+        self.fields["picture"].widget.attrs["data-event-settings-image-tools"] = "enabled"
+        currency = get_exhibition_currency(self.event)
+        change_decimal_field(self.fields["price"], currency)
+        change_decimal_field(self.fields["free_price_min"], currency)
+        change_decimal_field(self.fields["free_price_max"], currency)
+        change_decimal_field(self.fields["original_price"], currency)
         self.fields["category"].queryset = ExhibitionProductCategory.objects.filter(event=self.event)
         self.fields["category"].empty_label = _("No category")
+
+    def clean_picture(self):
+        picture = self.cleaned_data.get("picture")
+        if not isinstance(picture, UploadedFile):
+            return picture
+        validate_image(picture)
+        try:
+            optimized = optimize_uploaded_image(picture, "picture", self.picture_crop_box())
+        except (ValueError, OSError) as exc:
+            raise ValidationError(_("This image could not be processed. Please upload a different file.")) from exc
+        return SimpleUploadedFile(
+            f"{Path(picture.name).stem}.{optimized.optimized_ext}",
+            optimized.optimized.read(),
+            content_type=f"image/{optimized.optimized_ext}",
+        )
+
+    def picture_crop_box(self):
+        # Core's product cropper supplies coordinates of the EXIF-oriented image.
+        prefix = self.add_prefix("picture")
+        try:
+            x, y, width, height = (int(float(self.data.get(f"{prefix}_crop_{key}"))) for key in ("x", "y", "w", "h"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if x >= 0 and y >= 0 and 0 < width <= 10000 and 0 < height <= 10000:
+            return x, y, x + width, y + height
+        return None
+
+    def save(self, commit=True):
+        previous_name = ""
+        if commit and self.instance.pk:
+            # Read the persisted value, not the instance changed by form validation.
+            previous_name = (
+                ExhibitionProduct.objects.filter(pk=self.instance.pk).values_list("picture", flat=True).first()
+            )
+            if "picture" not in self.changed_data:
+                self.instance.picture = previous_name
+        instance = super().save(commit=commit)
+        if commit and previous_name and previous_name != instance.picture.name:
+            storage = instance.picture.storage
+            transaction.on_commit(lambda: delete_product_picture(storage, previous_name), robust=True)
+        return instance
 
     def clean_price(self):
         price = self.cleaned_data.get("price")
@@ -2725,25 +3158,76 @@ class ExhibitionProductForm(I18nModelForm):
             raise ValidationError(_("The price must not be negative."))
         return price
 
+    def clean_original_price(self):
+        original_price = self.cleaned_data.get("original_price")
+        if original_price is not None and original_price < 0:
+            raise ValidationError(_("The price must not be negative."))
+        return original_price
+
     def clean(self):
         cleaned_data = super().clean()
+        clean_free_price_bounds(cleaned_data, form=self)
         available_from = cleaned_data.get("available_from")
         available_until = cleaned_data.get("available_until")
         if available_from and available_until and available_until < available_from:
             self.add_error("available_until", _("The end of the sales period must be after its start."))
+        min_per_order = cleaned_data.get("min_per_order")
+        max_per_order = cleaned_data.get("max_per_order")
+        if min_per_order and max_per_order and min_per_order > max_per_order:
+            self.add_error(
+                "max_per_order",
+                _("The maximum number per order can not be lower than the minimum number per order."),
+            )
         drops_booth = cleaned_data.get("purpose") == ExhibitionProductPurpose.SPONSORSHIP and not cleaned_data.get(
             "includes_booth"
         )
         if drops_booth and self.instance.pk:
-            booth_quotas = list(self.instance.quotas.filter(booth_capacity=True))
+            booth_quotas = {
+                quota.pk: quota
+                for quota in list(self.instance.quotas.filter(booth_capacity=True))
+                + list(
+                    ExhibitionQuota.objects.filter(
+                        booth_capacity=True,
+                        variations__product=self.instance,
+                    )
+                )
+            }
             if booth_quotas:
                 self.add_error(
                     "includes_booth",
                     _("This product is on the booth capacity quota {quotas}. Remove it from there first.").format(
-                        quotas=", ".join(quota.name for quota in booth_quotas)
+                        quotas=", ".join(quota.name for quota in booth_quotas.values())
                     ),
                 )
         return cleaned_data
+
+
+class ExhibitionWaitingListForm(forms.ModelForm):
+    class Meta:
+        model = ExhibitionWaitingListEntry
+        fields = ("name", "email")
+
+    def __init__(self, *args, **kwargs):
+        self.event = kwargs.pop("event")
+        super().__init__(*args, **kwargs)
+        self.fields["name"].required = False
+        self.fields["email"].widget.attrs["placeholder"] = _("you@example.com")
+
+    def clean(self):
+        cleaned = super().clean()
+        email = cleaned.get("email")
+        if email and self.instance.product_id:
+            try:
+                ExhibitionWaitingListEntry.clean_duplicate(email, self.instance.product, self.instance.pk)
+            except ValidationError as exc:
+                self.add_error("email", exc)
+        return cleaned
+
+
+class ExhibitionWaitingListSettingsForm(forms.ModelForm):
+    class Meta:
+        model = ExhibitorSettings
+        fields = ("waiting_list_enabled", "waiting_list_auto", "waiting_list_hours")
 
 
 class ExhibitionOrderMarkPaidForm(forms.Form):
@@ -2761,20 +3245,138 @@ class ExhibitionOrderMarkPaidForm(forms.Form):
 
 
 class ExhibitionOrderProductsForm(forms.Form):
-    """The products an organiser books, whether or not they are on public sale."""
-
-    products = forms.ModelMultipleChoiceField(
-        queryset=ExhibitionProduct.objects.none(),
-        widget=forms.CheckboxSelectMultiple,
-        label=_("Products"),
-    )
+    """The products and variations an organiser books, whether or not they are on public sale, with how many."""
 
     def __init__(self, *args, event, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["products"].queryset = ExhibitionProduct.objects.filter(event=event).in_sales_order()
-        self.fields["products"].label_from_instance = lambda product: (
-            f"{product} ({money_filter(product.price, event.currency)})"
+        self.event = event
+        has_active_variation = ExhibitionProductVariation.objects.filter(product=OuterRef("pk"), active=True)
+        self.products = list(
+            ExhibitionProduct.objects.filter(event=event)
+            .annotate(_has_active_variation=Exists(has_active_variation))
+            .filter(_has_active_variation=False)
+            .in_sales_order()
         )
+        currency = get_exhibition_currency(event)
+        self.variations = list(
+            ExhibitionProductVariation.objects.filter(product__event=event, active=True)
+            .select_related("product")
+            .order_by("product__position", "product_id", "position", "id")
+        )
+        for product in self.products:
+            self.fields[self.quantity_field_name(product)] = self.quantity_field(
+                f"{product} ({money_filter(product.price, currency)})", product
+            )
+        for variation in self.variations:
+            self.fields[self.variation_quantity_field_name(variation)] = self.quantity_field(
+                f"{variation.product} – {variation} ({money_filter(variation.display_price, currency)})",
+                variation.product,
+            )
+
+    @staticmethod
+    def quantity_field(label, product):
+        return forms.IntegerField(
+            label=label,
+            min_value=0,
+            max_value=product.effective_max_per_order,
+            required=False,
+            widget=forms.NumberInput(attrs={"placeholder": "0"}),
+        )
+
+    @staticmethod
+    def quantity_field_name(product):
+        return f"quantity_{product.pk}"
+
+    @staticmethod
+    def variation_quantity_field_name(variation):
+        return f"variation_quantity_{variation.pk}"
+
+    @classmethod
+    def is_submitted(cls, data):
+        """Whether ``data`` carries a choice, from the quantity inputs or the chosen products and variations lists."""
+        return (
+            "products" in data
+            or "variations" in data
+            or any(key.startswith(("quantity_", "variation_quantity_")) for key in data)
+        )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        chosen = {}
+        getlist = self.data.getlist if hasattr(self.data, "getlist") else lambda _key: []
+        options = [(product, None, "products", self.quantity_field_name(product)) for product in self.products] + [
+            (variation.product, variation, "variations", self.variation_quantity_field_name(variation))
+            for variation in self.variations
+        ]
+        for list_name, objects in (("products", self.products), ("variations", self.variations)):
+            known = {str(obj.pk) for obj in objects}
+            if any(pk not in known for pk in getlist(list_name)):
+                raise ValidationError(_("One of the selected products does not exist."))
+        for product, variation, list_name, field_name in options:
+            obj = variation or product
+            count = getlist(list_name).count(str(obj.pk)) + (cleaned_data.get(field_name) or 0)
+            if count:
+                chosen[(product, variation)] = count
+        if not chosen:
+            raise ValidationError(_("Please select at least one product or variation."))
+        units_per_product = Counter()
+        for (product, _variation), count in chosen.items():
+            units_per_product[product] += count
+        limit_errors = [
+            str(error) for product, count in units_per_product.items() if (error := product.order_limit_error(count))
+        ]
+        # The platform limit only applies to buyers, as in Tickets.
+        if size_error := order_size_error(units_per_product.total(), apply_platform_limit=False):
+            limit_errors.insert(0, str(size_error))
+        if limit_errors:
+            raise ValidationError(limit_errors)
+        line_items = [item for item, count in chosen.items() for _unit in range(count)]
+        cleaned_data["line_products"] = [product for product, _variation in line_items]
+        cleaned_data["line_variations"] = [variation for _product, variation in line_items]
+        return cleaned_data
+
+
+class ExhibitionOrderPricesForm(forms.Form):
+    """Organisers may override the price of a free-price product without public bounds."""
+
+    currency = forms.CharField(widget=forms.HiddenInput, required=False)
+
+    def __init__(self, *args, event, line_items, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.current_currency = get_exhibition_currency(event)
+        self.fields["currency"].initial = self.current_currency
+        self.price_keys = []
+        for product, variation in line_items:
+            key = f"price_{product.pk}_{variation.pk}" if variation else f"price_{product.pk}"
+            self.price_keys.append(key if product.free_price else None)
+            if product.free_price:
+                label = f"{product} – {variation}" if variation else str(product)
+                self.fields[key] = forms.DecimalField(
+                    label=label,
+                    min_value=0,
+                    max_digits=13,
+                    decimal_places=2,
+                    required=False,
+                    initial=variation.display_price if variation else product.price,
+                )
+                change_decimal_field(self.fields[key], self.current_currency)
+
+    def clean_currency(self):
+        currency = self.cleaned_data["currency"]
+        if currency != self.current_currency:
+            raise ValidationError(_("The exhibition currency has changed. Please review your selection."))
+        return currency
+
+    def refresh_currency_for_retry(self, currency):
+        """Keep bound prices/errors, but render a fresh hidden token for explicit review."""
+        self.data = self.data.copy()
+        self.data[self.add_prefix("currency")] = currency
+        self.current_currency = currency
+        self.fields["currency"].initial = currency
+
+    @property
+    def prices(self):
+        return [self.cleaned_data.get(key) if key else None for key in self.price_keys]
 
 
 class ExhibitionOrderBookingForm(forms.Form):
@@ -2820,19 +3422,36 @@ class ExhibitionOrderBookingForm(forms.Form):
 class ExhibitionQuotaForm(I18nModelForm):
     class Meta:
         model = ExhibitionQuota
-        fields = ["name", "size", "booth_capacity", "products"]
+        fields = ["name", "size", "booth_capacity", "products", "variations"]
         widgets = {
             "products": forms.CheckboxSelectMultiple,
+            "variations": forms.CheckboxSelectMultiple,
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["products"].queryset = ExhibitionProduct.objects.filter(event=self.event).in_sales_order()
+        self.fields["variations"].queryset = (
+            ExhibitionProductVariation.objects.filter(product__event=self.event)
+            .select_related("product")
+            .order_by("product__position", "product_id", "position", "id")
+        )
+        self.fields["variations"].label_from_instance = lambda variation: f"{variation.product} – {variation}"
+        self.fields["variations"].help_text = _(
+            "For products with variations, select the variations this quota applies to. "
+            "Products without variations are selected in the products list above."
+        )
 
     def clean(self):
         cleaned_data = super().clean()
         if cleaned_data.get("booth_capacity"):
             without_booth = [product for product in cleaned_data.get("products") or [] if not product.includes_booth]
+            variation_products = [
+                variation.product
+                for variation in cleaned_data.get("variations") or []
+                if not variation.product.includes_booth
+            ]
+            without_booth = list({*without_booth, *variation_products})
             if without_booth:
                 self.add_error(
                     "products",
