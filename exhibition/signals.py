@@ -30,7 +30,7 @@ from eventyay.presale.signals import (
 
 from . import waitinglist as _waitinglist  # noqa: F401 — registers periodic waiting-list assignment
 from .anonymizer import LeadAttendeeAnonymizer
-from .dashboard import user_has_exhibitions
+from .dashboard import user_has_exhibition_orders, user_has_exhibitions
 from .mail import (
     invitation_url,
     my_exhibitions_url,
@@ -859,6 +859,57 @@ def exhibition_user_dashboard_link(sender, **kwargs):
         '<a class="dropdown-item" href="{}"><i class="fa fa-building-o"></i> {}</a>',
         reverse("plugins:exhibition:my_exhibitions"),
         _("My exhibitions"),
+    )
+
+
+@receiver(nav_global, dispatch_uid="exhibition_orders_nav_global")
+def exhibition_orders_nav_global(sender, request=None, **kwargs):
+    if request is None or is_admin_page(request):
+        return []
+    match = getattr(request, "resolver_match", None)
+    if not match:
+        return []
+    url_name = match.url_name or ""
+    if not (
+        set(match.namespaces) & {"common", "eventyay_common"}
+        or url_name.startswith("my_exhibitions")
+        or url_name == "my_exhibition_purchases"
+    ):
+        return []
+    if not user_has_exhibition_orders(request.user):
+        return []
+    return [
+        {
+            "label": _("My exhibition orders"),
+            "url": reverse("plugins:exhibition:my_exhibition_purchases"),
+            "active": url_name == "my_exhibition_purchases",
+            "icon": "shopping-bag",
+        }
+    ]
+
+
+@receiver(user_dashboard_links, dispatch_uid="exhibition_orders_user_dashboard_link")
+def exhibition_orders_user_dashboard_link(sender, **kwargs):
+    if not user_has_exhibition_orders(sender.user):
+        return ""
+    return format_html(
+        '<a class="dropdown-item" href="{}"><i class="fa fa-shopping-bag"></i> {}</a>',
+        reverse("plugins:exhibition:my_exhibition_purchases"),
+        _("My exhibition orders"),
+    )
+
+
+@receiver(user_menu_items, dispatch_uid="exhibition_orders_user_menu_item")
+def exhibition_orders_user_menu_item(sender, request=None, icon_class="", **kwargs):
+    if not user_has_exhibition_orders(getattr(request, "user", None), event=sender):
+        return ""
+    return format_html(
+        '<a href="{}?event={}" class="dropdown-item" role="menuitem" tabindex="-1">'
+        '<i class="fa fa-shopping-bag {}"></i> {}</a>',
+        reverse("plugins:exhibition:my_exhibition_purchases"),
+        sender.pk,
+        icon_class,
+        _("My exhibition orders"),
     )
 
 

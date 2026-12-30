@@ -2237,6 +2237,15 @@ class ExhibitionOrder(LoggedModel):
         on_delete=models.CASCADE,
         related_name="exhibition_orders",
     )
+    account = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="exhibition_orders",
+        verbose_name=_("Buyer account"),
+    )
     code = models.CharField(max_length=16, verbose_name=_("Order code"))
     secret = models.CharField(max_length=32, default=generate_order_secret)
     status = models.CharField(

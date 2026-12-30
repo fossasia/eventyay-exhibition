@@ -1,0 +1,94 @@
+{% extends "eventyay_common/base.html" %}
+{% load i18n bootstrap3 static money %}
+
+{% block title %}{% translate "My exhibition orders" %}{% endblock %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'eventyay-common/css/common_dashboard.css' %}">
+{% endblock %}
+
+{% block content %}
+    <h1>{% translate "My exhibition orders" %}</h1>
+    <p>{% translate "Manage your exhibition and sponsorship package purchases." %}</p>
+    <div class="advanced-filter-search" data-advanced-filter-search>
+        <form class="filter-form advanced-filter-search-form" method="get">
+            <div class="advanced-filter-search-bar">
+                <div class="advanced-filter-field advanced-filter-field--inline">
+                    {% bootstrap_field filter_form.event layout='inline' %}
+                </div>
+                <div class="advanced-filter-search-actions">
+                    <button class="btn btn-primary" type="submit">
+                        <span class="fa fa-filter" aria-hidden="true"></span> {% translate "Filter" %}
+                    </button>
+                    <a href="{{ request.path }}" class="btn btn-default btn-clear-filter" aria-label="{% translate 'Clear filters' %}" title="{% translate 'Clear filters' %}">
+                        <span class="fa fa-eraser" aria-hidden="true"></span>
+                        <span class="sr-only">{% translate "Clear filters" %}</span>
+                    </a>
+                </div>
+            </div>
+        </form>
+    </div>
+    <div data-ajax-results-region>
+        {% if orders %}
+            <div class="table-responsive mt-3">
+                <table class="table table-condensed table-hover events-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">{% translate "Order" %}</th>
+                            <th scope="col">{% translate "Event" %}</th>
+                            <th scope="col">{% translate "Packages" %}</th>
+                            <th scope="col">{% translate "Status" %}</th>
+                            <th scope="col">{% translate "Order date" %}</th>
+                            <th scope="col" class="text-right">{% translate "Total" %}</th>
+                            <th scope="col"><span class="sr-only">{% translate "Actions" %}</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for order in orders %}
+                            {% url 'plugins:exhibition:shop.order' organizer=order.event.organizer.slug event=order.event.slug code=order.code secret=order.secret as detail_url %}
+                            <tr>
+                                <td class="event-name-col" data-label="{% translate 'Order' %}"><a href="{{ detail_url }}">{{ order.code }}</a></td>
+                                <td data-label="{% translate 'Event' %}">{{ order.event.name }}</td>
+                                <td data-label="{% translate 'Packages' %}">
+                                    {% for position in order.positions.all %}
+                                        <div{% if position.is_addon %} class="text-muted"{% endif %}>
+                                            {% if position.is_addon %}<span class="label label-info">{% translate "Add-on" %}</span>{% endif %}
+                                            {{ position.name }}
+                                        </div>
+                                    {% endfor %}
+                                </td>
+                                <td data-label="{% translate 'Status' %}">
+                                    {% if order.status == "pending" and not order.require_approval %}
+                                        <span class="label label-warning">{% translate "Payment pending" %}</span>
+                                    {% else %}
+                                        {% include "exhibitors/_order_status.html" with order=order %}
+                                    {% endif %}
+                                </td>
+                                <td data-label="{% translate 'Order date' %}">{{ order.created|date:"SHORT_DATE_FORMAT" }}</td>
+                                <td data-label="{% translate 'Total' %}" class="text-right">
+                                    {{ order.total|money:order.currency }} <small class="text-muted">{{ order.currency }}</small>
+                                    {% if not order.total %}<span class="label label-default">{% translate "Free" %}</span>{% endif %}
+                                </td>
+                                <td class="text-right events-table__cell--no-border">
+                                    <a class="btn btn-default btn-sm" href="{{ detail_url }}">{% translate "View order" %}</a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% include "pretixcontrol/pagination.html" %}
+        {% elif has_active_filters %}
+            <div class="alert alert-info">{% translate "No exhibition orders match your filters." %}</div>
+        {% else %}
+            {% url 'presale:events.upcoming' as upcoming_url %}
+            {% url 'eventyay_common:dashboard' as dashboard_url %}
+            {% translate "No exhibition orders yet" as empty_title %}
+            {% translate "Exhibition purchases made while signed in will appear here. For earlier purchases, open the order link from your confirmation email and add the order to your account." as empty_description %}
+            {% translate "Find events" as empty_primary_label %}
+            {% translate "Go to dashboard" as empty_secondary_label %}
+            {% include "eventyay_common/includes/personal_empty_state.html" with icon="shopping-bag" title=empty_title description=empty_description primary_url=upcoming_url primary_label=empty_primary_label secondary_url=dashboard_url secondary_label=empty_secondary_label %}
+        {% endif %}
+    </div>
+{% endblock %}

@@ -203,6 +203,7 @@ def place_exhibition_order(
     payment_reference="",
     waiting_invite_code=None,
     expected_currency=None,
+    account=None,
 ):
     """Place an order at current prices; organisers skip the sale checks and may book it as paid, quotas still apply."""
     settings_obj = exhibition_general_settings(event)
@@ -321,6 +322,7 @@ def place_exhibition_order(
         reserve_quota_capacity(all_items, ignore_invite=waiting_invite)
         order = ExhibitionOrder.objects.create(
             event=event,
+            account=account,
             organization_name=organization_name,
             name=name,
             email=email,
