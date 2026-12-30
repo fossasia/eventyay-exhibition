@@ -71,6 +71,7 @@ from .models import (
     ExhibitionAnswer,
     ExhibitionCustomEmailTemplate,
     ExhibitionEmailQueue,
+    ExhibitionInvoiceSettings,
     ExhibitionOrderAnswer,
     ExhibitionOrderQuestion,
     ExhibitionOrderQuestionOption,
@@ -1164,6 +1165,73 @@ class ExhibitionLayoutForm(ExhibitionImageUploadMixin, I18nModelForm):
             previous_name = self.previous_layout_name
             transaction.on_commit(lambda: default_storage.delete(previous_name))
         return instance
+
+
+class ExhibitionInvoiceSettingsForm(forms.ModelForm):
+    language = forms.ChoiceField(label=_("Invoice language"))
+
+    class Meta:
+        model = ExhibitionInvoiceSettings
+        fields = [
+            "generation_mode",
+            "email_attachment",
+            "language",
+            "include_free",
+            "show_payments",
+            "numbering",
+            "number_prefix",
+            "counter_length",
+            "issuer_name",
+            "issuer_address",
+            "issuer_vat_id",
+            "issuer_tax_id",
+            "require_billing_address",
+            "require_vat_id",
+            "introductory_text",
+            "additional_text",
+            "footer_text",
+        ]
+        widgets = {
+            name: forms.Textarea(attrs={"rows": 4})
+            for name in ("issuer_address", "introductory_text", "additional_text", "footer_text")
+        }
+        help_texts = {
+            "generation_mode": _(
+                "Orders awaiting approval are not invoiced until approved. Existing invoices remain available."
+            ),
+            "number_prefix": _("Optional prefix applied to future invoices."),
+            "counter_length": _("Applies only to consecutive numbering."),
+            "issuer_name": _("If empty, the organizer name is used."),
+            "issuer_address": _("If empty, the event name is used."),
+            "require_billing_address": _(
+                "Show and require the billing address at checkout and in organizer-created orders."
+            ),
+            "require_vat_id": _(
+                "Show and require the VAT ID at checkout and in organizer-created orders. VAT IDs are not verified."
+            ),
+        }
+
+    def __init__(self, *args, event, **kwargs):
+        super().__init__(*args, **kwargs)
+        languages = dict(django_settings.LANGUAGES)
+        self.fields["language"].choices = [("__user__", _("The buyer's language"))] + [
+            (code, languages[code]) for code in event.settings.locales if code in languages
+        ]
+        self.fields["issuer_address"].max_length = 512
+        for field in ("introductory_text", "additional_text", "footer_text"):
+            self.fields[field].max_length = 2000
+
+    def clean(self):
+        data = super().clean()
+        for field, limit in (
+            ("issuer_address", 512),
+            ("introductory_text", 2000),
+            ("additional_text", 2000),
+            ("footer_text", 2000),
+        ):
+            if len(data.get(field, "")) > limit:
+                self.add_error(field, _("Please shorten this text."))
+        return data
 
 
 class ExhibitionGeneralSettingsForm(forms.ModelForm):
@@ -3502,8 +3570,16 @@ class ExhibitionOrderForm(ExhibitionQuestionFieldsMixin, forms.Form):
     def __init__(self, *args, event, products, **kwargs):
         super().__init__(*args, **kwargs)
         settings = ExhibitorSettings.objects.filter(event=event).first() or ExhibitorSettings(event=event)
+        from .invoice import invoice_settings_config
+
+        invoice = invoice_settings_config(event)
         positions = []
-        for field in settings.normalized_order_field_settings:
+        for default_field in settings.normalized_order_field_settings:
+            field = default_field.copy()
+            if (field["key"] == "billing_address" and invoice["require_billing_address"]) or (
+                field["key"] == "vat_id" and invoice["require_vat_id"]
+            ):
+                field.update(active=True, required=True)
             if field["active"]:
                 self.fields[field["key"]] = self.customer_field(field)
                 positions.append((field["position"], 0, field["key"]))

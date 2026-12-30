@@ -1,0 +1,61 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n static %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-designs.css' %}">
+{% endblock %}
+
+{% block title %}{% trans "Invoice templates" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Invoice templates" %}</h1>{% endblock %}
+
+{% block exhibitors_content %}
+    <p>{% trans "Create reusable invoice presentation templates. Changes are applied only to future invoices and never alter an issued invoice." %}</p>
+    <p class="text-muted">
+        {% trans "The default template is applied to future automatic invoices. To review and customize an individual invoice before issuing it, choose Do not generate automatically in Exhibition invoice settings." %}
+        <a href="{% url 'plugins:exhibition:settings.invoice' organizer=request.event.organizer.slug event=request.event.slug %}">{% trans "Invoice settings" %}</a>
+    </p>
+    <h2>{% trans "Built-in designs" %}</h2>
+    <div class="exhibition-invoice-gallery">
+        {% for key, design in invoice_designs.items %}
+            <article class="exhibition-invoice-design-card">
+                {% with thumbnail="exhibition/img/invoice-designs/"|add:key|add:".png" %}
+                    <img src="{% static thumbnail %}" alt="" loading="lazy">
+                {% endwith %}
+                <strong>{{ design.name }}</strong>
+                <p class="help-block">{{ design.description }}</p>
+                {% url 'plugins:exhibition:settings.invoice_templates.add' organizer=request.event.organizer.slug event=request.event.slug as add_url %}
+                <a class="btn btn-default" target="_blank" rel="noopener" href="{{ add_url }}?design={{ key }}&amp;preview=1">{% trans "Preview PDF" %}</a>
+                <a class="btn btn-primary" href="{{ add_url }}?design={{ key }}">{% trans "Use this design" %}</a>
+            </article>
+        {% endfor %}
+    </div>
+    <h2>{% trans "Saved templates" %}</h2>
+    <p class="text-right">
+        <a class="btn btn-primary" href="{% url 'plugins:exhibition:settings.invoice_templates.add' organizer=request.event.organizer.slug event=request.event.slug %}">
+            <i class="fa fa-plus" aria-hidden="true"></i> {% trans "Add template" %}
+        </a>
+    </p>
+    {% if templates %}
+        <div class="table-responsive">
+            <table class="table table-striped">
+                <thead><tr><th>{% trans "Template name" %}</th><th>{% trans "Last updated" %}</th><th>{% trans "Actions" %}</th></tr></thead>
+                <tbody>
+                {% for template in templates %}
+                    <tr>
+                        <td>{{ template.name }} {% if template.is_default %}<span class="label label-success">{% trans "Default" %}</span>{% endif %}</td>
+                        <td>{{ template.updated|date:"SHORT_DATETIME_FORMAT" }}</td>
+                        <td>
+                            <a class="btn btn-default btn-sm" href="{% url 'plugins:exhibition:settings.invoice_templates.edit' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Edit" %}</a>
+                            <a class="btn btn-default btn-sm" target="_blank" rel="noopener" href="{% url 'plugins:exhibition:settings.invoice_templates.preview' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Preview PDF" %}</a>
+                            <a class="btn btn-danger btn-sm" href="{% url 'plugins:exhibition:settings.invoice_templates.delete' organizer=request.event.organizer.slug event=request.event.slug pk=template.pk %}">{% trans "Delete" %}</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="text-muted">{% trans "No invoice templates yet. You can also create invoices using your Exhibition invoice settings." %}</p>
+    {% endif %}
+{% endblock %}

@@ -1,0 +1,17 @@
+{% load i18n static %}
+<fieldset>
+    <legend>{% trans "Choose a visual design" %}</legend>
+    <p class="help-block">{% trans "Choose a built-in layout and customize its text below. Use Preview PDF to see the real rendered layout before saving or issuing." %}</p>
+    {{ form.design.errors }}
+    <div class="exhibition-invoice-design-picker">
+        {% for choice in form.design %}
+            <label class="exhibition-invoice-design-card" for="{{ choice.id_for_label }}">
+                {{ choice.tag }}
+                {% with thumbnail="exhibition/img/invoice-designs/"|add:choice.data.value|add:".png" %}
+                    <img src="{% static thumbnail %}" alt="" loading="lazy">
+                {% endwith %}
+                <strong>{{ choice.choice_label }}</strong>
+            </label>
+        {% endfor %}
+    </div>
+</fieldset>

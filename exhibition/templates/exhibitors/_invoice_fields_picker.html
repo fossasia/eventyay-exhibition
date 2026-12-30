@@ -1,0 +1,37 @@
+{% load i18n %}
+<div class="invoice-field-picker" data-invoice-field-picker {% if widget.attrs.id %}id="{{ widget.attrs.id }}"{% endif %}>
+    <p class="invoice-field-picker__description">{% trans "Invoice number, dates, issuer and billing details, purchased products, amounts, currency, taxes and totals are always included. Add only supplemental information appropriate for the buyer's invoice." %}</p>
+    <div class="invoice-field-picker__tools" data-invoice-field-tools hidden>
+        <label class="invoice-field-picker__search">
+            <span class="sr-only">{% trans "Search available fields" %}</span>
+            <input type="search" class="form-control" data-invoice-field-search placeholder="{% trans 'Search fields…' %}" autocomplete="off">
+        </label>
+        <div class="invoice-field-picker__actions">
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="defaults" data-global-label="{% trans 'Select defaults' %}" data-matching-label="{% trans 'Select matching defaults' %}">{% trans "Select defaults" %}</button>
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="all" data-global-label="{% trans 'Select all fields (including custom)' %}" data-matching-label="{% trans 'Select matching fields' %}">{% trans "Select all fields (including custom)" %}</button>
+            <button type="button" class="btn btn-default btn-sm" data-invoice-field-select="none" data-global-label="{% trans 'Deselect all' %}" data-matching-label="{% trans 'Deselect matching fields' %}">{% trans "Deselect all" %}</button>
+        </div>
+        <p class="invoice-field-picker__count" aria-live="polite" aria-atomic="true">
+            {% trans "Selected fields:" %} <strong data-invoice-field-count>0</strong>
+            <span data-invoice-field-hidden-summary hidden>(<strong data-invoice-field-hidden-count>0</strong> {% trans "outside the current search" %})</span>
+        </p>
+    </div>
+    {% for group in widget.registry_groups %}
+        <fieldset class="invoice-field-picker__group" data-invoice-field-group>
+            <legend>{{ group.label }}</legend>
+            <div class="invoice-field-picker__rows">
+                {% for row in group.rows %}
+                    <label class="invoice-field-picker__row" data-invoice-field-option {% if row.default %}data-invoice-field-default{% endif %}>
+                        {% include "django/forms/widgets/input.html" with widget=row.widget %}
+                        <span class="invoice-field-picker__field">
+                            <strong>{{ row.widget.label }}</strong>
+                            <small>{% trans "Example:" %} {{ row.example }}</small>
+                        </span>
+                    </label>
+                {% endfor %}
+            </div>
+        </fieldset>
+    {% endfor %}
+    <p class="invoice-field-picker__empty" data-invoice-field-empty hidden>{% trans "No fields match your search." %}</p>
+    <p class="invoice-field-picker__description">{% trans "Examples are synthetic. Uploaded files, link fields and known credential fields are excluded. Answers exceeding the display limit are omitted. Do not select fields containing confidential answers." %}</p>
+</div>

@@ -1,0 +1,52 @@
+{% extends "exhibitors/base.html" %}
+{% load i18n static %}
+{% load bootstrap3 %}
+{% load money %}
+
+{% block custom_header %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-designs.css' %}">
+    <link rel="stylesheet" href="{% static 'exhibition/css/invoice-fields.css' %}">
+    <script defer src="{% static 'exhibition/js/invoice-fields.js' %}"></script>
+{% endblock %}
+
+{% block title %}{% trans "Create custom invoice" %}{% endblock %}
+{% block exhibitors_header %}<h1>{% trans "Create custom invoice" %}</h1>{% endblock %}
+
+{% block exhibitors_content %}
+    <p>{% blocktrans trimmed with code=order.code total=order.total|money:order.currency %}Order {{ code }} — Total: {{ total }}{% endblocktrans %}</p>
+    <p class="help-block">{% trans "Choose a template, customize the invoice presentation and preview it before issuing. Product amounts, tax details and currency are taken from the order and cannot be edited here. An issued invoice cannot be changed." %}</p>
+    <form method="get" class="form-inline">
+        <div class="form-group">
+            <label for="invoice-template">{% trans "Invoice template" %}</label>
+            <select id="invoice-template" name="template" class="form-control">
+                <option value="settings">{% trans "Exhibition invoice settings" %}</option>
+                {% for template in templates %}
+                    <option value="{{ template.pk }}" {% if template.pk == selected_template.pk %}selected{% endif %}>{{ template.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button class="btn btn-default" type="submit">{% trans "Apply template" %}</button>
+    </form>
+    <hr>
+    <form method="post" action="" class="form-horizontal">
+        {% csrf_token %}
+        {% bootstrap_form_errors form error_types="all" %}
+        {{ form.template }}
+        {% include "exhibitors/_invoice_design_picker.html" %}
+        <fieldset>
+            <legend>{% trans "Customize invoice" %}</legend>
+            {% for field in form.presentation_fields %}{% bootstrap_field field layout="control" %}{% endfor %}
+        </fieldset>
+        <fieldset>
+            <legend>{% trans "Include optional invoice fields" %}</legend>
+            {{ form.optional_fields.errors }}
+            {{ form.optional_fields }}
+        </fieldset>
+        <div class="form-group submit-group">
+            <a class="btn btn-default" href="{% url 'plugins:exhibition:orders.detail' organizer=request.event.organizer.slug event=request.event.slug code=order.code %}">{% trans "Cancel" %}</a>
+            <button class="btn btn-default" type="submit" name="action" value="preview" formtarget="_blank">{% trans "Preview PDF" %}</button>
+            <button class="btn btn-primary btn-save" type="submit" name="action" value="issue">{% trans "Issue invoice" %}</button>
+        </div>
+    </form>
+{% endblock %}

@@ -20,6 +20,13 @@ from .dashboard import (
     MyExhibitionsView,
     MyExhibitionVouchersView,
 )
+from .invoice_template_views import (
+    InvoiceTemplateDeleteView,
+    InvoiceTemplateFormView,
+    InvoiceTemplateListView,
+    InvoiceTemplatePreviewView,
+    OrderCustomInvoiceView,
+)
 from .refund_views import (
     ExhibitionOrderRefundView,
     ExhibitionRefundCancelView,
@@ -278,6 +285,11 @@ urlpatterns = [
         name="settings.general",
     ),
     path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice",
+        SettingsView.as_view(active_tab="general_invoice"),
+        name="settings.invoice",
+    ),
+    path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/exhibitors",
         SettingsView.as_view(active_tab="exhibitors"),
         name="settings.exhibitors",
@@ -291,6 +303,31 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/vouchers",
         SettingsView.as_view(active_tab="vouchers"),
         name="settings.vouchers",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice-templates",
+        InvoiceTemplateListView.as_view(),
+        name="settings.invoice_templates",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice-templates/add",
+        InvoiceTemplateFormView.as_view(),
+        name="settings.invoice_templates.add",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice-templates/<int:pk>/edit",
+        InvoiceTemplateFormView.as_view(),
+        name="settings.invoice_templates.edit",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice-templates/<int:pk>/delete",
+        InvoiceTemplateDeleteView.as_view(),
+        name="settings.invoice_templates.delete",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/invoice-templates/<int:pk>/preview",
+        InvoiceTemplatePreviewView.as_view(),
+        name="settings.invoice_templates.preview",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/settings/leads",
@@ -356,6 +393,11 @@ urlpatterns = [
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/deny",
         ExhibitionOrderDenyView.as_view(),
         name="orders.deny",
+    ),
+    path(
+        "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/invoice/custom",
+        OrderCustomInvoiceView.as_view(),
+        name="orders.invoice.custom",
     ),
     path(
         "exhibitors/event/<orgslug:organizer>/<slug:event>/orders/<str:code>/invoice",

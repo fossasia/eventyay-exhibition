@@ -90,7 +90,12 @@ def test_general_tab_saves_basics_and_separate_metadata(client, exhibition_event
         .select_one('input[name="action"][value="save_general_settings"]')
         .find_parent("form")
     )
-    assert len(form.select('button[type="submit"]')) == 1
+    assert len(form.select('button[type="submit"].btn-save')) == 1
+    assert form.select_one('button[name="invoice_preview"][formtarget="_blank"]')
+    assert [pane["id"] for pane in form.select(".tabbed-form > fieldset")] == [
+        "exhibition-general-basics",
+        "exhibition-general-invoice",
+    ]
     assert len(form.select('select[name="currency"]')) == 1
     assert "Exhibition currently uses the event currency" not in html
     data = {

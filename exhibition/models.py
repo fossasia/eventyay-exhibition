@@ -8,14 +8,14 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
+from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models, transaction
 from django.db.models import Count, Exists, F, Max, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.utils.text import slugify
-from django.utils.translation import gettext_lazy as _
+from django.utils.translation import get_language, gettext_lazy as _
 from django_countries import Countries
 from eventyay.base.banlist import banned
 from eventyay.base.decimal import round_decimal
@@ -937,6 +937,7 @@ LOG_PRODUCT_CATEGORY_CHANGED = f"{LOG_PREFIX}.product_category.changed"
 LOG_PRODUCT_CATEGORY_DELETED = f"{LOG_PREFIX}.product_category.deleted"
 LOG_ORDER_PLACED = f"{LOG_PREFIX}.order.placed"
 LOG_ORDER_PAID = f"{LOG_PREFIX}.order.paid"
+LOG_ORDER_INVOICE_ISSUED = f"{LOG_PREFIX}.order.invoice.issued"
 LOG_ORDER_CANCELLED = f"{LOG_PREFIX}.order.cancelled"
 LOG_ORDER_EXPIRED = f"{LOG_PREFIX}.order.expired"
 LOG_ORDER_PAYMENT_CHANGED = f"{LOG_PREFIX}.order.payment_changed"
@@ -2255,6 +2256,7 @@ class ExhibitionOrder(LoggedModel):
     vat_id = models.CharField(max_length=64, blank=True, verbose_name=_("VAT ID"))
     total = models.DecimalField(max_digits=13, decimal_places=2, verbose_name=_("Total"))
     currency = models.CharField(max_length=10, verbose_name=_("Currency"))
+    invoice_language = models.CharField(max_length=32, blank=True, default="")
     payment_provider = models.CharField(max_length=255, blank=True, verbose_name=_("Payment method"))
     payment_reference = models.CharField(max_length=255, blank=True, verbose_name=_("Payment reference"))
     payment_date = models.DateTimeField(null=True, blank=True, verbose_name=_("Payment date"))
@@ -2287,6 +2289,7 @@ class ExhibitionOrder(LoggedModel):
         if self._state.adding:
             self.code = self.code or generate_exhibition_order_code(self.event)
             self.currency = self.currency or get_exhibition_currency(self.event, initialize=True)
+            self.invoice_language = self.invoice_language or get_language() or self.event.settings.locale
         return super().save(*args, **kwargs)
 
     def nested_positions(self):
@@ -2338,8 +2341,10 @@ class ExhibitionOrder(LoggedModel):
 
     @property
     def can_download_invoice(self):
-        """An invoice is only issued once the order has been paid."""
-        return self.status == ExhibitionOrderStatus.PAID
+        """An issued invoice remains available and cannot be silently rewritten."""
+        from .invoice import can_download_order_invoice
+
+        return can_download_order_invoice(self)
 
     def mark_paid(self, *, provider="", reference="", user=None):
         """Record a received payment and link the organisation; an expired order needs its quota room back."""
@@ -2357,6 +2362,9 @@ class ExhibitionOrder(LoggedModel):
                 payment_date=timezone.now(),
             )
             self.link_organization(user=user)
+            from .invoice import schedule_order_invoice
+
+            schedule_order_invoice(self)
 
     def approve(self, *, user=None):
         """Clear the approval hold so the buyer can pay, or confirm a free order immediately."""
@@ -2377,6 +2385,10 @@ class ExhibitionOrder(LoggedModel):
             if not self.total:
                 # Same identifier as orders.FREE_PAYMENT_PROVIDER; avoid importing orders here.
                 self.mark_paid(provider="free", user=user)
+            else:
+                from .invoice import schedule_order_invoice
+
+                schedule_order_invoice(self)
 
     def deny(self, *, user=None):
         """Reject an order awaiting approval and release any reserved quota."""
@@ -2640,6 +2652,84 @@ class ExhibitionRefundState(models.TextChoices):
 class ExhibitionRefundMethod(models.TextChoices):
     MANUAL = "manual", _("Manual refund")
     STRIPE = "stripe", _("Refund to original payment method (Stripe)")
+
+
+class ExhibitionInvoiceSettings(models.Model):
+    """Invoice settings are owned by Exhibition, never the Tickets settings store."""
+
+    class GenerationMode(models.TextChoices):
+        PAID = "paid", _("When an order is paid")
+        ORDER = "order", _("When an order is placed or approved")
+        NEVER = "never", _("Do not generate automatically")
+
+    class Numbering(models.TextChoices):
+        ORDER = "order", _("Order code")
+        SEQUENTIAL = "sequential", _("Consecutive numbers")
+
+    event = models.OneToOneField(Event, on_delete=models.CASCADE, related_name="exhibition_invoice_settings")
+    generation_mode = models.CharField(
+        max_length=10, choices=GenerationMode.choices, default=GenerationMode.PAID, verbose_name=_("Generate invoices")
+    )
+    email_attachment = models.BooleanField(default=False, verbose_name=_("Attach invoice to order confirmation email"))
+    language = models.CharField(max_length=32, default="__user__", verbose_name=_("Invoice language"))
+    include_free = models.BooleanField(default=True, verbose_name=_("Include free orders"))
+    show_payments = models.BooleanField(default=True, verbose_name=_("Show payment information"))
+    numbering = models.CharField(
+        max_length=12, choices=Numbering.choices, default=Numbering.ORDER, verbose_name=_("Invoice numbering")
+    )
+    number_prefix = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        verbose_name=_("Invoice number prefix"),
+        validators=[RegexValidator(r"^[A-Za-z0-9_-]*$", _("Use letters, numbers, hyphens and underscores only."))],
+    )
+    counter_length = models.PositiveSmallIntegerField(
+        default=5, validators=[MinValueValidator(1), MaxValueValidator(12)], verbose_name=_("Minimum number length")
+    )
+    next_number = models.PositiveBigIntegerField(default=1, editable=False)
+    issuer_name = models.CharField(max_length=255, blank=True, default="", verbose_name=_("Issuer name"))
+    issuer_address = models.TextField(blank=True, default="", verbose_name=_("Issuer address"))
+    issuer_vat_id = models.CharField(max_length=64, blank=True, default="", verbose_name=_("Issuer VAT ID"))
+    issuer_tax_id = models.CharField(max_length=64, blank=True, default="", verbose_name=_("Issuer tax ID"))
+    require_billing_address = models.BooleanField(default=False, verbose_name=_("Require billing address"))
+    require_vat_id = models.BooleanField(default=False, verbose_name=_("Require VAT ID"))
+    introductory_text = models.TextField(blank=True, default="", verbose_name=_("Introductory text"))
+    additional_text = models.TextField(blank=True, default="", verbose_name=_("Additional text"))
+    footer_text = models.TextField(blank=True, default="", verbose_name=_("Footer text"))
+
+    def save(self, *args, **kwargs):
+        # Issuance advances this counter under a row lock. Saving a settings
+        # instance loaded earlier must not write its stale counter back.
+        if not self._state.adding and not kwargs.get("force_insert") and kwargs.get("update_fields") is None:
+            kwargs["update_fields"] = [
+                field.attname
+                for field in self._meta.concrete_fields
+                if not field.primary_key and field.name != "next_number" and field.attname in self.__dict__
+            ]
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return str(self.event)
+
+
+class ExhibitionInvoice(models.Model):
+    """A single issued PDF snapshot. Later edits to settings or orders do not change its bytes."""
+
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="exhibition_invoices")
+    order = models.OneToOneField(ExhibitionOrder, on_delete=models.CASCADE, related_name="invoice")
+    number = models.CharField(max_length=64)
+    issued_at = models.DateTimeField(auto_now_add=True)
+    pdf = models.BinaryField(editable=False)
+    email_attachment = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["event", "number"], name="exhibition_invoice_number_unique_per_event")
+        ]
+
+    def __str__(self):
+        return self.number
 
 
 class ExhibitionOrderRefund(models.Model):
@@ -3593,6 +3683,29 @@ class ExhibitionCustomEmailTemplate(models.Model):
         verbose_name = _("Custom email template")
         verbose_name_plural = _("Custom email templates")
         ordering = ("name",)
+
+    def __str__(self):
+        return self.name
+
+
+class ExhibitionInvoiceTemplate(models.Model):
+    """Reusable, event-specific invoice presentation; issued invoices store their own snapshot."""
+
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="exhibition_invoice_templates")
+    name = models.CharField(max_length=190, verbose_name=_("Template name"))
+    is_default = models.BooleanField(default=False, verbose_name=_("Default template"))
+    configuration = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "pk")
+        constraints = [
+            models.UniqueConstraint(fields=("event", "name"), name="exhibition_invoice_template_name_unique"),
+            models.UniqueConstraint(
+                fields=("event",), condition=Q(is_default=True), name="exhibition_invoice_template_one_default"
+            ),
+        ]
 
     def __str__(self):
         return self.name

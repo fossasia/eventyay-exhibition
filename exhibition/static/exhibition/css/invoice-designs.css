@@ -1,0 +1,65 @@
+.exhibition-invoice-gallery {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin: 0 0 24px;
+}
+
+.exhibition-invoice-design-card {
+    border: 1px solid #d9e2ec;
+    border-radius: 6px;
+    padding: 12px;
+    background: #fff;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.exhibition-invoice-design-card img {
+    width: 100%;
+    max-width: 230px;
+    height: auto;
+    display: block;
+    align-self: center;
+    border: 1px solid #dce2e9;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, .08);
+}
+.exhibition-invoice-design-card .help-block {
+    margin-top: 0;
+    flex: 1;
+}
+.exhibition-invoice-design-card .btn {
+    white-space: normal;
+}
+.exhibition-invoice-design-picker {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 24px;
+}
+.exhibition-invoice-design-picker label {
+    cursor: pointer;
+    font-weight: normal;
+}
+.exhibition-invoice-design-picker input {
+    align-self: flex-start;
+}
+.exhibition-invoice-design-picker label:focus-within {
+    outline: 2px solid #1479ba;
+    outline-offset: 2px;
+}
+.exhibition-invoice-design-picker label:has(input:checked) {
+    border: 2px solid #1479ba;
+    padding: 11px;
+    background: #f4f9ff;
+}
+
+@media (max-width: 1199px) {
+    .exhibition-invoice-gallery,
+    .exhibition-invoice-design-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+    .exhibition-invoice-gallery,
+    .exhibition-invoice-design-picker { grid-template-columns: minmax(0, 1fr); }
+}
