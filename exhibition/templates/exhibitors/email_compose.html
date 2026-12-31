@@ -70,7 +70,29 @@
         {% bootstrap_form_errors form %}
 
         <section class="card mb-3">
-            <div class="card-header"><strong>{% trans "Audience" %}</strong></div>
+            <div class="card-header audience-card-header">
+                <span class="audience-card-title">
+                    <strong>{% trans "Audience" %}</strong>
+                    {% if not single_request %}
+                        <span class="badge bg-info text-white" id="recipient-count" role="status" aria-live="polite" hidden
+                              data-one-label="{% trans '1 recipient' %}"
+                              data-many-label="{% trans '{count} recipients' %}"
+                              data-none-label="{% trans 'No recipients selected' %}"></span>
+                    {% endif %}
+                </span>
+                {% if not single_request %}
+                    <span class="audience-card-actions">
+                        <button type="button" class="btn btn-sm btn-outline-info" id="show-recipient-list"
+                                aria-haspopup="dialog" aria-controls="recipient-list-dialog"
+                                data-recipients-url="{% url 'plugins:exhibition:email.compose.recipients' organizer=request.event.organizer.slug event=request.event.slug %}">
+                            {% trans "Show recipient list" %}
+                        </button>
+                        <button type="button" class="btn btn-sm btn-link" id="clear-filters">
+                            {% trans "Clear filters" %}
+                        </button>
+                    </span>
+                {% endif %}
+            </div>
             <div class="card-body">
                 <fieldset>
                     {% if single_request %}
@@ -90,21 +112,6 @@
                         </div>
                         <div class="composer-organizations" data-compose-organizations>
                             {% bootstrap_field form.organizations layout="control" %}
-                        </div>
-                        <div class="form-group">
-                            <div class="col-md-9 col-md-offset-3">
-                                <button type="button" class="btn btn-default btn-sm" data-compose-recipient-preview-button
-                                        data-url="{% url 'plugins:exhibition:email.compose.recipients' organizer=request.event.organizer.slug event=request.event.slug %}">
-                                    <i class="fa fa-users" aria-hidden="true"></i>
-                                    {% trans "Preview recipients" %}
-                                </button>
-                                <div class="compose-recipient-preview" role="status" data-compose-recipient-preview hidden
-                                     data-one-label="{% trans '1 recipient' %}"
-                                     data-many-label="{% trans '{count} recipients' %}"
-                                     data-empty-label="{% trans 'No organizations match these filters.' %}"
-                                     data-error-label="{% trans 'The recipients could not be loaded. Please try again.' %}"
-                                     data-hidden-email-label="{% trans 'Address hidden' %}"></div>
-                            </div>
                         </div>
                     {% endif %}
                 </fieldset>
@@ -173,4 +180,25 @@
             </div>
         </section>
     </form>
+
+    {% if not single_request %}
+        <dialog class="info-dialog" id="recipient-list-dialog" role="dialog" aria-modal="true"
+                aria-labelledby="recipient-list-dialog-title">
+            <div class="dialog-content">
+                <div class="recipient-dialog-header">
+                    <h5 id="recipient-list-dialog-title">{% trans "Recipients" %}</h5>
+                    <button type="button" class="btn btn-link recipient-dialog-close"
+                            data-recipient-close aria-label="{% trans 'Close' %}">&times;</button>
+                </div>
+                <div id="recipient-list-body"
+                     data-loading-label="{% trans 'Loading recipients…' %}"
+                     data-error-label="{% trans 'The recipients could not be loaded. Please try again.' %}"
+                     data-empty-label="{% trans 'No recipients match these filters.' %}"
+                     data-hidden-email-label="{% trans 'Address hidden' %}"></div>
+                <div class="dialog-footer">
+                    <button type="button" class="btn btn-primary" data-recipient-close>{% trans "Close" %}</button>
+                </div>
+            </div>
+        </dialog>
+    {% endif %}
 {% endblock %}
