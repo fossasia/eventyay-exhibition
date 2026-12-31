@@ -121,6 +121,10 @@ def resolve_public_addon_list(products, addon_list):
 
     Organiser-placed orders skip this via ``check_availability=False``.
     """
+    addon_product_ids = {product.pk for _base_idx, product, _price in addon_list}
+    if ExhibitionProductVariation.objects.filter(product_id__in=addon_product_ids, active=True).exists():
+        raise ExhibitionOrderError(_("An add-on with active variations cannot be selected."))
+
     by_base = defaultdict(list)
     for base_idx, addon_prod, _price in addon_list:
         by_base[base_idx].append(addon_prod)

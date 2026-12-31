@@ -8,12 +8,15 @@ from eventyay.base.models.auth import User
 
 from exhibition.models import (
     ExhibitionOrder,
+    ExhibitionOrderError,
     ExhibitionProduct,
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
+    ExhibitionProductVariation,
     ExhibitionQuota,
     get_exhibition_currency,
 )
+from exhibition.orders import resolve_public_addon_list
 from exhibition.shop import checkout_session_key, shop_products
 
 CUSTOMER_DATA = {
@@ -242,6 +245,36 @@ def test_checkout_addon_selection_and_validation(event):
             "rule_id": rule.pk,
         }
     ]
+
+
+@pytest.mark.django_db
+@override_settings(SITE_URL="https://testserver")
+def test_checkout_excludes_addons_that_require_a_variation(event):
+    _enable_plugin(event)
+    with scopes_disabled():
+        category = _category(event, "Options")
+        base = _product(event, "Main Booth")
+        varied = _product(event, "Variant-only Booth", category=category)
+        plain = _product(event, "Plain Add-on", category=category)
+        rule = ExhibitionProductAddOn.objects.create(base_product=base, addon_category=category, max_count=1)
+        ExhibitionProductVariation.objects.create(product=varied, value={"en": "Large"}, active=True)
+        ExhibitionProductVariation.objects.create(product=plain, value={"en": "Archived size"}, active=False)
+
+        with pytest.raises(ExhibitionOrderError, match="add-on with active variations"):
+            resolve_public_addon_list([base], [(0, varied, varied.price)])
+        assert resolve_public_addon_list([base], [(0, plain, plain.price)]) == [(0, plain, plain.price)]
+
+    client = Client()
+    response = client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
+    assert response.url == _url(event, "shop.checkout.addons")
+
+    response = client.get(response.url)
+    assert response.status_code == 200
+    assert "Variant-only Booth" not in response.content.decode()
+    assert "Plain Add-on" in response.content.decode()
+
+    response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(plain.pk)})
+    assert response.url == _url(event, "shop.checkout.details")
 
 
 @pytest.mark.django_db

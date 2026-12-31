@@ -500,6 +500,7 @@ class ShopCheckoutMixin:
             p.pk: p
             for p in ExhibitionProduct.objects.filter(event=self.request.event, pk__in=addon_pks)
             .available()
+            .without_active_variations()
             .select_related("category")
         }
         for item in addons_data:
@@ -759,6 +760,7 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                 products = list(
                     ExhibitionProduct.objects.filter(event=self.request.event, category=rule.addon_category)
                     .available()
+                    .without_active_variations()
                     .in_sales_order()
                 )
                 selected_prod_id = None
@@ -808,6 +810,7 @@ class ShopAddOnsView(ShopCheckoutMixin, TemplateView):
                 products = list(
                     ExhibitionProduct.objects.filter(event=request.event, category=rule.addon_category)
                     .available()
+                    .without_active_variations()
                     .in_sales_order()
                 )
                 products_by_id = {p.pk: p for p in products}

@@ -1552,6 +1552,10 @@ class ExhibitionProductQuerySet(models.QuerySet):
             active=True,
         )
 
+    def without_active_variations(self):
+        """Products that can be selected without specifying a variation."""
+        return self.exclude(variations__active=True)
+
     def in_sales_order(self):
         """Products grouped by category in the configured order, uncategorised ones last."""
         return self.order_by(F("category__position").asc(nulls_last=True), "category_id", "position", "id")
