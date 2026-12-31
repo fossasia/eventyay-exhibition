@@ -21,6 +21,7 @@ from exhibition.forms import ExhibitionOrderProductsForm, ExhibitionProductVaria
 from exhibition.models import (
     ExhibitionOrderStatus,
     ExhibitionProduct,
+    ExhibitionProductAddOn,
     ExhibitionProductCategory,
     ExhibitionProductVariation,
     ExhibitionQuota,
@@ -868,3 +869,70 @@ def test_product_form_uses_single_form_wide_language_switcher(event):
 
     html = client.get(_url(event, "products.edit", pk=product.pk)).content.decode()
     assert html.count("data-i18n-switcher") == 1
+
+
+@pytest.mark.django_db
+def test_addon_category_with_a_variation_is_rejected_so_the_variation_price_and_quota_cannot_be_bypassed(event):
+    """A variation product listed as an add-on would be sold at its base price with no quota check."""
+    client = _organizer_client(event)
+    with scopes_disabled():
+        booth_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Booths"}, is_addon=False)
+        booth = _product(event, "Booth", category=booth_cat, price="500.00")
+        _variation(booth, "Large", price="3000.00")
+        package_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Packages"}, is_addon=False)
+        package = _product(event, "Gold Sponsor", category=package_cat, price="1000.00")
+
+    data = {
+        "name_0": "Gold Sponsor",
+        "category": str(package_cat.pk),
+        "purpose": "exhibition",
+        "price": "1000.00",
+        "active": "on",
+        "addons-TOTAL_FORMS": "1",
+        "addons-INITIAL_FORMS": "0",
+        "addons-MIN_NUM_FORMS": "0",
+        "addons-MAX_NUM_FORMS": "1000",
+        "addons-0-addon_category": str(booth_cat.pk),
+        "addons-0-min_count": "0",
+        "addons-0-max_count": "1",
+        "addons-0-ORDER": "0",
+    }
+    response = client.post(_url(event, "products.edit", pk=package.pk), data)
+
+    assert response.status_code == 200
+    assert "Add-on products cannot have active variations." in response.content.decode()
+    with scopes_disabled():
+        assert not package.addons.exists()
+
+
+@pytest.mark.django_db
+def test_product_cannot_gain_a_variation_once_its_category_is_offered_as_an_addon(event):
+    """The same bypass could be opened from the other side, by adding a variation afterwards."""
+    client = _organizer_client(event)
+    with scopes_disabled():
+        booth_cat = ExhibitionProductCategory.objects.create(event=event, name={"en": "Booths"}, is_addon=False)
+        booth = _product(event, "Booth", category=booth_cat, price="500.00")
+        package = _product(event, "Gold Sponsor", price="1000.00")
+        ExhibitionProductAddOn.objects.create(base_product=package, addon_category=booth_cat, max_count=1)
+
+    data = {
+        "name_0": "Booth",
+        "category": str(booth_cat.pk),
+        "purpose": "exhibition",
+        "price": "500.00",
+        "active": "on",
+        "variations-TOTAL_FORMS": "1",
+        "variations-INITIAL_FORMS": "0",
+        "variations-MIN_NUM_FORMS": "0",
+        "variations-MAX_NUM_FORMS": "1000",
+        "variations-0-value_0": "Large",
+        "variations-0-price": "3000.00",
+        "variations-0-active": "on",
+        "variations-0-ORDER": "0",
+    }
+    response = client.post(_url(event, "products.edit", pk=booth.pk), data)
+
+    assert response.status_code == 200
+    assert "Add-on products cannot have active variations." in response.content.decode()
+    with scopes_disabled():
+        assert not booth.variations.exists()

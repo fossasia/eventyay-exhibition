@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from django.contrib.messages import get_messages
 from django.test import Client, override_settings
 from django.urls import reverse
 from django_scopes import scopes_disabled
@@ -11,6 +12,7 @@ from exhibition.models import (
     ExhibitionProduct,
     ExhibitionProductAddOn,
     ExhibitionProductCategory,
+    ExhibitionProductVariation,
     ExhibitionQuota,
     get_exhibition_currency,
 )
@@ -346,3 +348,33 @@ def test_addon_formset_preserves_rule_ids_when_swapping_categories(event):
         rules = list(ExhibitionProductAddOn.objects.filter(base_product=product).order_by("position"))
         assert [rule.pk for rule in rules] == [rule_a.pk, rule_b.pk]
         assert [rule.addon_category_id for rule in rules] == [cat_b.pk, cat_a.pk]
+
+
+@pytest.mark.django_db
+def test_addon_with_a_variation_is_refused_at_checkout_even_for_a_rule_saved_before_the_guard(event):
+    """A rule created before the form guard existed must not sell a varied product at its base price."""
+    _enable_plugin(event)
+    with scopes_disabled():
+        booth_cat = _category(event, "Booths", is_addon=False)
+        base = _product(event, "Gold Sponsor", price="1000.00")
+        booth = _product(event, "Booth", price="500.00", category=booth_cat)
+        ExhibitionProductVariation.objects.create(product=booth, value={"en": "Large"}, price=Decimal("3000.00"))
+        rule = ExhibitionProductAddOn.objects.create(base_product=base, addon_category=booth_cat, max_count=1)
+
+    client = Client()
+    response = client.post(_url(event, "shop"), {"currency": get_exhibition_currency(event), "product": [base.pk]})
+    assert response.url == _url(event, "shop.checkout.addons")
+
+    response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(booth.pk)})
+    assert response.status_code == 302
+    assert response.url == _url(event, "shop.checkout.details")
+
+    # The details step reads the cart back, finds the varied add-on and sends the
+    # buyer to the add-on step instead of on to payment.
+    response = client.get(_url(event, "shop.checkout.details"))
+    assert response.status_code == 302
+    assert response.url == _url(event, "shop.checkout.addons")
+    assert any(
+        "One of your selected add-ons is no longer available." in str(message)
+        for message in get_messages(response.wsgi_request)
+    )
