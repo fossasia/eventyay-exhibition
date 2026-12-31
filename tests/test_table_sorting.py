@@ -392,3 +392,81 @@ def test_exhibitor_and_sponsor_custom_tooltips(event, settings):
     assert "sort by group (ungrouped first)" in titles
     assert "sort by vouchers (not sent first)" in titles
     assert "sort by vouchers (claimed first)" in titles
+
+
+@pytest.mark.django_db
+def test_orders_status_sorts_by_displayed_label_including_approval_pending(event, settings):
+    with scopes_disabled():
+        event.plugins = "exhibition"
+        event.save()
+        for code, status, require_approval in [
+            ("ORD-PEND", ExhibitionOrderStatus.PENDING, False),
+            ("ORD-PAID", ExhibitionOrderStatus.PAID, False),
+            ("ORD-EXPR", ExhibitionOrderStatus.EXPIRED, False),
+            ("ORD-CANC", ExhibitionOrderStatus.CANCELLED, False),
+            ("ORD-APPR", ExhibitionOrderStatus.PENDING, True),
+        ]:
+            ExhibitionOrder.objects.create(
+                event=event,
+                code=code,
+                organization_name=f"Org {code}",
+                name="Tester",
+                email="tester@example.com",
+                status=status,
+                require_approval=require_approval,
+                total=Decimal("10.00"),
+            )
+
+    client = _organizer_client(event)
+    base_url = reverse("plugins:exhibition:orders", kwargs=_kwargs(event))
+    expected_asc = ["ORD-APPR", "ORD-CANC", "ORD-EXPR", "ORD-PAID", "ORD-PEND"]
+
+    asc_html = _get_page(client, f"{base_url}?ordering=status", settings)
+    asc_positions = [asc_html.index(code) for code in expected_asc]
+    assert asc_positions == sorted(asc_positions)
+
+    desc_html = _get_page(client, f"{base_url}?ordering=-status", settings)
+    desc_positions = [desc_html.index(code) for code in reversed(expected_asc)]
+    assert desc_positions == sorted(desc_positions)
+
+
+@pytest.mark.django_db
+def test_request_submitter_sort_uses_display_name_and_preserves_email_privacy(event, settings):
+    with scopes_disabled():
+        unnamed = User.objects.create_user(email="alice-review@example.invalid", fullname=None, password="pw")
+        zoe = User.objects.create_user(email="zoe@example.invalid", fullname="Zoe Review", password="pw")
+        beta = User.objects.create_user(email="beta@example.invalid", fullname="Beta Review", password="pw")
+
+        ExhibitionRequest.objects.create(
+            event=event, name="Zoe Req", user=zoe, state=ExhibitionRequestState.SUBMITTED, is_exhibitor=True
+        )
+        ExhibitionRequest.objects.create(
+            event=event, name="Alice Req", user=unnamed, state=ExhibitionRequestState.SUBMITTED, is_exhibitor=True
+        )
+        ExhibitionRequest.objects.create(
+            event=event, name="Beta Req", user=beta, state=ExhibitionRequestState.SUBMITTED, is_exhibitor=True
+        )
+
+    base_url = reverse("plugins:exhibition:request.list", kwargs=_kwargs(event))
+
+    # Visible-email users sort by displayed name (email fallback for unnamed users).
+    manager_client = _organizer_client(event)
+    asc_html = _get_page(manager_client, f"{base_url}?ordering=submitter", settings)
+    assert asc_html.index("Alice Req") < asc_html.index("Beta Req") < asc_html.index("Zoe Req")
+
+    desc_html = _get_page(manager_client, f"{base_url}?ordering=-submitter", settings)
+    assert desc_html.index("Zoe Req") < desc_html.index("Beta Req") < desc_html.index("Alice Req")
+
+    # Hidden-email reviewers sort by fullname only with unnamed users kept last in both directions.
+    reviewer_client = _organizer_client(
+        event,
+        can_change_event_settings=False,
+        can_view_orders=False,
+        is_exhibition_reviewer=True,
+        hide_exhibition_applicant_emails=True,
+    )
+    hidden_asc = _get_page(reviewer_client, f"{base_url}?ordering=submitter", settings)
+    assert hidden_asc.index("Beta Req") < hidden_asc.index("Zoe Req") < hidden_asc.index("Alice Req")
+
+    hidden_desc = _get_page(reviewer_client, f"{base_url}?ordering=-submitter", settings)
+    assert hidden_desc.index("Zoe Req") < hidden_desc.index("Beta Req") < hidden_desc.index("Alice Req")
