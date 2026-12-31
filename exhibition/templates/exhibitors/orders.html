@@ -29,20 +29,21 @@
     {% trans "Status" as label_status %}
     {% trans "Order date" as label_created %}
     {% include "exhibitors/_filter_form.html" %}
-    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
+    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}" data-current-ordering="{{ filter_form.current_ordering }}">
+    {% include "exhibitors/_clear_sort_bar.html" %}
     {% if orders %}
         <div class="table-responsive">
             <table class="table table-hover">
                 <thead>
                 <tr>
-                    <th>{% include "exhibitors/_sort_header.html" with field="code" label=label_code %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="organization" label=label_organization %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="code" label=label_code kind="text" %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="organization" label=label_organization kind="text" %}</th>
                     <th>{% trans "Products" %}</th>
                     <th>{% trans "Contact" %}</th>
-                    <th class="text-right">{% include "exhibitors/_sort_header.html" with field="total" label=label_total %}</th>
+                    <th class="text-right">{% include "exhibitors/_sort_header.html" with field="total" label=label_total kind="number" %}</th>
                     <th>{% trans "Payment method" %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="status" label=label_status %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="created" label=label_created %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="status" label=label_status kind="text" %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="created" label=label_created kind="date" %}</th>
                 </tr>
                 </thead>
                 <tbody>

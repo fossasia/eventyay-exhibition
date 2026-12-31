@@ -1,7 +1,8 @@
 from django import forms
-from django.db.models import Case, F, IntegerField, Q, Value, When
-from django.db.models.functions import NullIf, Trim
+from django.db.models import Case, CharField, F, IntegerField, Q, Value, When
+from django.db.models.functions import Lower, NullIf, Trim
 from django.utils.translation import gettext_lazy as _
+from eventyay.base.models.auth import display_name_sort_key
 from eventyay.control.forms.filter import FilterForm
 
 from .models import (
@@ -70,7 +71,9 @@ class ExhibitionFilterForm(FilterForm):
 
     @property
     def current_ordering(self):
-        return self["ordering"].value() or ""
+        if not self.is_valid():
+            return ""
+        return self.cleaned_data.get("ordering") or ""
 
     def apply_ordering(self, queryset):
         if not self.cleaned_data.get("ordering"):
@@ -113,6 +116,20 @@ class RequestFilterForm(ExhibitionFilterForm):
                     "aria-label": _("Search requests by name"),
                 }
             )
+
+    def apply_ordering(self, queryset):
+        """Sort submitters by displayed name; never leak email order when emails are hidden."""
+        ordering = self.cleaned_data.get("ordering") or ""
+        if ordering not in ("submitter", "-submitter"):
+            return super().apply_ordering(queryset)
+        if self.hide_emails:
+            submitter = Lower(NullIf(Trim("user__fullname"), Value("")))
+            sort_expr = submitter.desc(nulls_last=True) if ordering == "-submitter" else submitter.asc(nulls_last=True)
+            return queryset.order_by(sort_expr, "pk")
+        queryset = queryset.annotate(submitter_sort=display_name_sort_key("user__"))
+        if ordering == "-submitter":
+            return queryset.order_by("-submitter_sort", "pk")
+        return queryset.order_by("submitter_sort", "pk")
 
     def filter_qs(self, queryset):
         fdata = self.cleaned_data
@@ -384,6 +401,26 @@ class OrderFilterForm(ExhibitionFilterForm):
     def __init__(self, *args, event=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["product"].queryset = ExhibitionProduct.objects.filter(event=event).in_sales_order()
+
+    def apply_ordering(self, queryset):
+        """Sort order status by displayed label, including Approval pending."""
+        ordering = self.cleaned_data.get("ordering") or ""
+        if ordering not in ("status", "-status"):
+            return super().apply_ordering(queryset)
+        status_cases = [
+            When(
+                status=ExhibitionOrderStatus.PENDING,
+                require_approval=True,
+                then=Value(str(_("Approval pending")).casefold()),
+            ),
+            *(When(status=value, then=Value(str(label).casefold())) for value, label in ExhibitionOrderStatus.choices),
+        ]
+        queryset = queryset.annotate(
+            status_display_sort=Case(*status_cases, default=Value(""), output_field=CharField())
+        )
+        if ordering == "-status":
+            return queryset.order_by("-status_display_sort", "pk")
+        return queryset.order_by("status_display_sort", "pk")
 
     def filter_qs(self, queryset):
         fdata = self.cleaned_data

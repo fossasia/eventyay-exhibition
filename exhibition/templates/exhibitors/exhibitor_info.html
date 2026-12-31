@@ -23,7 +23,12 @@
         {% url 'plugins:exhibition:add' organizer=request.event.organizer.slug event=request.event.slug as add_url %}
     {% endif %}
     {% include "exhibitors/_filter_form.html" %}
-    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
+    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}" data-current-ordering="{{ filter_form.current_ordering }}">
+    {% if organization_type == 'sponsor' or organization_type == 'exhibitor' %}
+        {% include "exhibitors/_clear_sort_bar.html" with custom_order=True %}
+    {% else %}
+        {% include "exhibitors/_clear_sort_bar.html" %}
+    {% endif %}
     {% if exhibitors|length == 0 %}
         <div class="empty-collection">
             <p>
@@ -133,6 +138,10 @@
         {% trans "Booth number" as label_booth %}
         {% trans "Group" as label_group %}
         {% trans "Vouchers" as label_vouchers %}
+        {% trans "Sort by Group (sponsors first)" as label_group_up %}
+        {% trans "Sort by Group (ungrouped first)" as label_group_down %}
+        {% trans "Sort by Vouchers (not sent first)" as label_vouchers_up %}
+        {% trans "Sort by Vouchers (claimed first)" as label_vouchers_down %}
         {% if organization_type == 'sponsor' %}
             <div class="table-responsive">
                 <table class="table table-hover dragsort-table">
@@ -145,21 +154,29 @@
                                 </label>
                             </th>
                         {% endif %}
-                        <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name %}</th>
+                        <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name kind="text" %}</th>
                         <th>{% trans "Group" %}</th>
-                        {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers %}</th>{% endif %}
+                        {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers up_label=label_vouchers_up down_label=label_vouchers_down %}</th>{% endif %}
                         <th class="action-col-2"></th>
                     </tr>
                     </thead>
-                    {% for section in sponsor_group_sections %}
-                        {% if section.organizations %}
-                            <tbody {% if reorder_enabled %}dragsort-url="{% url 'plugins:exhibition:sponsors.reorder' organizer=request.event.organizer.slug event=request.event.slug %}?group_id={% if section.group %}{{ section.group.pk }}{% else %}none{% endif %}"{% endif %}>
-                            {% for e in section.organizations %}
-                                {% include "exhibitors/_organization_row.html" with e=e organization_type=organization_type reorder_enabled=reorder_enabled publish_url=publish_url query_string=query_string %}
-                            {% endfor %}
-                            </tbody>
-                        {% endif %}
-                    {% endfor %}
+                    {% if sponsor_grouped %}
+                        {% for section in sponsor_group_sections %}
+                            {% if section.organizations %}
+                                <tbody {% if reorder_enabled %}dragsort-url="{% url 'plugins:exhibition:sponsors.reorder' organizer=request.event.organizer.slug event=request.event.slug %}?group_id={% if section.group %}{{ section.group.pk }}{% else %}none{% endif %}"{% endif %}>
+                                {% for e in section.organizations %}
+                                    {% include "exhibitors/_organization_row.html" with e=e organization_type=organization_type reorder_enabled=reorder_enabled publish_url=publish_url query_string=query_string %}
+                                {% endfor %}
+                                </tbody>
+                            {% endif %}
+                        {% endfor %}
+                    {% else %}
+                        <tbody>
+                        {% for e in exhibitors %}
+                            {% include "exhibitors/_organization_row.html" with e=e organization_type=organization_type reorder_enabled=reorder_enabled publish_url=publish_url query_string=query_string %}
+                        {% endfor %}
+                        </tbody>
+                    {% endif %}
                 </table>
             </div>
         {% else %}
@@ -174,10 +191,10 @@
                                 </label>
                             </th>
                         {% endif %}
-                        <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name %}</th>
-                        <th>{% include "exhibitors/_sort_header.html" with field="group" label=label_group %}</th>
-                        <th>{% include "exhibitors/_sort_header.html" with field="booth" label=label_booth %}</th>
-                        {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers %}</th>{% endif %}
+                        <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name kind="text" %}</th>
+                        <th>{% include "exhibitors/_sort_header.html" with field="group" label=label_group up_label=label_group_up down_label=label_group_down %}</th>
+                        <th>{% include "exhibitors/_sort_header.html" with field="booth" label=label_booth kind="text" %}</th>
+                        {% if "can_change_event_settings" in request.eventpermset %}<th>{% trans "Published" %}</th><th>{% include "exhibitors/_sort_header.html" with field="vouchers" label=label_vouchers up_label=label_vouchers_up down_label=label_vouchers_down %}</th>{% endif %}
                         <th class="action-col-2"></th>
                     </tr>
                     </thead>

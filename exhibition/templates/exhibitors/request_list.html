@@ -22,7 +22,8 @@
     {% trans "State" as label_state %}
     {% trans "Updated" as label_updated %}
     {% include "exhibitors/_filter_form.html" %}
-    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}">
+    <div data-ajax-results-region data-filter-count="{{ advanced_filter_count }}" data-current-ordering="{{ filter_form.current_ordering }}">
+    {% include "exhibitors/_clear_sort_bar.html" %}
     {% if exhibition_requests %}
         <div class="request-action-feedback" data-request-feedback></div>
         <div class="table-responsive"
@@ -68,11 +69,11 @@
                             </label>
                         </th>
                     {% endif %}
-                    <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="submitter" label=label_submitter %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="name" label=label_name kind="text" %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="submitter" label=label_submitter kind="text" %}</th>
                     <th>{% trans "Type" %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="state" label=label_state %}</th>
-                    <th>{% include "exhibitors/_sort_header.html" with field="updated" label=label_updated %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="state" label=label_state kind="text" %}</th>
+                    <th>{% include "exhibitors/_sort_header.html" with field="updated" label=label_updated kind="date" %}</th>
                     <th class="text-right">{% trans "Actions" %}</th>
                 </tr>
                 </thead>
