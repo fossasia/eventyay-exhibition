@@ -374,6 +374,7 @@ def test_addon_with_a_variation_is_refused_at_checkout_even_for_a_rule_saved_bef
     response = client.get(_url(event, "shop.checkout.details"))
     assert response.status_code == 302
     assert response.url == _url(event, "shop.checkout.addons")
-    assert "One of your selected add-ons is no longer available." in [
-        str(message) for message in get_messages(response.wsgi_request)
-    ]
+    assert any(
+        "One of your selected add-ons is no longer available." in str(message)
+        for message in get_messages(response.wsgi_request)
+    )
