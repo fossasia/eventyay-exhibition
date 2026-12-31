@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from django.contrib.messages import get_messages
 from django.test import Client, override_settings
 from django.urls import reverse
 from django_scopes import scopes_disabled
@@ -365,7 +366,14 @@ def test_addon_with_a_variation_is_refused_at_checkout_even_for_a_rule_saved_bef
     assert response.url == _url(event, "shop.checkout.addons")
 
     response = client.post(_url(event, "shop.checkout.addons"), {f"addon_0_{rule.pk}": str(booth.pk)})
+    assert response.status_code == 302
+    assert response.url == _url(event, "shop.checkout.details")
 
-    assert response.status_code == 200
-    assert "One of your selected add-ons is no longer available." in response.content.decode()
-    assert _cart(client, event).get("addons") in (None, [])
+    # The details step reads the cart back, finds the varied add-on and sends the
+    # buyer to the add-on step instead of on to payment.
+    response = client.get(_url(event, "shop.checkout.details"))
+    assert response.status_code == 302
+    assert response.url == _url(event, "shop.checkout.addons")
+    assert "One of your selected add-ons is no longer available." in [
+        str(message) for message in get_messages(response.wsgi_request)
+    ]
