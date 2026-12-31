@@ -528,6 +528,11 @@ class ShopCheckoutMixin:
                     prod = products_by_id[entry["product_id"]]
                     if prod.category_id != rule.addon_category_id:
                         return [], _("Please review your add-on choices.")
+                    if prod.variations.filter(active=True).exists():
+                        # The add-on step has no variation picker, so a varied product
+                        # cannot be sold this way at any price. This also covers rules
+                        # saved before the form guard existed.
+                        return [], _("One of your selected add-ons is no longer available. Please review your add-on choices.")
                     selected_pks.append(prod.pk)
                     price = Decimal("0.00") if rule.price_included else prod.price
                     items.append((base_idx, prod, price, rule.price_included))
