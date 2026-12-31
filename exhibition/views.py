@@ -4368,8 +4368,8 @@ class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
         if not form.is_valid():
             return JsonResponse({"error": str(_("These filters are not valid."))}, status=400)
         exhibition_requests, profiles = form.recipients()
-        count = len(mail_helpers.compose_recipient_emails(exhibition_requests, profiles))
         if request.GET.get("count_only") == "1":
+            count = len(mail_helpers.compose_recipient_emails(exhibition_requests, profiles))
             return JsonResponse({"count": count})
         entries = [
             (localize_event_text(item.name) or str(item.name), (mail_helpers.request_recipient(item) or "").strip())
@@ -4379,7 +4379,7 @@ class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
             (localize_event_text(item.name) or str(item.name), (item.recipient_email or "").strip())
             for item in profiles
         ]
-        entries.sort(key=lambda entry: entry[0].lower())
+        # Deduplicate in sending order (requests newest-updated first, then profiles) before sorting for display.
         seen_emails = set()
         recipients = []
         for name, email in entries:
@@ -4388,7 +4388,8 @@ class EmailComposeRecipientsView(EventPermissionRequiredMixin, View):
                 continue
             seen_emails.add(normalized)
             recipients.append({"name": name, "email": email if show_emails else ""})
-        return JsonResponse({"count": count, "recipients": recipients})
+        recipients.sort(key=lambda recipient: recipient["name"].lower())
+        return JsonResponse({"count": len(recipients), "recipients": recipients})
 
 
 class EmailComposeView(EventPermissionRequiredMixin, FormView):

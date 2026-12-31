@@ -1,16 +1,19 @@
 import json
+from datetime import timedelta
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.test import Client, RequestFactory
 from django.urls import reverse
+from django.utils import timezone
 from django_scopes import scopes_disabled
 from eventyay.base.models import Team
 from eventyay.base.models.auth import User
 
-from exhibition.forms import REQUEST_CHOICE_PREFIX
-from exhibition.models import ExhibitionEmailDraft, ExhibitionRequest, ExhibitionRequestState
+from exhibition import mail as mail_helpers
+from exhibition.forms import PROFILE_CHOICE_PREFIX, REQUEST_CHOICE_PREFIX, ExhibitionComposeForm
+from exhibition.models import ExhibitionEmailDraft, ExhibitionRequest, ExhibitionRequestState, ExhibitorInfo
 from exhibition.views import EmailComposeRecipientsView
 
 
@@ -82,22 +85,72 @@ def test_recipient_preview_returns_empty_when_no_applications_match(event):
 @pytest.mark.django_db
 def test_recipient_preview_deduplicates_shared_emails_and_supports_count_only(event):
     with scopes_disabled():
-        first = _application(event, "Alpha", ExhibitionRequestState.ACCEPTED)
-        second = _application(event, "Beta", ExhibitionRequestState.ACCEPTED)
-        second.email = first.user.email.upper()
-        second.save(update_fields=["email"])
+        now = timezone.now()
+        alpha = _application(event, "Alpha Review", ExhibitionRequestState.ACCEPTED)
+        beta = _application(event, "Beta Review", ExhibitionRequestState.ACCEPTED)
+        beta.email = alpha.user.email.upper()
+        beta.save(update_fields=["email"])
+        ExhibitionRequest.objects.filter(pk=alpha.pk).update(updated=now - timedelta(hours=1))
+        ExhibitionRequest.objects.filter(pk=beta.pk).update(updated=now)
+
+        form = ExhibitionComposeForm(data={"states": [ExhibitionRequestState.ACCEPTED]}, event=event, saving_draft=True)
+        assert form.is_valid()
+        reqs, profiles = form.recipients()
+        queued = mail_helpers.queue_compose_emails(event, reqs, "Hi", "<p>Body</p>", exhibitors=profiles)
 
         full = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED]})
         count_only_false = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED], "count_only": "0"})
         count_only = _preview(event, {"states": [ExhibitionRequestState.ACCEPTED], "count_only": "1"})
 
+    assert len(queued) == 1
+    assert queued[0].exhibition_request_id == beta.pk
     expected_full = {
         "count": 1,
-        "recipients": [{"name": "Alpha", "email": first.user.email}],
+        "recipients": [{"name": "Beta Review", "email": beta.email}],
     }
     assert full == expected_full
     assert count_only_false == expected_full
     assert count_only == {"count": 1}
+
+
+@pytest.mark.django_db
+def test_recipient_preview_matches_queue_for_request_profile_collision_and_sorts_display(event):
+    with scopes_disabled():
+        zebra_request = _application(event, "Zebra Request", ExhibitionRequestState.ACCEPTED)
+        aardvark_profile = ExhibitorInfo.objects.create(
+            event=event,
+            name="Aardvark Profile",
+            email=zebra_request.user.email.upper(),
+        )
+        middle_profile = ExhibitorInfo.objects.create(
+            event=event,
+            name="Middle Profile",
+            email="middle@example.com",
+        )
+        params = {
+            "organizations": [
+                f"{PROFILE_CHOICE_PREFIX}{aardvark_profile.pk}",
+                f"{REQUEST_CHOICE_PREFIX}{zebra_request.pk}",
+                f"{PROFILE_CHOICE_PREFIX}{middle_profile.pk}",
+            ]
+        }
+        form = ExhibitionComposeForm(data=params, event=event, saving_draft=True)
+        assert form.is_valid()
+        reqs, profiles = form.recipients()
+        queued = mail_helpers.queue_compose_emails(event, reqs, "Hi", "<p>Body</p>", exhibitors=profiles)
+
+        data = _preview(event, params)
+
+    assert len(queued) == 2
+    assert {q.exhibition_request_id for q in queued if q.exhibition_request_id} == {zebra_request.pk}
+    assert {q.exhibitor_id for q in queued if q.exhibitor_id} == {middle_profile.pk}
+    assert data == {
+        "count": 2,
+        "recipients": [
+            {"name": "Middle Profile", "email": "middle@example.com"},
+            {"name": "Zebra Request", "email": zebra_request.user.email},
+        ],
+    }
 
 
 @pytest.mark.django_db
