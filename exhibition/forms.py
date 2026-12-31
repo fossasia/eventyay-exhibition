@@ -2973,6 +2973,11 @@ class ExhibitionProductAddOnForm(I18nModelForm):
         # the still-persisted sibling before save_addons finishes the swap.
         if category and self.event and category.event_id != self.event.pk:
             raise ValidationError(_("The add-on's category must belong to the same event as the product."))
+        if category and category.products.filter(active=True, variations__active=True).exists():
+            # A product with variations cannot be sold as an add-on: the add-on step
+            # has no variation picker, so the buyer would pay the base price and the
+            # variation's own quota would never be checked.
+            raise ValidationError(_("Add-on products cannot have active variations."))
         return cleaned
 
 

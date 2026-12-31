@@ -2279,7 +2279,11 @@ class ExhibitionProductFormMixin(ExhibitionProductMixin):
         )
         if getattr(self, "object", None) and self.object.pk:
             ExhibitionProduct.objects.select_for_update().filter(pk=self.object.pk).first()
-        if locked_category and locked_category.is_addon and self._remaining_active_variation_exists():
+        if (
+            locked_category
+            and (locked_category.is_addon or locked_category.addon_to.exists())
+            and self._remaining_active_variation_exists()
+        ):
             form.add_error("category", _("Add-on products cannot have active variations."))
             return False
         return True
